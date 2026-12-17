@@ -1,0 +1,60 @@
+name: Mega Drive verification
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - '.github/workflows/mega-drive.yml'
+      - 'src/**'
+      - 'res/**'
+      - 'Makefile'
+      - 'tools/**'
+
+permissions:
+  contents: read
+
+jobs:
+  rom:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Prepare Ubuntu and SGDK
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends blastem xvfb scrot python3-pil libgl1-mesa-dri
+          tc="$HOME/workspace/toolchain"
+          mkdir -p "$tc"
+          ln -s "$JAVA_HOME_21_X64" "$tc/jre"
+          export LD_LIBRARY_PATH="$tc/apt-root/usr/lib/x86_64-linux-gnu"
+          sh tools/setup-toolchain.sh
+          test "$(git -C "$tc/SGDK" rev-parse HEAD)" = ef9292c03fe33a2f8af3a2589ab856a53dcef35c
+      - name: Compare two clean release builds
+        run: |
+          git rev-parse HEAD
+          other=$(mktemp -d)
+          git archive HEAD | tar -x -C "$other"
+          sh tools/build.sh
+          (cd "$other" && sh tools/build.sh)
+          cmp out/rom.bin "$other/out/rom.bin"
+          sha256sum out/rom.bin
+      - name: Check BlastEm produces a nonblank frame
+        run: |
+          export PATH="/usr/bin:$PATH"
+          WAIT=25 timeout 45s sh tools/screenshot.sh boot.png
+          python3 - <<'PY'
+          from PIL import Image
+          frame = Image.open("boot.png").convert("RGB")
+          colors = len(set(frame.getdata()))
+          print("Distinct colors:", colors)
+          if colors < 8:
+              raise SystemExit("Blank or low-color frame")
+          PY
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: blastem-boot
+          path: boot.png
+          if-no-files-found: ignore
+          retention-days: 7
