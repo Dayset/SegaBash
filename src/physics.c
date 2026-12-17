@@ -3,6 +3,9 @@
  * Integer math only. See physics.h for format and axes.
  */
 #include "physics.h"
+#ifdef SB_CHECK_DIVS
+#include <stdlib.h>
+#endif
 #ifdef SGDK_GCC
 typedef __INT64_TYPE__ int64_t;
 typedef __UINT64_TYPE__ uint64_t;
@@ -28,6 +31,13 @@ static __attribute__((always_inline)) inline int32_t mul16(int16_t a, int16_t b)
 #endif
 }
 
+/* The solver relies on arithmetic right shifts for floor division.
+ * Keep the existing fast-path tie rule (towards +infinity). The
+ * wide fallback rounds half away from zero. */
+#if (-1 >> 1) != -1
+#error "SegaBash requires arithmetic signed right shift"
+#endif
+
 fx fx_mul(fx a, fx b)
 {
     /* 32-bit decomposition, exact to within 1 quantum for the value
@@ -47,9 +57,10 @@ fx fx_mul(fx a, fx b)
      * library call measured at about 1500 cycles in the ROM spike. */
     cross = mul16((int16_t)ah, (int16_t)(b & 255)) +
             mul16((int16_t)(a & 255), (int16_t)bh);
-    /* Include the low byte product so rounding is exact. */
+    /* |cross| <= 2 * 4096 * 255. Scaling and the low product fit
+     * int32_t. Multiplication also works for negative operands. */
     return (fx)(mul16((int16_t)ah, (int16_t)bh) +
-                (((cross << 8) + mul16((int16_t)(a & 255), (int16_t)(b & 255)) + 32768) >> 16));
+                (((cross * 256) + mul16((int16_t)(a & 255), (int16_t)(b & 255)) + 32768) >> 16));
 }
 
 /* Signed 32/16 division. On the 68000 this is the divs.w
@@ -62,6 +73,11 @@ static int32_t div32_16(int32_t a, int16_t b)
     __asm__ volatile("divs.w %2,%0" : "=d" (q) : "0" (a), "d" ((int32_t)b) : "cc");
     return (int16_t)q;
 #else
+#ifdef SB_CHECK_DIVS
+    /* Host C division can hide a 68000 DIVS quotient overflow. */
+    if (!b || (int64_t)a / b < -32768 || (int64_t)a / b > 32767)
+        abort();
+#endif
     return a / b;
 #endif
 }
@@ -76,15 +92,15 @@ fx fx_div(fx a, fx b)
         b >= FX_MILLI(20) && b <= FX_FROM_INT(4) &&
         a <= b * 8 && a >= -b * 8) {
         int16_t b16 = (int16_t)(b >> 8);
-        return (fx)(div32_16(a, b16) << 8);
+        return (fx)(div32_16(a, b16) * 256);
     }
     if (a <= FX_FROM_INT(4) && a >= -FX_FROM_INT(4) &&
         b <= -FX_MILLI(20) && b >= -FX_FROM_INT(4) &&
         a <= -b * 8 && a >= b * 8) {
         int16_t b16 = (int16_t)(b >> 8);
-        return (fx)(div32_16(a, b16) << 8);
+        return (fx)(div32_16(a, b16) * 256);
     }
-    return (fx)(((int64_t)a << 16) / (int64_t)b);
+    return (fx)(((int64_t)a * 65536) / (int64_t)b);
 }
 
 fx fx_abs(fx a)
@@ -471,9 +487,9 @@ static int normalize3(fx dx, fx dy, fx dz, fx out[3])
     int16_t len = (len2 < 65536) ? isqrt16((uint16_t)len2)
                                  : (int16_t)isqrt32((uint32_t)len2);
     if (len < 16) return 0; /* under 1/16 unit: no direction */
-    out[0] = (fx)(div32_16((int32_t)x << 8, len) << 8);
-    out[1] = (fx)(div32_16((int32_t)y << 8, len) << 8);
-    out[2] = (fx)(div32_16((int32_t)z << 8, len) << 8);
+    out[0] = (fx)(div32_16((int32_t)x * 256, len) * 256);
+    out[1] = (fx)(div32_16((int32_t)y * 256, len) * 256);
+    out[2] = (fx)(div32_16((int32_t)z * 256, len) * 256);
     return 1;
 }
 
@@ -863,7 +879,7 @@ static void solve_distance(sb_body *body, int ia, int ib, fx target,
     if (dist == 0) return;
 
     /* diff = (dist - target) / dist * stiffness, all 8.8. */
-    diff = (int16_t)div32_16(((int32_t)dist - (target >> 8)) << 8, dist);
+    diff = (int16_t)div32_16(((int32_t)dist - (target >> 8)) * 256, dist);
     diff = rshift8_round(mul16(diff, (int16_t)(stiffness >> 8)));
     cx = rshift8_round(mul16(dx, diff));
     cy = rshift8_round(mul16(dy, diff));
@@ -891,9 +907,9 @@ static void solve_distance(sb_body *body, int ia, int ib, fx target,
         b->y -= mul16(cy, share_b8);
         b->z -= mul16(cz, share_b8);
     } else if (a->pinned) {
-        b->x -= (fx)cx << 8; b->y -= (fx)cy << 8; b->z -= (fx)cz << 8;
+        b->x -= (fx)cx * 256; b->y -= (fx)cy * 256; b->z -= (fx)cz * 256;
     } else {
-        a->x += (fx)cx << 8; a->y += (fx)cy << 8; a->z += (fx)cz << 8;
+        a->x += (fx)cx * 256; a->y += (fx)cy * 256; a->z += (fx)cz * 256;
     }
 }
 
@@ -948,19 +964,19 @@ static void solve_hinge_plane(sb_body *body, const sb_joint *jt)
      * Equal shares: net displacement zero, otherwise the
      * projection ratchets the whole body sideways step after
      * step (measured 7 units drift in 600 steps at 3/4-1/4).
-     * Half share in fx is correction8 << 7. */
+     * Half share in fx is correction8 * 128. */
     if (!b->pinned && !j->pinned) {
-        fx bx = (fx)cx << 7, by = (fx)cy << 7, bz = (fx)cz << 7;
+        fx bx = (fx)cx * 128, by = (fx)cy * 128, bz = (fx)cz * 128;
         b->x -= bx; b->y -= by; b->z -= bz;
         b->px -= bx; b->py -= by; b->pz -= bz;
         j->x += bx; j->y += by; j->z += bz;
         j->px += bx; j->py += by; j->pz += bz;
     } else if (!b->pinned) {
-        fx bx = (fx)cx << 8, by = (fx)cy << 8, bz = (fx)cz << 8;
+        fx bx = (fx)cx * 256, by = (fx)cy * 256, bz = (fx)cz * 256;
         b->x -= bx; b->y -= by; b->z -= bz;
         b->px -= bx; b->py -= by; b->pz -= bz;
     } else {
-        fx bx = (fx)cx << 8, by = (fx)cy << 8, bz = (fx)cz << 8;
+        fx bx = (fx)cx * 256, by = (fx)cy * 256, bz = (fx)cz * 256;
         j->x += bx; j->y += by; j->z += bz;
         j->px += bx; j->py += by; j->pz += bz;
     }
@@ -1005,7 +1021,7 @@ static int16_t atan2_q12(int16_t y, int16_t x)
     int swap = 0;
     if (ax == 0 && ay == 0) return 0;
     if (ay > ax) { int16_t t = ax; ax = ay; ay = t; swap = 1; }
-    q = (int16_t)div32_16((int32_t)ay << 12, ax);    /* 0..4096 */
+    q = (int16_t)div32_16((int32_t)ay * 4096, ax);    /* 0..4096 */
     idx = (int16_t)(q >> 5);
     a = atan_q12[idx];
     if (idx < 128)
@@ -1059,9 +1075,9 @@ static int unit14(const int16_t v[3], int16_t o[3])
     int32_t len2 = mul16(v[0], v[0]) + mul16(v[1], v[1]) + mul16(v[2], v[2]);
     int32_t len = isqrt32((uint32_t)len2);
     if (len < 16) return 0;
-    o[0] = (int16_t)div32_16((int32_t)v[0] << 14, (int16_t)len);
-    o[1] = (int16_t)div32_16((int32_t)v[1] << 14, (int16_t)len);
-    o[2] = (int16_t)div32_16((int32_t)v[2] << 14, (int16_t)len);
+    o[0] = (int16_t)div32_16((int32_t)v[0] * 16384, (int16_t)len);
+    o[1] = (int16_t)div32_16((int32_t)v[1] * 16384, (int16_t)len);
+    o[2] = (int16_t)div32_16((int32_t)v[2] * 16384, (int16_t)len);
     return 1;
 }
 
@@ -1156,7 +1172,7 @@ static void apply_rot(sb_body *body, const sb_joint *jt,
             pc |= q->pinned | (q->y <= q->radius + FX_MILLI(3));
         }
         while (ic + ip > 32767) { ic >>= 1; ip >>= 1; }
-        sh8 = (ic + ip) > 0 ? div32_16(ip << 8, (int16_t)(ic + ip)) : 256;
+        sh8 = (ic + ip) > 0 ? div32_16(ip * 256, (int16_t)(ic + ip)) : 256;
         if (sh8 < jt->share_c8) sh8 = jt->share_c8;
         if (nparent == 0 || body->points[pivot].pinned) sh8 = 256;
         else if (pc) {
@@ -1287,7 +1303,7 @@ static int16_t ang_vel1(const sb_body *body, int j, int b, const int16_t n[3])
         w = mul16((int16_t)vx, tu[0]) + mul16((int16_t)vy, tu[1]) +
             mul16((int16_t)vz, tu[2]);                       /* fx * Q14 */
     }
-    w = (w >> 14) << 8;                       /* fx * 256 */
+    w = (w >> 14) * 256;                       /* fx * 256 */
     if (w > 2000000) w = 2000000;
     if (w < -2000000) w = -2000000;
     return (int16_t)div32_16(w, (int16_t)len);
@@ -1514,8 +1530,8 @@ static int gimbal_dir(sb_joint *jt, int16_t x, int16_t y, int32_t len2)
     if (m2 * 25 <= len2 || m2 == 0) return 0;
     m = isqrt32((uint32_t)m2);
     if (m < 8) return 0;
-    mx = (int16_t)div32_16((int32_t)x << 14, (int16_t)m);
-    my = (int16_t)div32_16((int32_t)y << 14, (int16_t)m);
+    mx = (int16_t)div32_16((int32_t)x * 16384, (int16_t)m);
+    my = (int16_t)div32_16((int32_t)y * 16384, (int16_t)m);
     if (mul16(mx, jt->dir_c) + mul16(my, jt->dir_s) < 0) { mx = (int16_t)-mx; my = (int16_t)-my; }
     jt->dir_c = mx; jt->dir_s = my;
     return 1;

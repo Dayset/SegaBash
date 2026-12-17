@@ -30,10 +30,12 @@
 
 typedef int32_t fx;
 #define FX_ONE      ((fx)65536)
-#define FX_FROM_INT(i) ((fx)((i) << 16))
+/* Signed inputs in [-32768, 32767] keep both products in range. */
+#define FX_FROM_INT(i) ((fx)(i) * FX_ONE)
 /* Compile-time fx from a decimal given as thousandths: FX_MILLI(1500) = 1.5 */
 #define FX_MILLI(m) ((fx)(((m) * 65536) / 1000))
 
+/* Results must fit fx. fx_abs requires a != INT32_MIN. */
 fx fx_mul(fx a, fx b);
 fx fx_div(fx a, fx b);          /* b == 0 returns 0 */
 fx fx_sqrt(fx a);               /* a <= 0 returns 0 */
