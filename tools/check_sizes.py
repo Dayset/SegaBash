@@ -66,12 +66,14 @@ def main():
     sphere = tiles(range(5, 33)) * 2
     head = tiles(range(12, 33)) * 2
     ring = tiles(range(10, 33, 2))
-    total = sphere + head + ring
+    # v8 detail: eyes x3 offsets, belt, sizes 16/24/32.
+    detail = tiles([16, 24, 32]) * 4
+    total = sphere + head + ring + detail
     # VRAM layout: system 16 tiles, balls, floor 2, line pool 192,
     # font 96 at tile 1440 (tile space ends at plane B, 0xC000).
     end = 16 + total + 2 + 192
     print(f"VRAM tiles: sphere light+dark {sphere}, head light+dark "
-          f"{head}, rings {ring}, total {total} tiles "
+          f"{head}, rings {ring}, detail {detail}, total {total} tiles "
           f"({total * 32 / 1024:.1f} KB)")
     print(f"VRAM layout end tile {end}, font at 1440, "
           f"free {1440 - end} tiles ({(1440 - end) * 32 / 1024:.1f} KB), "

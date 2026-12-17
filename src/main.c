@@ -28,7 +28,11 @@
 #define LINE_Y0     3               /* first tile row of line layer */
 #define LINE_ROWS   22              /* rows 3..24, above floor row 25 */
 #define DRAW_COUNT  27
-#define NUM_SPRITES (DRAW_COUNT * 2 + 1)    /* plus selection ring */
+/* Full detail both fighters: 54 balls + 12 detail overlays
+ * (eyes, belt, 2 cuffs, 2 shoes per fighter) + ring.
+ * Focus planning: active 27 + 6 detail + ring, opponent 15
+ * simplified joint balls. */
+#define NUM_SPRITES (DRAW_COUNT * 2 + 13)
 #define TURN_STEPS  5   /* Dayset 2026-12-17: 4x shorter turns */
 #define FRAMES_PER_STEP 3   /* interp frames per physics step */
 
@@ -178,7 +182,14 @@ static u16 bench_pair_steps;   /* both bodies stepped, per second */
 static u16 bench_line_builds;  /* skeleton line raster builds/s */
 static u16 bench_draw_builds;  /* projection+sort+sprite builds/s */
 static u16 bench_proj_builds;  /* projection+rotation only, /s */
-static u16 worst_scanline;     /* max sprites on one scanline seen */
+static u16 worst_scanline;     /* playback/attract, both full */
+static u16 worst_scan_focus;   /* focus planning scanline worst */
+static u16 bench_focus_draws;  /* focus planning draw builds/s */
+static u16 sprite_count;       /* sprites in last draw */
+static u16 sprite_count_focus; /* sprites in focus planning draw */
+static u8 planning_player;     /* 0 or 1, sequential planning */
+static bool in_playback;       /* both full detail when TRUE */
+static bool force_scan_count;  /* benchmarks: count every draw */
 static u16 worst_line_tiles;   /* max dynamic line tiles in a frame */
 static bool lines_dirty = TRUE;
 static u32 sim_steps;        /* physics steps simulated this match */
@@ -427,7 +438,9 @@ static void line_draw(s16 x0, s16 y0, s16 x1, s16 y1, u8 color)
 
 /* Rasterise all skeleton segments and build tilemap rows in RAM.
  * No VRAM writes here, so this is the part the boot benchmark times. */
-static void build_lines(u16 interp)
+/* focus -1: both full. 0/1: that player is planning, opponent
+ * lines drawn dim (color 6) so the active fighter pops. */
+static void build_lines(u16 interp, s8 focus)
 {
     u16 b, s, row, col;
     compute_proj(interp, FALSE);
@@ -441,6 +454,7 @@ static void build_lines(u16 interp)
             u8 color = ((proj_z[b][segments[s][0]] +
                          proj_z[b][segments[s][1]]) / 2 <
                         FX_MILLI(-140)) ? 6 : 5;
+            if (focus >= 0 && b != (u16)focus) color = 6;
             line_draw(proj_x[b][segments[s][0]],
                       proj_y[b][segments[s][0]],
                       proj_x[b][segments[s][1]],
@@ -495,7 +509,7 @@ static void queue_lines(void)
 static volatile u16 vint_count;
 static void vint_cb(void) { vint_count++; }
 
-static void draw_bodies(u16 interp, u16 sel_joint, bool ring_on);
+static void draw_bodies(u16 interp, u16 sel_joint, bool ring_on, s8 focus);
 
 static void run_benchmarks(void)
 {
@@ -529,7 +543,7 @@ static void run_benchmarks(void)
     start = vint_count;
     while ((u16)(vint_count - start) < 30)
     {
-        build_lines(FRAMES_PER_STEP);
+        build_lines(FRAMES_PER_STEP, -1);
         steps++;
     }
     bench_line_builds = steps * 2;
@@ -546,15 +560,32 @@ static void run_benchmarks(void)
 
     /* Full ball draw: projection, depth sort, sprite table, DMA
      * queue flush. This is the per-frame render cost. */
+    /* Scanline worst measured untimed, counting every draw in
+     * the timed loops would pollute the draw rate. */
+    force_scan_count = TRUE;
+    draw_bodies(FRAMES_PER_STEP, 0, FALSE, -1);
+    draw_bodies(FRAMES_PER_STEP, 0, TRUE, 0);
+    force_scan_count = FALSE;
     steps = 0;
     start = vint_count;
     while ((u16)(vint_count - start) < 30)
     {
-        draw_bodies(FRAMES_PER_STEP, 0, FALSE);
+        draw_bodies(FRAMES_PER_STEP, 0, FALSE, -1);
         DMA_flushQueue();
         steps++;
     }
     bench_draw_builds = steps * 2;
+
+    /* Focus planning draw: active full, opponent simplified. */
+    steps = 0;
+    start = vint_count;
+    while ((u16)(vint_count - start) < 30)
+    {
+        draw_bodies(FRAMES_PER_STEP, 0, TRUE, 0);
+        DMA_flushQueue();
+        steps++;
+    }
+    bench_focus_draws = steps * 2;
     SYS_setVIntCallback(NULL);
     lines_dirty = TRUE;
 }
@@ -568,9 +599,16 @@ typedef struct {
     fx z;
     u8 dia;         /* diameter px, 5..32 */
     u8 pal;
-    u8 dark;
+    u8 dark;        /* ball: far ramp. eyes: offset variant 0..2 */
     u8 head;
+    u8 detail;      /* 0 ball, 1 eyes, 2 belt, 4 cuff/shoe ring */
 } draw_ball;
+
+/* Simplified opponent in focus planning: joint balls only, no
+ * mid-limb fill, no neck/lumbar/ankle. Indices into draw_defs. */
+static const u8 simple_defs[15] = {
+    0, 2, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 15, 16, 18
+};
 
 /* Continuous desired diameter: base px times camera zoom (8.8,
  * clamped 0.50..1.25 by framing) times a depth factor. Depth z is
@@ -600,9 +638,80 @@ static u8 desired_dia(u8 base, fx z)
     return (u8)dia;
 }
 
-static void draw_bodies(u16 interp, u16 sel_joint, bool ring_on)
+/* Detail overlay size bucket for a ball diameter: detail tiles
+ * exist at 16/24/32 only, coarse steps are invisible on a stripe
+ * or eye pair. Returns bucket 0..2 and container px via dia. */
+static u8 detail_bucket(u8 dia)
 {
-    draw_ball balls[DRAW_COUNT * 2];
+    return (dia <= 20) ? 0 : (dia <= 28) ? 1 : 2;
+}
+
+/* Facing vs camera for the eyes overlay. Body frame: up is
+ * pelvis to chest, lateral is right to left shoulder, facing is
+ * up cross lateral (guard pose faces +X, mirrored body -X).
+ * Returns eye offset variant 0 left, 1 center, 2 right, or 255
+ * when the fighter faces away and eyes must hide. Screen and
+ * toward components use the same yaw rotation as project(). */
+static u8 eyes_variant(u16 b)
+{
+    const sb_point *pel = &bodies[b].points[SB_PELVIS];
+    const sb_point *che = &bodies[b].points[SB_CHEST];
+    const sb_point *rs = &bodies[b].points[SB_R_SHOULDER];
+    const sb_point *ls = &bodies[b].points[SB_L_SHOULDER];
+    s16 upx = (s16)((che->x - pel->x) >> 8);
+    s16 upy = (s16)((che->y - pel->y) >> 8);
+    s16 upz = (s16)((che->z - pel->z) >> 8);
+    s16 lx = (s16)((ls->x - rs->x) >> 8);
+    s16 ly = (s16)((ls->y - rs->y) >> 8);
+    s16 lz = (s16)((ls->z - rs->z) >> 8);
+    /* facing = up x lateral, 8.8 components scaled down */
+    s16 fx8 = (s16)(((s32)upy * lz - (s32)upz * ly) >> 6);
+    s16 fz8 = (s16)(((s32)upx * ly - (s32)upy * lx) >> 6);
+    s16 c = cos_table[cam_yaw & 63];
+    s16 sn = sin_table[cam_yaw & 63];
+    s16 screen = (s16)(((s32)fx8 * c + (s32)fz8 * sn) >> 8);
+    s16 toward = (s16)(((s32)fz8 * c - (s32)fx8 * sn) >> 8);
+    if (toward < -150 && screen > -90 && screen < 90)
+        return 255; /* back of head to camera */
+    if (screen < -70) return 0;
+    if (screen > 70) return 2;
+    return 1;
+}
+
+static void add_detail(draw_ball *balls, u16 *n, u16 b, u16 point,
+                       u8 detail, u8 variant, u8 base_dia)
+{
+    draw_ball *ball = &balls[(*n)++];
+    u8 dia = desired_dia(base_dia, proj_z[b][point]);
+    ball->x = proj_x[b][point];
+    ball->y = proj_y[b][point];
+    ball->z = proj_z[b][point] + FX_MILLI(12); /* sort over its ball */
+    ball->head = 0;
+    ball->detail = detail;
+    ball->dark = variant;
+    if (detail == 4)
+    {
+        /* Cuff/shoe ring reuses selection ring tiles, black in
+         * PAL0. Sized a little over the hand/foot ball. */
+        u8 rd = (u8)((dia + 1) & ~1);
+        if (rd < RING_DIA_MIN) rd = RING_DIA_MIN;
+        if (rd > 32) rd = 32;
+        ball->dia = rd;
+        ball->pal = PAL0;
+    }
+    else
+    {
+        ball->dia = (u8)(16 << detail_bucket(dia));
+        if (ball->dia > 32) ball->dia = 32;
+        if (detail_bucket(dia) == 1) ball->dia = 24;
+        ball->pal = (detail == 2) ? PAL3 : PAL0;
+    }
+}
+
+static void draw_bodies(u16 interp, u16 sel_joint, bool ring_on,
+                        s8 focus)
+{
+    draw_ball balls[DRAW_COUNT * 2 + 12];
     u16 n = 0, b, d, i, j;
     u16 line_count[224];
     u16 worst = 0;
@@ -611,9 +720,11 @@ static void draw_bodies(u16 interp, u16 sel_joint, bool ring_on)
     compute_proj(interp, TRUE);
     for (b = 0; b < 2; b++)
     {
-        for (d = 0; d < DRAW_COUNT; d++)
+        bool full = (focus < 0 || b == (u16)focus);
+        u16 count = full ? DRAW_COUNT : 15;
+        for (d = 0; d < count; d++)
         {
-            const draw_def *def = &draw_defs[d];
+            const draw_def *def = &draw_defs[full ? d : simple_defs[d]];
             draw_ball *ball = &balls[n++];
             fx z = proj_z[b][def->a];
             ball->x = proj_x[b][def->a];
@@ -626,13 +737,35 @@ static void draw_bodies(u16 interp, u16 sel_joint, bool ring_on)
             }
             ball->z = z;
             ball->head = (def->kind == 2) ? 1 : 0;
-            /* Far side darker. Size is continuous in depth and
-             * zoom, see desired_dia. */
-            ball->dark = (z < FX_MILLI(-140)) ? 1 : 0;
+            ball->detail = 0;
+            /* Far side darker. Simplified opponent always dim:
+             * present for aiming, clearly not the active fighter.
+             * Size continuous in depth and zoom, see desired_dia. */
+            ball->dark = (!full || z < FX_MILLI(-140)) ? 1 : 0;
             ball->dia = desired_dia(def->dia, z);
+            if (!full)
+            {
+                ball->dia = (u8)((ball->dia * 3) / 4);
+                if (ball->dia < BALL_DIA_MIN) ball->dia = BALL_DIA_MIN;
+            }
             if (ball->head && ball->dia < HEAD_DIA_MIN)
                 ball->dia = HEAD_DIA_MIN;
             ball->pal = (b == 0) ? PAL1 : PAL2;
+        }
+        if (full)
+        {
+            /* Detail overlays, information first: eyes show
+             * facing, belt marks pelvis, black rings mark
+             * hands and feet so limb
+             * ends read at a glance. */
+            u8 eyes = eyes_variant(b);
+            if (eyes != 255)
+                add_detail(balls, &n, b, SB_HEAD, 1, eyes, 64);
+            add_detail(balls, &n, b, SB_PELVIS, 2, 0, 48);
+            add_detail(balls, &n, b, SB_R_HAND, 4, 0, 34);
+            add_detail(balls, &n, b, SB_L_HAND, 4, 0, 34);
+            add_detail(balls, &n, b, SB_R_FOOT, 4, 0, 29);
+            add_detail(balls, &n, b, SB_L_FOOT, 4, 0, 29);
         }
     }
 
@@ -654,32 +787,29 @@ static void draw_bodies(u16 interp, u16 sel_joint, bool ring_on)
      * not every frame. It was a measurable slice of draw cost. */
     {
         static u16 draw_count;
-        count_scan = ((draw_count++ % 30) == 0);
+        count_scan = force_scan_count || ((draw_count++ % 30) == 0);
         if (count_scan)
             for (i = 0; i < 224; i++) line_count[i] = 0;
     }
 
     /* Selection ring over the ball, ball stays readable under it. */
     {
-        /* Ring sized to the selected ball: its continuous diameter
-         * plus about 6 px, rounded to an even generated ring size,
-         * clamped 10..32. Positioned like the balls below so it
-         * stays centered as sizes step by 1 px. */
         s16 rx = -32, ry = -32;
         u8 ring_dia = 32;
         u16 ring_px = 32;
         if (ring_on)
         {
             u16 pt = joint_ring_point[sel_joint];
+            u16 pb = (focus >= 0) ? (u16)focus : 0;
             u8 dia = desired_dia(joint_ring_dia[sel_joint],
-                                 proj_z[0][pt]);
+                                 proj_z[pb][pt]);
             ring_dia = (u8)((dia + 7) & ~1);
             if (ring_dia < RING_DIA_MIN) ring_dia = RING_DIA_MIN;
             if (ring_dia > 32) ring_dia = 32;
             ring_px = ball_container_px[ring_dia - BALL_DIA_MIN];
-            rx = proj_x[0][pt] - (ring_dia >> 1) -
+            rx = proj_x[pb][pt] - (ring_dia >> 1) -
                  ((ring_px - ring_dia) >> 1);
-            ry = proj_y[0][pt] - (ring_dia >> 1) -
+            ry = proj_y[pb][pt] - (ring_dia >> 1) -
                  ((ring_px - ring_dia) >> 1);
         }
         VDP_setSpriteFull(0, rx, ry,
@@ -702,15 +832,36 @@ static void draw_bodies(u16 interp, u16 sel_joint, bool ring_on)
         draw_ball *ball = &balls[i];
         u16 px = ball_container_px[ball->dia - BALL_DIA_MIN];
         /* Center the ball, not the container: sprite origin is
-         * center minus half diameter minus container pad. As the
-         * diameter steps by 1 px, growth alternates sides and the
-         * center stays put within half a pixel, no position jump
-         * when the container rounds up at 9, 17 or 25 px. */
+         * center minus half diameter minus container pad. Detail
+         * overlays are container-sized, centered directly. */
         s16 sx = ball->x - (ball->dia >> 1) - ((px - ball->dia) >> 1);
         s16 sy = ball->y - (ball->dia >> 1) - ((px - ball->dia) >> 1);
         u16 tile;
         s16 ly;
-        if (ball->head)
+        if (ball->detail == 1)
+        {
+            static const u16 *eyes_tables[3] = {
+                eyes_l_tile, eyes_c_tile, eyes_r_tile
+            };
+            tile = BALL_TILE +
+                eyes_tables[ball->dark][detail_bucket(ball->dia)];
+            px = ball->dia;
+            sx = ball->x - (px >> 1);
+            sy = ball->y - (px >> 1);
+        }
+        else if (ball->detail == 2)
+        {
+            tile = BALL_TILE + belt_tile[detail_bucket(ball->dia)];
+            px = ball->dia;
+            sx = ball->x - (px >> 1);
+            sy = ball->y - (px >> 1);
+        }
+        else if (ball->detail == 4)
+        {
+            tile = BALL_TILE +
+                ring_tile[(ball->dia - RING_DIA_MIN) >> 1];
+        }
+        else if (ball->head)
             tile = BALL_TILE + (ball->dark ?
                 head_tile_dark[ball->dia - HEAD_DIA_MIN] :
                 head_tile[ball->dia - HEAD_DIA_MIN]);
@@ -733,7 +884,13 @@ static void draw_bodies(u16 interp, u16 sel_joint, bool ring_on)
                 }
             }
     }
-    if (worst > worst_scanline) worst_scanline = worst;
+    sprite_count = n + 1;
+    if (focus >= 0)
+    {
+        sprite_count_focus = n + 1;
+        if (worst > worst_scan_focus) worst_scan_focus = worst;
+    }
+    else if (worst > worst_scanline) worst_scanline = worst;
     VDP_updateSprites(n + 1, DMA);
 }
 
@@ -758,11 +915,18 @@ static void draw_hud(u16 sel_joint, bool title, u16 turn)
         VDP_drawTextFill("", 1, 4, 38);
         return;
     }
-    sprintf(buf, "SEGABASH turn %u  view %s", turn,
-            cam_preset < 5 ? cam_presets[cam_preset].name : "custom");
+    if (in_playback)
+        sprintf(buf, "SEGABASH turn %u  playback view %s", turn,
+                cam_preset < 5 ? cam_presets[cam_preset].name : "custom");
+    else
+        sprintf(buf, "SEGABASH turn %u  P%u plan view %s", turn,
+                planning_player + 1,
+                cam_preset < 5 ? cam_presets[cam_preset].name : "custom");
     VDP_drawTextFill(buf, 1, 1, 38);
+    /* Only the active player's joint state is shown. Opponent
+     * states stay hidden during sequential planning, fairness. */
     sprintf(buf, "joint: %-10s %s", joint_name[sel_joint],
-            state_name[bodies[0].joints[sel_joint].state]);
+            state_name[bodies[planning_player].joints[sel_joint].state]);
     VDP_drawTextFill(buf, 1, 2, 38);
     format_time(tbuf, match_frames);
     sprintf(buf, "f %lu  tf %u/%u  time %s",
@@ -771,12 +935,13 @@ static void draw_hud(u16 sel_joint, bool title, u16 turn)
     format_time(tbuf, plan_frames);
     sprintf(buf, "plan %s", tbuf);
     VDP_drawTextFill(buf, 1, 4, 38);
-    sprintf(buf, "p%u ln%u dr%u pj%u/s scan%u z%u%%",
+    sprintf(buf, "p%u ln%u dr%u fd%u pj%u scan%u/%u z%u%%",
             bench_pair_steps, bench_line_builds, bench_draw_builds,
-            bench_proj_builds, worst_scanline,
+            bench_focus_draws, bench_proj_builds,
+            worst_scan_focus, worst_scanline,
             (cam_scale * 100) >> 8);
     VDP_drawTextFill(buf, 1, 26, 38);
-    VDP_drawText("ud joint lr cam A contr B ext", 1, 27);
+    VDP_drawText("ud joint lr cam A/B/C Start=next", 1, 27);
 }
 
 int main(bool hardReset)
@@ -821,8 +986,8 @@ int main(bool hardReset)
     snapshot_prev();
     VDP_drawText("SEGABASH spike2", 1, 1);
     VDP_drawText("benchmarking...", 1, 2);
-    draw_bodies(FRAMES_PER_STEP, sel, FALSE);
-    build_lines(FRAMES_PER_STEP);
+    draw_bodies(FRAMES_PER_STEP, sel, FALSE, -1);
+    build_lines(FRAMES_PER_STEP, -1);
     queue_lines();
     lines_dirty = FALSE;
     SYS_doVBlankProcess();
@@ -881,9 +1046,26 @@ int main(bool hardReset)
         {
             if (!title && play_steps_left == 0 && !start_used_for_cam)
             {
-                play_steps_left = TURN_STEPS;
-                play_phase = 0;
-                turn_frame = 0;
+                if (planning_player == 0)
+                {
+                    /* P1 confirmed, focus switches to P2. Same
+                     * pad edits P2 for now. P1 states are not
+                     * shown in HUD from here, no leak. */
+                    planning_player = 1;
+                    plan_frames = 0;
+                    lines_dirty = TRUE;
+                    draw_hud(sel, title, turn);
+                }
+                else
+                {
+                    planning_player = 0;
+                    in_playback = TRUE;
+                    play_steps_left = TURN_STEPS;
+                    play_phase = 0;
+                    turn_frame = 0;
+                    lines_dirty = TRUE;
+                    draw_hud(sel, title, turn);
+                }
             }
             start_used_for_cam = FALSE;
         }
@@ -895,6 +1077,8 @@ int main(bool hardReset)
             reset_bodies();
             snapshot_prev();
             turn = 0;
+            planning_player = 0;
+            in_playback = FALSE;
             play_steps_left = 0;
             turn_frame = 0;
             sim_steps = 0;
@@ -916,9 +1100,9 @@ int main(bool hardReset)
             else if (pressed & BUTTON_UP)
                 sel = (sel + SB_JOINT_COUNT - 1) % SB_JOINT_COUNT;
             else if (pressed & BUTTON_A)
-                sb_body_set_joint_state(&bodies[0], sel, SB_CONTRACT);
+                sb_body_set_joint_state(&bodies[planning_player], sel, SB_CONTRACT);
             else if (pressed & BUTTON_B)
-                sb_body_set_joint_state(&bodies[0], sel, SB_EXTEND);
+                sb_body_set_joint_state(&bodies[planning_player], sel, SB_EXTEND);
             else if (pressed & BUTTON_X)
             {
                 /* Debug: shove blue fighter right, zoom test. */
@@ -928,8 +1112,8 @@ int main(bool hardReset)
             }
             else if (pressed & BUTTON_C)
             {
-                u8 st = bodies[0].joints[sel].state;
-                sb_body_set_joint_state(&bodies[0], sel,
+                u8 st = bodies[planning_player].joints[sel].state;
+                sb_body_set_joint_state(&bodies[planning_player], sel,
                     (st == SB_HOLD) ? SB_RELAX : SB_HOLD);
             }
             else
@@ -964,6 +1148,9 @@ int main(bool hardReset)
                 {
                     turn++;
                     plan_frames = 0;
+                    in_playback = FALSE;
+                    planning_player = 0;
+                    lines_dirty = TRUE;
                     if (title)
                     {
                         demo_turn++;
@@ -986,14 +1173,14 @@ int main(bool hardReset)
                     draw_hud(sel, title, turn);
                 }
             }
-            draw_bodies(play_phase, sel, FALSE);
+            draw_bodies(play_phase, sel, FALSE, -1);
             /* Lines rebuilt once per physics step, or when camera
              * moved, not every interpolation frame. Balls interp
              * smoothly; line dots lag at most one step under them.
              * Rebuilding every frame was the playback bottleneck. */
             if (play_phase == 0 || lines_dirty)
             {
-                build_lines(play_phase);
+                build_lines(play_phase, -1);
                 queue_lines();
                 lines_dirty = FALSE;
             }
@@ -1001,10 +1188,13 @@ int main(bool hardReset)
         }
         else
         {
-            draw_bodies(FRAMES_PER_STEP, sel, !title && ((frame >> 3) & 1));
+            draw_bodies(FRAMES_PER_STEP, sel,
+                        !title && ((frame >> 3) & 1),
+                        title ? -1 : (s8)planning_player);
             if (lines_dirty)
             {
-                build_lines(FRAMES_PER_STEP);
+                build_lines(FRAMES_PER_STEP,
+                            title ? -1 : (s8)planning_player);
                 queue_lines();
                 lines_dirty = FALSE;
             }

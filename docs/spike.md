@@ -671,3 +671,118 @@ selected, docs/spike6-turn.png after 55 steps of R pec contract
 (arm pulled in toward centreline), docs/title6.png attract.
 Planning and turn shots from temporary boot-state builds, same
 code otherwise, final ROM rebuilt clean from real source, as v5.
+
+## V8: planning focus mode, fighter detail (2026-12-17)
+
+Dayset asked for the real budget first: scene items never grow
+beyond what is drawn, so if VRAM use were 20 to 30 percent the
+free tiles could carry fighter detail, and planning could show
+one fighter then switch to the second. Measured answer: balls
+alone are 67 percent of tile space, not 20 to 30. Detail had to
+fit the actual free budget, 202 tiles, plus sprite and scanline
+headroom freed by focus mode.
+
+### Budget, before and after
+
+Tile space is 1536 tiles (plane B at 0xC000). Font sits at 1440.
+
+| Item | Tiles | Percent of tile space |
+|---|---|---|
+| Ball set v5/v6 (spheres, heads, rings) | 1028 | 66.9 |
+| V8 detail (eyes x3 offsets, belt) | 116 | 7.6 |
+| Skeleton line pool | 192 | 12.5 |
+| Floor | 2 | 0.1 |
+| System | 16 | 1.0 |
+| Font | 96 | 6.3 |
+| Free before font | 86 | 5.6 |
+
+Layout ends at tile 1354, font at 1440, 86 tiles (2.7 KB) free.
+Before v8 it ended at 1238 with 202 free. check_sizes.py
+recomputes this and passes.
+
+Sprites, hardware limit 80, scanline limit 20:
+
+| Mode | Sprites | Worst scanline, angled bench |
+|---|---|---|
+| Focus planning | 49 of 80 | 14 of 20 |
+| Playback / attract | 67 of 80 | 18 of 20 |
+| Before v8, both full | 55 of 80 | about 15 to 16 of 20 |
+
+Scanline worst is measured untimed at boot for both modes and
+shown in HUD as scan focus/playback. Side view scanline was not
+re-measured this pass, angled bench only, stated honestly.
+
+### Focus planning flow
+
+Sequential planning, one fighter at a time:
+
+1. Title attract unchanged, both fighters full detail, orbit.
+2. Start: P1 planning. Red full detail, 27 balls plus detail
+   overlays plus selection ring. Blue simplified for aiming:
+   15 joint balls only (head, chest, pelvis, shoulders, elbows,
+   hands, hips, knees, feet), no mid-limb fill, dim ramp, 3/4
+   diameter, skeleton lines dim. Present and aimable, clearly
+   not the active fighter.
+3. Start release: P1 confirmed, focus switches to P2. Blue full
+   detail, red simplified. Same pad edits P2 joint states for
+   now, second pad is later work. HUD says P1 plan or P2 plan.
+4. Start release again: playback, both fighters full detail for
+   the 5-step turn. Then back to P1 planning.
+
+Fairness: sequential planning on one screen can leak. The HUD
+only ever shows the active player's joint name and state, and
+the simplified opponent shows current pose, which does not move
+until playback, so chosen states are not visible in pose or HUD.
+Ghost preview later must keep that property: preview only the
+active player's own body, never a combined ghost that reveals
+the opponent's locked-in states. Reset is title Start, which
+resets bodies, turn, timers and planning player. Demo attract
+unchanged apart from detail overlays.
+
+### Detail, information first
+
+Per full-detail fighter, 6 overlay sprites, 12 both fighters:
+
+- Eyes, 87 tiles for 3 facing offsets at 16/24/32 px. Body
+  frame facing (up cross lateral) is rotated by camera yaw;
+  eyes shift left, center or right with the screen component
+  and hide when the fighter faces away. P2 in angled view shows
+  both eyes, P1 in profile shows one, which is correct.
+- Belt, 29 tiles, yellow stripe at pelvis, PAL3. Honest read:
+  mostly a yellow tab at the pelvis edge in angled view, hip
+  and thigh balls cover the middle. Weakest detail kept.
+- Hand cuffs and shoe rings, 0 new tiles: selection ring tiles
+  reused in black (PAL0 index 7) around hands and feet. Limb
+  ends read at a glance, subtle, no clutter.
+- Chest emblem was built, then cut before shipping: invisible
+  in screenshots and it pushed playback scanline worst to
+  20 of 20, zero margin. Without it, 18 of 20. Its 29 tiles
+  were removed from the generator, not left as dead VRAM.
+
+Detail overlays sort just in front of their own ball by depth.
+Both palettes work because detail uses PAL0/PAL3 indices, not
+fighter ramps. Sizes bucket to 16/24/32, coarse steps invisible
+on eyes and belt.
+
+### Cost
+
+Profile HUD: p7 ln18 dr24 fd30 pj76 scan14/18 z100. Physics
+unchanged 7 pair-steps/s, lines 18 builds/s (was 20), playback
+draw 24/s (was 30, 12 more sprites sorted and written), focus
+draw 30/s, projection 76/s. Focus planning is cheaper to draw
+than the old both-full planning, playback pays for detail.
+Planning redraws are paused-time, so focus draw rate is comfort,
+playback draw rate is the real cost, named as such.
+
+A stack overflow was caught in screenshot testing: detail array
+sized for 12 overlays when the first cut had 14, ROM crashed to
+black. Fixed by sizing to the actual count, then emblem cut
+brought it to 12. Host tests cannot catch ROM stack bounds,
+screenshots did.
+
+ROM 262144 bytes, MD5 12fa2d680704f521ced5af27779f7c93, clean
+rebuild from empty out/ identical twice. Host tests all pass,
+physics untouched, hashes unchanged from v6. Screenshots:
+docs/focus-p1.png, docs/focus-p2.png, docs/playback8.png, from
+temporary boot-state builds as in v5/v6, final ROM rebuilt clean
+from real source.
