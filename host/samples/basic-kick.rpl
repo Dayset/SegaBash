@@ -1,0 +1,10 @@
+# GUIDE-ENCODED move, not a real replay. Basic kick tutorial:
+# hold all, contract left hip, extend right ankle, contract
+# right knee, extend right hip, space x4 (four 10-frame turns).
+# https://forum.toribash.com/showthread.php?t=6807
+# tail-frames: 40
+VERSION 10
+FIGHTNAME 0; basic kick guide-encoded
+NEWGAME 0;500 10 0 0 0 10 100 0 0 classic 0 0 65 0 0 0 1 0 2 0 0 0
+FRAME 0; 0 0 0 0
+JOINT 0; 0 3 1 3 2 3 3 3 4 3 5 3 6 3 7 3 8 3 9 3 10 3 11 3 12 3 13 3 14 1 15 2 16 2 17 3 18 1 19 3

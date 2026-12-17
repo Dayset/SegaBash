@@ -1,0 +1,14 @@
+# GUIDE-ENCODED move, not a real replay. Suplex opener:
+# extend glutes, relax knees/hips, hold ankles, contract
+# abs/elbows, extend pecs/wrists/neck, lower shoulders
+# (shoulder extend), hold lumbar/chest. Chest and lumbar are
+# unmapped in our engine and counted by the tool.
+# Source: Toribash community move guides (see
+# docs/toribash-alignment.md). Settings assumed aikido style
+# (turnframes 20, engagedistance 80, gravity -30).
+VERSION 10
+FIGHTNAME 0; suplex opener guide-encoded
+NEWGAME 0;500 20 20 0 0 11 80 0 1 aikido.tbm 0 450 100 100 0 0 1 0 2 0 0 0 0 0 1 0.000000 0.000000 -30.000000 0 0 0 0 8
+FRAME 0; 0 0 0 0
+JOINT 0; 0 1 1 3 2 3 3 2 4 1 5 1 6 2 7 1 8 1 9 2 10 1 11 1 12 1 13 1 14 4 15 4 16 4 17 4 18 3 19 3
+JOINT 1; 0 3 1 3 2 3 3 3 4 3 5 3 6 3 7 3 8 3 9 3 10 3 11 3 12 3 13 3 14 3 15 3 16 3 17 3 18 3 19 3

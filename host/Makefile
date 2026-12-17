@@ -5,10 +5,22 @@ CFLAGS = -std=c99 -Wall -Wextra -O2 -I../src
 test_physics: ../src/physics.c ../src/physics.h test_physics.c
 	$(CC) $(CFLAGS) -o test_physics ../src/physics.c test_physics.c -lm
 
+# Toribash replay runner: host-only research tool, see
+# docs/toribash-alignment.md.
+rpl_run: ../src/physics.c ../src/physics.h rpl_run.c
+	$(CC) $(CFLAGS) -o rpl_run ../src/physics.c rpl_run.c -lm
+
 test: test_physics
 	./test_physics
 
-clean:
-	rm -f test_physics
+samples: rpl_run
+	./rpl_run samples/decap-fragment.rpl
+	./rpl_run samples/shovel.rpl
+	./rpl_run samples/noobclap.rpl
+	./rpl_run samples/basic-kick.rpl
+	./rpl_run samples/suplex-opener.rpl
 
-.PHONY: test clean
+clean:
+	rm -f test_physics rpl_run
+
+.PHONY: test samples clean
