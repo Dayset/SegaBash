@@ -55,9 +55,11 @@ enum {
     SB_POINT_COUNT
 };
 
-/* Joints with a state. Chest twist, lumbar lateral and glutes are
- * stubbed for now: they need pec/glute points or hinge-axis handling
- * that this prototype does not have yet. See host/README.md. */
+/* Joints with a state. Every joint is a hinge whose axis is the
+ * body lateral axis (see frame_lat below): knees, elbows, ankles and
+ * wrists bend in the sagittal plane, hips and shoulders raise and
+ * lower in the sagittal plane, neck and abs lean forward and back.
+ * Lateral moves (Toribash pec and glute) are out of scope. */
 enum {
     SB_J_NECK = 0,
     SB_J_ABS,
@@ -107,6 +109,14 @@ typedef struct {
     fx seg_a_len;      /* rest length a..j, for angle target */
     fx seg_b_len;      /* rest length j..b */
     fx strength;       /* stiffness of the muscle constraint */
+    int16_t plane_offset8; /* rest (b-j) component along hinge axis,
+                          8.8: the sagittal plane this joint bends
+                          in, offset from the joint point, body
+                          frame. Stored as int16, not fx: reading
+                          fx>>8 lets the compiler emit a word load
+                          at an odd address, which traps on 68000
+                          (measured ADDRESS ERROR in v4 ROM). */
+    int16_t plane_pad;
 } sb_joint;
 
 typedef struct {
@@ -114,6 +124,14 @@ typedef struct {
     sb_constraint constraints[SB_MAX_CONSTRAINTS];
     int constraint_count;
     sb_joint joints[SB_JOINT_COUNT];
+    /* Body frame, recomputed each substep from torso points:
+     * up = pelvis->chest, lat = right shoulder->left shoulder
+     * orthogonalised against up, fwd = up x lat. Hinge axes are
+     * frame_lat, so bend direction follows the body when it
+     * rotates or falls, not the world. Unit vectors, fx. */
+    fx frame_fwd[3];
+    fx frame_up[3];
+    fx frame_lat[3];
     fx gravity_step;   /* gravity displacement per step^2, negative = down */
     int iterations;    /* constraint relaxation passes per substep */
     int substeps;      /* physics substeps per 1/60 s step */

@@ -203,15 +203,155 @@ static void test_extend_shoulder(void)
     dist_after = fx2d(sb_point_distance(&b, SB_PELVIS, SB_L_ELBOW));
     printf("  left elbow y %.3f -> %.3f, pelvis-elbow dist %.3f -> %.3f\n",
            elbow_y_before, elbow_y_after, dist_before, dist_after);
-    /* The arm rises, but sideways as much as forward: the muscle is
-     * a ball joint with no hinge plane yet. Check the raise itself,
-     * and see README for the hinge-plane limitation. */
+    /* Raise itself; direction (forward not sideways) is asserted
+     * in test_direction below. */
     CHECK(elbow_y_after > elbow_y_before + 0.10,
           "arm raised by %.3f units", elbow_y_after - elbow_y_before);
     CHECK(dist_after > dist_before + 0.15,
           "shoulder opened by %.3f units", dist_after - dist_before);
 }
 
+
+
+/* --- v4 direction tests ------------------------------------------- */
+
+/* Lateral axis estimated independently in the test, from shoulders
+ * orthogonalised against pelvis->chest, same definition as core. */
+static void test_lateral(const sb_body *b, double lat[3])
+{
+    double up[3], d, len;
+    int i;
+    up[0] = fx2d(b->points[SB_CHEST].x - b->points[SB_PELVIS].x);
+    up[1] = fx2d(b->points[SB_CHEST].y - b->points[SB_PELVIS].y);
+    up[2] = fx2d(b->points[SB_CHEST].z - b->points[SB_PELVIS].z);
+    len = sqrt(up[0]*up[0] + up[1]*up[1] + up[2]*up[2]);
+    for (i = 0; i < 3; i++) up[i] /= len;
+    lat[0] = fx2d(b->points[SB_L_SHOULDER].x - b->points[SB_R_SHOULDER].x);
+    lat[1] = fx2d(b->points[SB_L_SHOULDER].y - b->points[SB_R_SHOULDER].y);
+    lat[2] = fx2d(b->points[SB_L_SHOULDER].z - b->points[SB_R_SHOULDER].z);
+    d = lat[0]*up[0] + lat[1]*up[1] + lat[2]*up[2];
+    for (i = 0; i < 3; i++) lat[i] -= d * up[i];
+    len = sqrt(lat[0]*lat[0] + lat[1]*lat[1] + lat[2]*lat[2]);
+    for (i = 0; i < 3; i++) lat[i] /= len;
+}
+
+/* Angle between segment j->b and the sagittal plane, degrees.
+ * 0 = perfectly in plane. */
+static double plane_deviation_deg(const sb_body *b, int j, int c)
+{
+    double lat[3], v[3], len, dot;
+    test_lateral(b, lat);
+    v[0] = fx2d(b->points[c].x - b->points[j].x);
+    v[1] = fx2d(b->points[c].y - b->points[j].y);
+    v[2] = fx2d(b->points[c].z - b->points[j].z);
+    len = sqrt(v[0]*v[0] + v[1]*v[1] + v[2]*v[2]);
+    dot = (v[0]*lat[0] + v[1]*lat[1] + v[2]*lat[2]) / len;
+    if (dot > 1.0) dot = 1.0;
+    if (dot < -1.0) dot = -1.0;
+    return asin(fabs(dot)) * 180.0 / 3.14159265358979;
+}
+
+static void pin_torso(sb_body *b)
+{
+    sb_body_set_pinned(b, SB_HEAD, 1);
+    sb_body_set_pinned(b, SB_NECK, 1);
+    sb_body_set_pinned(b, SB_CHEST, 1);
+    sb_body_set_pinned(b, SB_LUMBAR, 1);
+    sb_body_set_pinned(b, SB_PELVIS, 1);
+    sb_body_set_pinned(b, SB_R_SHOULDER, 1);
+    sb_body_set_pinned(b, SB_L_SHOULDER, 1);
+    sb_body_set_pinned(b, SB_R_HIP, 1);
+    sb_body_set_pinned(b, SB_L_HIP, 1);
+}
+
+static void test_direction(void)
+{
+    sb_body b;
+    int i;
+    double x0, y0, z0, dx, dy, dz, dev;
+
+    printf("direction test: hinge planes, zero gravity, pinned torso\n");
+
+    /* Knee contract: ankle must travel backward (facing is +X)
+     * and the shin must stay in the sagittal plane. */
+    sb_body_init(&b); b.gravity_step = 0;
+    sb_body_set_all_joint_states(&b, SB_RELAX);
+    pin_torso(&b);
+    /* Segment-relative: shin direction must swing backward.
+     * Absolute ankle can stay put while the thigh rotates. */
+    x0 = fx2d(b.points[SB_R_ANKLE].x - b.points[SB_R_KNEE].x);
+    z0 = fx2d(b.points[SB_R_ANKLE].z - b.points[SB_R_KNEE].z);
+    sb_body_set_joint_state(&b, SB_J_R_KNEE, SB_CONTRACT);
+    for (i = 0; i < 60; i++) sb_body_step(&b);
+    dx = fx2d(b.points[SB_R_ANKLE].x - b.points[SB_R_KNEE].x) - x0;
+    dz = fx2d(b.points[SB_R_ANKLE].z - b.points[SB_R_KNEE].z) - z0;
+    dev = plane_deviation_deg(&b, SB_R_KNEE, SB_R_ANKLE);
+    printf("  knee contract: ankle dx %.3f dz %.3f, shin plane dev %.1f deg\n",
+           dx, dz, dev);
+    CHECK(dx < -0.05, "shin swung backward (seg dx %.3f)", dx);
+    CHECK(dev < 15.0, "shin in sagittal plane (dev %.1f deg)", dev);
+
+    /* Elbow contract: wrist forward/up in plane. */
+    sb_body_init(&b); b.gravity_step = 0;
+    sb_body_set_all_joint_states(&b, SB_RELAX);
+    pin_torso(&b);
+    x0 = fx2d(b.points[SB_R_WRIST].x - b.points[SB_R_ELBOW].x);
+    y0 = fx2d(b.points[SB_R_WRIST].y - b.points[SB_R_ELBOW].y);
+    sb_body_set_joint_state(&b, SB_J_R_ELBOW, SB_CONTRACT);
+    for (i = 0; i < 60; i++) sb_body_step(&b);
+    dx = fx2d(b.points[SB_R_WRIST].x - b.points[SB_R_ELBOW].x) - x0;
+    dy = fx2d(b.points[SB_R_WRIST].y - b.points[SB_R_ELBOW].y) - y0;
+    dev = plane_deviation_deg(&b, SB_R_ELBOW, SB_R_WRIST);
+    printf("  elbow contract: wrist dx %.3f dy %.3f, forearm dev %.1f deg\n",
+           dx, dy, dev);
+    CHECK(dy > 0.03 && dx < -0.05,
+          "forearm folded up/back in plane (seg dx %.3f dy %.3f)", dx, dy);
+    CHECK(dev < 15.0, "forearm in sagittal plane (dev %.1f deg)", dev);
+
+    /* Shoulder contract: elbow raises forward, not sideways. */
+    sb_body_init(&b); b.gravity_step = 0;
+    sb_body_set_all_joint_states(&b, SB_RELAX);
+    pin_torso(&b);
+    x0 = fx2d(b.points[SB_R_ELBOW].x); z0 = fx2d(b.points[SB_R_ELBOW].z);
+    sb_body_set_joint_state(&b, SB_J_R_SHOULDER, SB_CONTRACT);
+    for (i = 0; i < 60; i++) sb_body_step(&b);
+    dx = fx2d(b.points[SB_R_ELBOW].x) - x0;
+    dz = fx2d(b.points[SB_R_ELBOW].z) - z0;
+    dev = plane_deviation_deg(&b, SB_R_SHOULDER, SB_R_ELBOW);
+    printf("  shoulder contract: elbow dx %.3f dz %.3f, upper arm dev %.1f deg\n",
+           dx, dz, dev);
+    CHECK(dx > 0.05 && dx > 2.0 * fabs(dz),
+          "arm raised forward not sideways (dx %.3f, dz %.3f)", dx, dz);
+    CHECK(dev < 15.0, "upper arm in sagittal plane (dev %.1f deg)", dev);
+
+    /* Key test: rotate whole body 90 degrees about Y so facing is
+     * +Z. Knee must still bend backward relative to the body,
+     * i.e. ankle travels in -Z, with small lateral (X) travel.
+     * Direction follows the body frame, not the world. */
+    sb_body_init(&b); b.gravity_step = 0;
+    for (i = 0; i < SB_POINT_COUNT; i++) {
+        sb_point *p = &b.points[i];
+        fx ox = p->x, oz = p->z;
+        p->x = -oz; p->z = ox; p->px = p->x; p->pz = p->z;
+    }
+    sb_body_set_all_joint_states(&b, SB_RELAX);
+    pin_torso(&b);
+    /* Segment-relative: shin direction must swing backward.
+     * Absolute ankle can stay put while the thigh rotates. */
+    x0 = fx2d(b.points[SB_R_ANKLE].x - b.points[SB_R_KNEE].x);
+    z0 = fx2d(b.points[SB_R_ANKLE].z - b.points[SB_R_KNEE].z);
+    sb_body_set_joint_state(&b, SB_J_R_KNEE, SB_CONTRACT);
+    for (i = 0; i < 60; i++) sb_body_step(&b);
+    dx = fx2d(b.points[SB_R_ANKLE].x - b.points[SB_R_KNEE].x) - x0;
+    dz = fx2d(b.points[SB_R_ANKLE].z - b.points[SB_R_KNEE].z) - z0;
+    dev = plane_deviation_deg(&b, SB_R_KNEE, SB_R_ANKLE);
+    printf("  rotated body knee: ankle dx %.3f dz %.3f, shin dev %.1f deg\n",
+           dx, dz, dev);
+    CHECK(dz < -0.05, "shin swung backward vs new facing (seg dz %.3f)", dz);
+    CHECK(fabs(dx) < 0.5 * fabs(dz),
+          "lateral travel small (dx %.3f vs dz %.3f)", dx, dz);
+    CHECK(dev < 15.0, "shin in body sagittal plane (dev %.1f deg)", dev);
+}
 
 static void test_demo_pose(void)
 {
@@ -303,6 +443,7 @@ int main(void)
     test_determinism();
     test_contract();
     test_extend_shoulder();
+    test_direction();
     test_demo_pose();
     test_performance();
     printf("\n%s (%d failure%s)\n",

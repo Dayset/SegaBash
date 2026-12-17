@@ -221,18 +221,33 @@ static const bone_def bone_defs[] = {
 };
 #define BONE_DEF_COUNT ((int)(sizeof(bone_defs) / sizeof(bone_defs[0])))
 
-/* Joint definitions. A joint is a muscle acting on the distance
- * between point a (parent segment) and point b (child segment),
- * across joint point j. Contract and extend move the target distance
- * toward dist_contract / dist_extend; hold keeps the target captured
- * when hold was set; relax applies no muscle, only the min/max
- * angle limits. Distances are permille of the neutral pose distance
- * a..b, measured at init.
+/* Joint definitions. Two constraints per joint, together a hinge:
  *
- * Note: a distance muscle is a ball joint, not a hinge. It controls
- * how much the joint bends, not the plane it bends in. Gravity,
- * braces and limits keep bends plausible in this prototype; hinge
- * plane constraints are a known next step. */
+ * 1. Angle actuator: a muscle acting on the distance between point
+ *    a (parent segment) and point b (child segment), across joint
+ *    point j. Contract and extend move the target distance toward
+ *    dist_contract / dist_extend at rate per step; hold keeps the
+ *    target captured when hold was set; relax applies no muscle,
+ *    only the min/max angle limits. Distances are permille of the
+ *    neutral pose distance a..b, measured at init.
+ * 2. Bend plane: the child segment is kept in the sagittal plane
+ *    through the joint point, perpendicular to the hinge axis.
+ *    The axis is the body lateral axis (frame_lat, recomputed each
+ *    substep from the torso), and each joint keeps its rest lateral
+ *    offset along that axis, so a knee bends backward relative to
+ *    the body even when the body has rotated or fallen. Firm plane
+ *    for hold/contract/extend, soft plane for relax.
+ *
+ * Axis table, all joints: axis = body lateral. Neck and abs lean
+ * forward/back, shoulders and hips raise/lower forward, elbows and
+ * knees fold in plane, wrists and ankles flex in plane. Lateral
+ * pec/glute motion is out of scope, shoulder and hip are hinges
+ * here, not ball joints.
+ *
+ * The distance muscle alone (v3 and earlier) controlled bend
+ * amount but not bend plane: direction was emergent from gravity
+ * and braces, a ball construction floating in space. The plane
+ * constraint is what makes direction principled and deterministic. */
 typedef struct {
     uint8_t a, j, b;
     int16_t min_permille, max_permille;
@@ -249,11 +264,11 @@ static const joint_def joint_defs[SB_JOINT_COUNT] = {
     /* shoulders: contract raises arm forward (elbow away from pelvis) */
     { SB_PELVIS, SB_R_SHOULDER, SB_R_ELBOW, 850, 1650, 1500, 950, 16, 500 },
     /* elbows: contract folds forearm */
-    { SB_R_SHOULDER, SB_R_ELBOW, SB_R_WRIST, 620, 1030, 680, 1010, 12, 500 },
+    { SB_R_SHOULDER, SB_R_ELBOW, SB_R_WRIST, 580, 1030, 620, 1010, 12, 650 },
     /* wrists */
     { SB_R_ELBOW, SB_R_WRIST, SB_R_HAND, 720, 1010,  800, 1000, 12, 350 },
     { SB_PELVIS, SB_L_SHOULDER, SB_L_ELBOW, 850, 1650, 1500, 950, 16, 500 },
-    { SB_L_SHOULDER, SB_L_ELBOW, SB_L_WRIST, 620, 1030, 680, 1010, 12, 500 },
+    { SB_L_SHOULDER, SB_L_ELBOW, SB_L_WRIST, 580, 1030, 620, 1010, 12, 650 },
     { SB_L_ELBOW, SB_L_WRIST, SB_L_HAND, 720, 1010,  800, 1000, 12, 350 },
     /* hips: contract raises thigh forward (knee toward lumbar) */
     { SB_LUMBAR, SB_R_HIP, SB_R_KNEE,    680, 1060,  760, 1030, 10, 550 },
@@ -265,6 +280,66 @@ static const joint_def joint_defs[SB_JOINT_COUNT] = {
     { SB_L_HIP, SB_L_KNEE, SB_L_ANKLE,   580, 1030,  640, 1010, 12, 550 },
     { SB_L_KNEE, SB_L_ANKLE, SB_L_FOOT,  760, 1060,  840, 1030, 12, 400 }
 };
+
+/* ------------------------------------------------------------------ */
+/* Body frame                                                         */
+/* ------------------------------------------------------------------ */
+
+/* Normalise an fx vector into out[3], 8.8 arithmetic with 16-bit
+ * operands where possible. Returns 0 if the vector is near zero,
+ * leaving out unchanged, so a collapsed torso keeps the last
+ * sane frame instead of snapping to garbage. */
+static int32_t isqrt32(uint32_t n);
+static int normalize3(fx dx, fx dy, fx dz, fx out[3])
+{
+    int16_t x = (int16_t)(dx >> 8);
+    int16_t y = (int16_t)(dy >> 8);
+    int16_t z = (int16_t)(dz >> 8);
+    int32_t len2 = mul16(x, x) + mul16(y, y) + mul16(z, z);
+    int16_t len = (int16_t)isqrt32((uint32_t)len2);
+    if (len < 16) return 0; /* under 1/16 unit: no direction */
+    out[0] = (fx)(div32_16((int32_t)x << 8, len) << 8);
+    out[1] = (fx)(div32_16((int32_t)y << 8, len) << 8);
+    out[2] = (fx)(div32_16((int32_t)z << 8, len) << 8);
+    return 1;
+}
+
+static fx dot3(const fx a[3], fx x, fx y, fx z)
+{
+    return fx_mul(a[0], x) + fx_mul(a[1], y) + fx_mul(a[2], z);
+}
+
+/* Estimate torso orientation from points. Up from pelvis to chest,
+ * lateral from right shoulder to left shoulder orthogonalised
+ * against up, facing as their cross product. Cheap: a few dozen
+ * fixed-point multiplies once per substep, against hundreds of
+ * constraint solves. */
+static void compute_frame(sb_body *body)
+{
+    const sb_point *pelvis = &body->points[SB_PELVIS];
+    const sb_point *chest = &body->points[SB_CHEST];
+    const sb_point *rs = &body->points[SB_R_SHOULDER];
+    const sb_point *ls = &body->points[SB_L_SHOULDER];
+    fx lat[3];
+    fx d;
+    if (!normalize3(chest->x - pelvis->x, chest->y - pelvis->y,
+                    chest->z - pelvis->z, body->frame_up))
+        return;
+    lat[0] = ls->x - rs->x; lat[1] = ls->y - rs->y; lat[2] = ls->z - rs->z;
+    d = dot3(body->frame_up, lat[0], lat[1], lat[2]);
+    lat[0] -= fx_mul(body->frame_up[0], d);
+    lat[1] -= fx_mul(body->frame_up[1], d);
+    lat[2] -= fx_mul(body->frame_up[2], d);
+    if (!normalize3(lat[0], lat[1], lat[2], body->frame_lat))
+        return;
+    /* fwd = up x lat */
+    body->frame_fwd[0] = fx_mul(body->frame_up[1], body->frame_lat[2]) -
+                         fx_mul(body->frame_up[2], body->frame_lat[1]);
+    body->frame_fwd[1] = fx_mul(body->frame_up[2], body->frame_lat[0]) -
+                         fx_mul(body->frame_up[0], body->frame_lat[2]);
+    body->frame_fwd[2] = fx_mul(body->frame_up[0], body->frame_lat[1]) -
+                         fx_mul(body->frame_up[1], body->frame_lat[0]);
+}
 
 /* ------------------------------------------------------------------ */
 /* Init                                                               */
@@ -328,6 +403,23 @@ void sb_body_init(sb_body *body)
         jt->seg_a_len = sb_point_distance(body, d->a, d->j);
         jt->seg_b_len = sb_point_distance(body, d->j, d->b);
         jt->strength = permille_of(FX_ONE, d->strength_permille);
+    }
+
+    /* Body frame at rest, then each joint's bend-plane offset:
+     * the child segment's rest component along the hinge axis.
+     * Keeping this offset (instead of forcing zero) preserves the
+     * limb's own sagittal plane, offset from the torso centre. */
+    body->frame_fwd[0] = FX_ONE; body->frame_fwd[1] = 0; body->frame_fwd[2] = 0;
+    body->frame_up[0] = 0; body->frame_up[1] = FX_ONE; body->frame_up[2] = 0;
+    body->frame_lat[0] = 0; body->frame_lat[1] = 0; body->frame_lat[2] = FX_ONE;
+    compute_frame(body);
+    for (i = 0; i < SB_JOINT_COUNT; i++) {
+        sb_joint *jt = &body->joints[i];
+        const sb_point *j = &body->points[jt->j];
+        const sb_point *b = &body->points[jt->b];
+        jt->plane_offset8 = (int16_t)(dot3(body->frame_lat,
+                                b->x - j->x, b->y - j->y, b->z - j->z) >> 8);
+        jt->plane_pad = 0;
     }
 
     /* g = 9.8 units/s^2, dt = 1/60 s: g*dt*dt = 0.002722 units. */
@@ -453,6 +545,70 @@ static void solve_distance(sb_body *body, int ia, int ib, fx target,
     }
 }
 
+/* Hinge bend-plane constraint. The child point b is pulled toward
+ * the sagittal plane through joint point j: its component along
+ * the hinge axis (body lateral) must equal the joint's rest
+ * offset. Correction is along the axis only, split between b and
+ * j by fixed shares, pinned points do not move. This is the
+ * constraint that gives joints a direction: the distance muscle
+ * decides how much bend, this decides which way. */
+static void solve_hinge_plane(sb_body *body, const sb_joint *jt)
+{
+    sb_point *j = &body->points[jt->j];
+    sb_point *b = &body->points[jt->b];
+    int16_t ax, ay, az, dx, dy, dz, err, cx, cy, cz;
+    int32_t stiff8;
+    if (j->pinned && b->pinned) return;
+    /* 8.8 arithmetic, 16-bit operands: the fx form measured
+     * physics 8 to 6 pair-steps/s in ROM. Axis and delta in 8.8,
+     * err in 8.8 units, correction back to fx at apply time. */
+    ax = (int16_t)(body->frame_lat[0] >> 8);
+    ay = (int16_t)(body->frame_lat[1] >> 8);
+    az = (int16_t)(body->frame_lat[2] >> 8);
+    dx = (int16_t)((b->x - j->x) >> 8);
+    dy = (int16_t)((b->y - j->y) >> 8);
+    dz = (int16_t)((b->z - j->z) >> 8);
+    err = (int16_t)(rshift8_round(mul16(ax, dx) + mul16(ay, dy) +
+                                  mul16(az, dz))
+                    - jt->plane_offset8);
+    if (err >= -1 && err <= 1) return; /* under 1/256 unit */
+    /* Firm plane when driven or held, soft when relaxed so a limp
+     * limb can still flop a little. 1/8 per substep, applied
+     * 4 substeps per step: stronger values ratchet the body
+     * sideways through ground friction (measured drift 7.8 units
+     * in 600 steps at 1/2, 0.68 at 1/8 per substep frame rate,
+     * v3 was 1.85). */
+    stiff8 = (jt->state == SB_RELAX) ? 16 : 64; /* 1/32, 1/8 in 8.8 */
+    err = rshift8_round(mul16(err, (int16_t)stiff8));
+    cx = rshift8_round(mul16(ax, err));
+    cy = rshift8_round(mul16(ay, err));
+    cz = rshift8_round(mul16(az, err));
+    /* Previous positions move by the same correction: the plane
+     * projection must not inject velocity, or the coupled
+     * distance/plane Gauss-Seidel cycle pumps energy into the
+     * body (measured: standing body launched itself in v4 first
+     * cut). Direction is kinematic, muscles provide the motion.
+     * Equal shares: net displacement zero, otherwise the
+     * projection ratchets the whole body sideways step after
+     * step (measured 7 units drift in 600 steps at 3/4-1/4).
+     * Half share in fx is correction8 << 7. */
+    if (!b->pinned && !j->pinned) {
+        fx bx = (fx)cx << 7, by = (fx)cy << 7, bz = (fx)cz << 7;
+        b->x -= bx; b->y -= by; b->z -= bz;
+        b->px -= bx; b->py -= by; b->pz -= bz;
+        j->x += bx; j->y += by; j->z += bz;
+        j->px += bx; j->py += by; j->pz += bz;
+    } else if (!b->pinned) {
+        fx bx = (fx)cx << 8, by = (fx)cy << 8, bz = (fx)cz << 8;
+        b->x -= bx; b->y -= by; b->z -= bz;
+        b->px -= bx; b->py -= by; b->pz -= bz;
+    } else {
+        fx bx = (fx)cx << 8, by = (fx)cy << 8, bz = (fx)cz << 8;
+        j->x += bx; j->y += by; j->z += bz;
+        j->px += bx; j->py += by; j->pz += bz;
+    }
+}
+
 static void ground_clamp(sb_body *body)
 {
     int i;
@@ -498,10 +654,8 @@ static void body_substep(sb_body *body)
         for (i = 0; i < SB_JOINT_COUNT; i++) {
             const sb_joint *jt = &body->joints[i];
             if (jt->state != SB_RELAX) {
-                /* Distance muscle: bend amount only, no hinge plane.
-                 * Far cheaper than the angle-gradient solve and, per
-                 * design decision, exact hinge behaviour is not
-                 * required. See docs/spike.md for measured cost. */
+                /* Angle actuator: distance muscle for bend amount.
+                 * Bend plane is solve_hinge_plane below. */
                 solve_distance(body, jt->a, jt->b, jt->dist_target,
                                jt->strength, FX_ONE / 2);
             } else {
@@ -518,12 +672,16 @@ static void body_substep(sb_body *body)
         ground_clamp(body);
     }
 
+    /* Bend planes once per substep, after distance relaxation:
+     * direction projection, not another relaxation fighter. */
+    for (i = 0; i < SB_JOINT_COUNT; i++)
+        solve_hinge_plane(body, &body->joints[i]);
 
-    /* Posture assist (simplified, not a hinge): while a foot is on
-     * the ground, gently pull chest and head back over the pelvis.
-     * Ball joints have no balance feedback and fold into piles
-     * without this; strength is small enough that punches and
-     * leans still happen, it only stops collapse. */
+
+    /* Posture assist, reduced in v4 from 1/64 to 1/128 per substep:
+     * hinge planes and torso braces now keep the figure coherent,
+     * this only counters slow balance drift while grounded. It is
+     * a balance nudge, not a direction constraint. */
     if (body->points[SB_R_FOOT].contact || body->points[SB_L_FOOT].contact ||
         body->points[SB_R_ANKLE].contact || body->points[SB_L_ANKLE].contact) {
         static const uint8_t upper[3] = { SB_CHEST, SB_NECK, SB_HEAD };
@@ -531,8 +689,8 @@ static void body_substep(sb_body *body)
         for (u = 0; u < 3; u++) {
             sb_point *p = &body->points[upper[u]];
             if (p->pinned) continue;
-            p->x += (body->points[SB_PELVIS].x - p->x) >> 6;
-            p->z += (body->points[SB_PELVIS].z - p->z) >> 6;
+            p->x += (body->points[SB_PELVIS].x - p->x) >> 7;
+            p->z += (body->points[SB_PELVIS].z - p->z) >> 7;
         }
     }
 
@@ -606,6 +764,11 @@ void sb_body_step(sb_body *body)
         }
     }
 
+    /* Body frame once per step, hinge axes for all substeps.
+     * Per-substep recompute measured physics 8 to 6 pair-steps/s
+     * in ROM; torso orientation changes little within one step,
+     * and direction tests are unchanged at this rate. */
+    compute_frame(body);
     for (sub = 0; sub < body->substeps; sub++)
         body_substep(body);
     body->step_count++;

@@ -38,14 +38,16 @@ checks. The core has none; verify with
   32 bone and brace constraints, 14 stateful joints. All topology
   is data tables in `physics.c`; rest lengths are measured from the
   standing pose at init.
-- Joints: contract / extend / hold / relax. The muscle target is a
-  target distance between the points either side of the joint,
-  travelling at a per-joint rate; hold captures the current bend.
-  The solve is a plain distance constraint. An earlier PBD
-  angle-gradient solve was replaced: exact hinge behaviour is not
-  required by design, and the angle solve measured as the dominant
-  ROM cost. Distance muscles drift sideways over seconds when
-  holding still; the player is the balance loop.
+- Joints are hinges with real direction (v4): contract / extend /
+  hold / relax. Two constraints per joint. The angle actuator is a
+  distance muscle between the points either side of the joint,
+  target travelling at a per-joint rate, hold captures the bend.
+  The bend plane keeps the child segment in the sagittal plane
+  through the joint, perpendicular to the body lateral axis,
+  estimated each step from the torso, so direction follows the
+  body when it rotates or falls. Firm plane when driven or held,
+  soft when relaxed. See docs/spike.md v4 for axis table, test
+  degrees, and cost.
 - Distance solve runs in 8.8 fixed point with 16-bit operands so
   the 68000 uses muls.w and divs.w. Positions stay 16.16. This
   took the ROM from under 1 to 12 pair-steps/s. See docs/spike.md.
@@ -86,15 +88,19 @@ checks. The core has none; verify with
   player is the balance loop, as in Toribash. If that feels bad in
   the spike, options are a wider stance, stronger ankle hold, or
   a small balance assist in hold state. Not decided.
-- Muscles are ball joints, not hinges, by design decision
-  (research section 10). They control bend amount, not bend plane.
+- Hinges are simplified: positional plane projection plus a
+  distance actuator. No torque, no angular momentum, shoulder and
+  hip raise and lower in the sagittal plane only, no lateral
+  pec or glute motion.
 - Stubbed joints: chest twist, lumbar lateral, glutes, pecs. The
   14 implemented joints cover neck, abs, shoulder, elbow, wrist,
   hip, knee, ankle per side.
 - No fighter-vs-fighter collision, grab, damage, or dismemberment
   yet. Sphere-vs-sphere between body parts is the planned route
   (research section 4); point radii already exist for it.
-- No self-collision. Limbs can pass through the torso.
+- Self-collision lite only: elbows, hands, knees and feet stay
+  out of head, chest and pelvis spheres. Limbs can still cross
+  each other.
 - Ground is an infinite plane. Dojo ring and DQ checks are game
   logic on top of point contact flags, not physics.
 

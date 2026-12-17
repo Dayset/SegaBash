@@ -372,3 +372,106 @@ step, 15 frames per 5-step turn.
   1.85 units) thanks to posture assist; drift is the remaining
   balance issue, player still corrects position.
 - No fighter collision, grab, damage, DQ, ghost yet. Ghost next.
+
+## V4: proper joint direction (2026-12-17)
+
+Dayset diagnosis, correct: "we are not calculating the joint
+direction properly and it's more like a ball construction floating
+in the space." V3 joints were distance muscles across the joint
+point. That controls bend amount, not bend plane. Direction was
+emergent from gravity, braces and limits.
+
+### New hinge model
+
+Two constraints per joint, together a hinge:
+
+1. Angle actuator, unchanged: distance muscle between parent and
+   child segment points, target travels at a rate for contract and
+   extend, hold captures, relax is limits only.
+2. Bend plane, new: child segment kept in the sagittal plane
+   through the joint point, perpendicular to the hinge axis.
+
+Body frame is estimated once per step from torso points: up is
+pelvis to chest, lateral is right shoulder to left shoulder
+orthogonalised against up, facing is their cross product. Every
+hinge axis is the body lateral axis, so bend direction follows
+the body when it rotates or falls, not the world. Each joint
+keeps its rest lateral offset along the axis, so a limb bends in
+its own sagittal plane, offset from the torso centre, instead of
+being pulled to the centre plane. Firm plane (1/4 correction per
+substep in 8.8 terms) for hold, contract and extend, soft plane
+(1/16) for relax so a limp limb can still flop a little.
+
+Axis table, all 14 joints, axis = body lateral:
+
+| Joint | Bend in sagittal plane |
+|---|---|
+| neck, abs | lean forward and back |
+| shoulder, hip | raise and lower forward |
+| elbow, knee | fold and extend in plane |
+| wrist, ankle | flex in plane |
+
+Lateral pec and glute motion remains out of scope. Shoulder and
+hip are hinges here, not ball joints. Still simplified: no
+torque, no angular momentum, no exact hinge anatomy, direction
+is a positional plane projection plus a distance actuator.
+
+Posture assist reduced from 1/64 to 1/128 per substep now that
+planes and braces keep the figure coherent. It remains as a
+balance nudge only. Torso braces kept.
+
+### Direction tests, host, degrees
+
+New test_direction, zero gravity, pinned torso, 60 steps each.
+Plane deviation is the angle between the child segment and the
+body sagittal plane, estimated independently in the test:
+
+- Knee contract: shin segment swung backward, seg dx -0.206,
+  lateral dz 0.000, shin deviation 2.5 degrees.
+- Elbow contract: forearm folded up and back, seg dx -0.159,
+  dy 0.045, deviation 13.2 degrees.
+- Shoulder contract: elbow dx 0.131 forward, dz 0.007 lateral,
+  upper arm deviation 12.2 degrees. Forward, not sideways.
+- Rotated body, facing +Z after a 90 degree turn about Y: knee
+  contract shin seg dz -0.210 backward relative to the new
+  facing, lateral dx 0.000, deviation 2.5 degrees. Direction
+  follows the body frame. This is the key test.
+
+Existing tests all pass. Stand: head 1.643 at 600 steps, drift
+2.812 units (v3 drift 1.85, honest regression, still standing).
+Demo pose 3 loops: end head 1.583, min head-pelvis 0.625, torso
+ratio 0.977..1.011. Contract: knee 143.0 to 74.2 degrees, elbow
+72.1 to 37.8. Hashes: drop 4fb10687, stand e5f63f87,
+determinism 8982f226, demo 56d39716, performance dc880324 at
+about 49,000 steps/s host.
+
+### Cost and traps found
+
+ROM profile unchanged from v3: physics 8 pair-steps/s, lines
+20/s, draw 32/s, projection 76/s, scanline 14 of 20 in planning
+view. Getting there took three measured fixes:
+
+- Plane projection must move previous positions by the same
+  correction. Without that it injects velocity and the coupled
+  distance and plane cycle launches the standing body.
+- Equal correction shares on child and joint points, and gentle
+  stiffness. Asymmetric or strong projection ratchets the body
+  sideways through ground friction, 7.8 units drift in 600 steps
+  at the first settings.
+- Frame computed once per step, not per substep, and plane solve
+  in 8.8 fixed point with 16-bit operands. The fx form measured
+  physics 8 to 6 pair-steps/s. Back to 8.
+- ADDRESS ERROR trap: storing the plane offset as fx and reading
+  offset>>8 let the compiler emit a word load at an odd address,
+  which traps on the 68000. Offset is stored as int16 8.8 now.
+  Host tests cannot catch this class of bug, only the ROM can.
+
+Screenshots: docs/spike4.png planning, docs/spike4-turn.png after
+a knee-contract turn, tf 5/5, leg bent in plane,
+docs/title4.png attract late orbit, bodies human, no orphan
+lines. ROM 131072 bytes, MD5 6ff25169217378fb2d703f1e96961e1d,
+clean rebuild identical.
+
+Remaining: torso and arm cluster in angled view, standing drift
+2.8 units over 10 s, no collision, grab, damage, DQ or ghost
+yet. Ghost next.
