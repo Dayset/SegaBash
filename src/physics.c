@@ -202,8 +202,8 @@ static const bone_def bone_defs[] = {
     { SB_L_KNEE, SB_L_ANKLE, 900 },
     { SB_L_ANKLE, SB_L_FOOT, 900 },
     /* torso braces */
-    { SB_CHEST, SB_PELVIS, 700 },
-    { SB_NECK, SB_LUMBAR, 500 },
+    { SB_CHEST, SB_PELVIS, 950 },
+    { SB_NECK, SB_LUMBAR, 800 },
     { SB_CHEST, SB_R_SHOULDER, 800 },
     { SB_CHEST, SB_L_SHOULDER, 800 },
     { SB_NECK, SB_R_SHOULDER, 600 },
@@ -211,13 +211,13 @@ static const bone_def bone_defs[] = {
     { SB_R_SHOULDER, SB_L_SHOULDER, 800 },
     { SB_PELVIS, SB_R_HIP, 800 },
     { SB_PELVIS, SB_L_HIP, 800 },
-    { SB_LUMBAR, SB_R_HIP, 600 },
-    { SB_LUMBAR, SB_L_HIP, 600 },
+    { SB_LUMBAR, SB_R_HIP, 800 },
+    { SB_LUMBAR, SB_L_HIP, 800 },
     { SB_R_HIP, SB_L_HIP, 800 },
-    { SB_CHEST, SB_R_HIP, 400 },
-    { SB_CHEST, SB_L_HIP, 400 },
-    { SB_PELVIS, SB_R_SHOULDER, 300 },
-    { SB_PELVIS, SB_L_SHOULDER, 300 }
+    { SB_CHEST, SB_R_HIP, 750 },
+    { SB_CHEST, SB_L_HIP, 750 },
+    { SB_PELVIS, SB_R_SHOULDER, 650 },
+    { SB_PELVIS, SB_L_SHOULDER, 650 }
 };
 #define BONE_DEF_COUNT ((int)(sizeof(bone_defs) / sizeof(bone_defs[0])))
 
@@ -243,27 +243,27 @@ typedef struct {
 
 static const joint_def joint_defs[SB_JOINT_COUNT] = {
     /* neck: contract tucks head forward/down */
-    { SB_CHEST, SB_NECK, SB_HEAD,        700, 1050,  850, 1000, 10, 300 },
+    { SB_CHEST, SB_NECK, SB_HEAD,        800, 1030,  880, 1000, 10, 450 },
     /* abs: contract leans torso forward */
-    { SB_CHEST, SB_LUMBAR, SB_PELVIS,    700, 1050,  800, 1020, 10, 400 },
+    { SB_CHEST, SB_LUMBAR, SB_PELVIS,    800, 1030,  860, 1010, 10, 550 },
     /* shoulders: contract raises arm forward (elbow away from pelvis) */
-    { SB_PELVIS, SB_R_SHOULDER, SB_R_ELBOW, 800, 1900, 1700, 900, 20, 450 },
+    { SB_PELVIS, SB_R_SHOULDER, SB_R_ELBOW, 850, 1650, 1500, 950, 16, 500 },
     /* elbows: contract folds forearm */
-    { SB_R_SHOULDER, SB_R_ELBOW, SB_R_WRIST, 550, 1050, 620, 1020, 14, 400 },
+    { SB_R_SHOULDER, SB_R_ELBOW, SB_R_WRIST, 620, 1030, 680, 1010, 12, 500 },
     /* wrists */
-    { SB_R_ELBOW, SB_R_WRIST, SB_R_HAND, 600, 1020,  700, 1000, 14, 250 },
-    { SB_PELVIS, SB_L_SHOULDER, SB_L_ELBOW, 800, 1900, 1700, 900, 20, 450 },
-    { SB_L_SHOULDER, SB_L_ELBOW, SB_L_WRIST, 550, 1050, 620, 1020, 14, 400 },
-    { SB_L_ELBOW, SB_L_WRIST, SB_L_HAND, 600, 1020,  700, 1000, 14, 250 },
+    { SB_R_ELBOW, SB_R_WRIST, SB_R_HAND, 720, 1010,  800, 1000, 12, 350 },
+    { SB_PELVIS, SB_L_SHOULDER, SB_L_ELBOW, 850, 1650, 1500, 950, 16, 500 },
+    { SB_L_SHOULDER, SB_L_ELBOW, SB_L_WRIST, 620, 1030, 680, 1010, 12, 500 },
+    { SB_L_ELBOW, SB_L_WRIST, SB_L_HAND, 720, 1010,  800, 1000, 12, 350 },
     /* hips: contract raises thigh forward (knee toward lumbar) */
-    { SB_LUMBAR, SB_R_HIP, SB_R_KNEE,    600, 1100,  700, 1050, 12, 450 },
+    { SB_LUMBAR, SB_R_HIP, SB_R_KNEE,    680, 1060,  760, 1030, 10, 550 },
     /* knees: contract folds shin back */
-    { SB_R_HIP, SB_R_KNEE, SB_R_ANKLE,   500, 1050,  580, 1020, 14, 450 },
+    { SB_R_HIP, SB_R_KNEE, SB_R_ANKLE,   580, 1030,  640, 1010, 12, 550 },
     /* ankles: contract lifts toes */
-    { SB_R_KNEE, SB_R_ANKLE, SB_R_FOOT,  650, 1100,  750, 1050, 14, 300 },
-    { SB_LUMBAR, SB_L_HIP, SB_L_KNEE,    600, 1100,  700, 1050, 12, 450 },
-    { SB_L_HIP, SB_L_KNEE, SB_L_ANKLE,   500, 1050,  580, 1020, 14, 450 },
-    { SB_L_KNEE, SB_L_ANKLE, SB_L_FOOT,  650, 1100,  750, 1050, 14, 300 }
+    { SB_R_KNEE, SB_R_ANKLE, SB_R_FOOT,  760, 1060,  840, 1030, 12, 400 },
+    { SB_LUMBAR, SB_L_HIP, SB_L_KNEE,    680, 1060,  760, 1030, 10, 550 },
+    { SB_L_HIP, SB_L_KNEE, SB_L_ANKLE,   580, 1030,  640, 1010, 12, 550 },
+    { SB_L_KNEE, SB_L_ANKLE, SB_L_FOOT,  760, 1060,  840, 1030, 12, 400 }
 };
 
 /* ------------------------------------------------------------------ */
@@ -423,6 +423,12 @@ static void solve_distance(sb_body *body, int ia, int ib, fx target,
     dist2 = mul16(dx, dx) + mul16(dy, dy) + mul16(dz, dz);
     dist = (int16_t)isqrt32((uint32_t)dist2);
     if (dist == 0) return;
+    /* Skip tiny errors: most braces are already satisfied most
+     * passes, and the division below is the expensive part. */
+    {
+        int16_t err8 = (int16_t)(dist - (target >> 8));
+        if (err8 >= -1 && err8 <= 1) return;
+    }
 
     /* diff = (dist - target) / dist * stiffness, all 8.8. */
     diff = (int16_t)div32_16(((int32_t)dist - (target >> 8)) << 8, dist);
@@ -473,9 +479,9 @@ static void body_substep(sb_body *body)
             p->px = p->x; p->py = p->y; p->pz = p->z;
             continue;
         }
-        vx = (fx)((p->x - p->px) - ((p->x - p->px) >> 8));
-        vy = (fx)((p->y - p->py) - ((p->y - p->py) >> 8));
-        vz = (fx)((p->z - p->pz) - ((p->z - p->pz) >> 8));
+        vx = (fx)((p->x - p->px) - ((p->x - p->px) >> 5));
+        vy = (fx)((p->y - p->py) - ((p->y - p->py) >> 5));
+        vz = (fx)((p->z - p->pz) - ((p->z - p->pz) >> 5));
         p->px = p->x; p->py = p->y; p->pz = p->z;
         p->x += vx;
         p->y += vy + body->gravity_step / (body->substeps * body->substeps);
@@ -512,6 +518,50 @@ static void body_substep(sb_body *body)
         ground_clamp(body);
     }
 
+
+    /* Posture assist (simplified, not a hinge): while a foot is on
+     * the ground, gently pull chest and head back over the pelvis.
+     * Ball joints have no balance feedback and fold into piles
+     * without this; strength is small enough that punches and
+     * leans still happen, it only stops collapse. */
+    if (body->points[SB_R_FOOT].contact || body->points[SB_L_FOOT].contact ||
+        body->points[SB_R_ANKLE].contact || body->points[SB_L_ANKLE].contact) {
+        static const uint8_t upper[3] = { SB_CHEST, SB_NECK, SB_HEAD };
+        int u;
+        for (u = 0; u < 3; u++) {
+            sb_point *p = &body->points[upper[u]];
+            if (p->pinned) continue;
+            p->x += (body->points[SB_PELVIS].x - p->x) >> 6;
+            p->z += (body->points[SB_PELVIS].z - p->z) >> 6;
+        }
+    }
+
+    /* Self-collision lite: limb points stay out of torso spheres.
+     * Min-distance only, few pairs, prevents arms and knees
+     * passing through chest/pelvis/head into impossible poses. */
+    {
+        static const uint8_t limb_pts[8] = {
+            SB_R_ELBOW, SB_R_HAND, SB_L_ELBOW, SB_L_HAND,
+            SB_R_KNEE, SB_L_KNEE, SB_R_FOOT, SB_L_FOOT
+        };
+        static const uint8_t torso_pts[3] = { SB_HEAD, SB_CHEST, SB_PELVIS };
+        int a, b2;
+        for (a = 0; a < 8; a++)
+            for (b2 = 0; b2 < 3; b2++) {
+                sb_point *p = &body->points[limb_pts[a]];
+                sb_point *t = &body->points[torso_pts[b2]];
+                fx min_d = p->radius + t->radius;
+                int16_t dx = (int16_t)((p->x - t->x) >> 8);
+                int16_t dy = (int16_t)((p->y - t->y) >> 8);
+                int16_t dz = (int16_t)((p->z - t->z) >> 8);
+                int16_t md8 = (int16_t)(min_d >> 8);
+                int32_t d2 = mul16(dx, dx) + mul16(dy, dy) + mul16(dz, dz);
+                if (d2 < mul16(md8, md8) && d2 > 0)
+                    solve_distance(body, limb_pts[a], torso_pts[b2],
+                                   min_d, FX_ONE / 2, FX_ONE * 3 / 4);
+            }
+    }
+
     /* Ground response: no bounce, friction kills 60 percent of
      * tangential velocity per substep while in contact. Applied to
      * previous position, so it shapes next step velocity. */
@@ -519,8 +569,8 @@ static void body_substep(sb_body *body)
         sb_point *p = &body->points[i];
         if (p->contact && !p->pinned) {
             if (p->py > p->y) p->py = p->y; /* falling: stop */
-            p->px += (fx)(((p->x - p->px)) / 4);
-            p->pz += (fx)(((p->z - p->pz)) / 4);
+            p->px += (fx)(((p->x - p->px) * 3) / 4);
+            p->pz += (fx)(((p->z - p->pz) * 3) / 4);
         }
     }
 

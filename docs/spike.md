@@ -251,3 +251,124 @@ hides blue behind red. Next visual step: separate torso balls
 (smaller lumbar, wider shoulder spacing in the pose) and widen
 the guard so hands clear the torso silhouette. After that,
 ghost preview is still the highest-value gameplay feature.
+
+## V3 fix pass (2026-12-17): human poses, floating lines, framerate
+
+Dayset playtest: title attract bodies collapsed into a pile of
+balls mid-orbit, dotted lines floating detached in air, floor out
+of frame, framerate low. Screenshots: `docs/title3.png` (late
+orbit, front view, bodies human, no orphan lines, floor in
+frame), `docs/spike3.png` (planning, tf 0/5), `docs/spike3-turn.png`
+(mid-playback, tf 1/5).
+
+### Turns are now 5 steps
+
+Dayset decision: turns 4 times shorter, 20 steps to 5. Applied
+everywhere: TURN_STEPS, HUD tf counter (x/5), demo sequence
+re-timed as 24 short turns with each script move held 4 turns
+(4 x 5 = 20 steps, moves still complete and return to guard),
+host demo test mirrors it. Muscle rates per step unchanged, so a
+move progresses less per turn: finer control, less commitment
+per turn, playback 15 interpolated frames, about 0.5 s per turn
+at measured rates. No rate tuning needed; contract test still
+shows large joint travel over 90 steps.
+
+### Human-possible positions
+
+Root cause measured on host first: the attract script at ROM
+solver config ended head y 0.110, pelvis 0.130, min head-pelvis
+-0.417. The body fell and folded within one 120-step loop.
+Ball joints have no balance feedback and no bend plane, torso
+braces were soft, ground friction killed only 25 percent of
+tangential velocity, damping was weak, and solver energy
+injection made hold-all drift metres.
+
+Fixes, simplified not exact hinges:
+- Angle limits tightened on all 14 joints to human ranges
+  (shoulder max 1650 permille, hip 680..1060, neck/abs
+  800..1030, wrist 720..1010, ankle 760..1060, elbow/knee
+  one-way as before), muscle strengths raised.
+- Torso braces stiffened: chest-pelvis 950, chest-hip diagonals
+  750, pelvis-shoulder diagonals 650, neck-lumbar 800.
+- Damping 248/256 per substep, ground friction kills 75 percent
+  of tangential velocity.
+- Posture assist: while a foot is grounded, chest/neck/head are
+  pulled 1/64 toward over the pelvis each substep. Small enough
+  that leans and punches happen, stops collapse into a pile.
+- Self-collision lite: elbows, hands, knees, feet stay out of
+  head/chest/pelvis spheres, min-distance only, cheap 8.8
+  squared-distance check, solve only when close.
+- ROM solver config 2x1 to 4x1 substeps. At 2x1 the demo still
+  fell; 4x1 stands. Cost paid in physics rate, see profile.
+
+New host demo pose test mirrors the attract script at ROM config,
+3 loops: end head y 1.506, pelvis 0.869 every loop, min
+head-pelvis 0.625, torso length ratio 0.977..1.011, min elbow
+40.6 degrees, min knee 135.2 degrees. All pass.
+
+### Floating lines: root cause and fix
+
+Bug was stale tilemap rows. Rows that had lines last build but
+not this build were re-queued to erase them, but their RAM map
+still held old tile indices. Those indices now pointed at pool
+tiles reused for other cells, so orphan dot clusters appeared
+across the screen, detached from bodies. Fix: clear all line
+map rows before filling current rows. Also: selection ring now
+uses the framed projection cache like the balls (it used raw
+unframed projection before), and auto-framing includes the floor
+in the bounding box so the floor stays in frame during orbit.
+Lines rebuild once per physics step or camera change during
+playback, not every interpolation frame; dots lag at most one
+step under the balls, never at a stale camera angle, because a
+camera move marks lines dirty.
+
+### Framerate profile, measured in ROM
+
+Boot benchmarks now measure four things separately, shown in HUD
+bottom line as p / ln / dr / pj per second:
+
+| Part | v2 | v3 | Cost per call |
+|---|---|---|---|
+| Physics pair-step | 12/s (2x1) | 8/s (4x1, anatomical) | 125 ms |
+| Skeleton line build | 16/s | 20/s | 50 ms |
+| Ball draw (proj+sort+sprites) | not measured | 32/s | 31 ms |
+| Projection+rotation only | not measured | 78/s | 13 ms |
+
+Answer to Dayset's question: it is not scene rotation.
+Projection with camera rotation is the cheapest part at 78/s.
+Physics is the biggest single cost, then lines, then draw.
+V2 playback rebuilt lines and redrew balls every interpolation
+frame plus physics every 6th frame, so frame time was dominated
+by line raster and draw, giving the low framerate feel.
+
+Optimisations landed: line raster rewritten as DDA plotting
+every 3rd pixel (16 to 20 builds/s) and rebuilt once per physics
+step instead of per interpolation frame; scanline debug counting
+every 30th draw instead of every frame (draw 22 to 32/s
+measured); tiny-error constraint skip in the solver. Physics
+rate dropped 12 to 8 pair-steps/s because standing stability
+needed 4 substeps and anatomical constraints; that is the honest
+trade for human poses. Playback is 3 interpolation frames per
+step, 15 frames per 5-step turn.
+
+### Measured numbers v3
+
+- ROM 131072 bytes, MD5 `cc55fc430087dd68e37351f373386435`,
+  clean rebuild identical.
+- Physics 8 pair-steps/s, lines 20/s, draw 32/s, projection 78/s.
+- Sprites 55 of 80, worst scanline 13 of 20 in planning view.
+- Host tests all pass including new demo pose test. Hashes:
+  drop `7e5f8b18`, stand `9ecfa4a4`, determinism `39b987ea`,
+  demo `a8c1e4b5`, performance `03d77f9c` at about 46,500 steps/s.
+
+### Remaining honest issues
+
+- Torso and arms still cluster in angled view; blue far side
+  reads better than red near side.
+- Physics 8 pair-steps/s is slow motion by design, but further
+  optimisation (constraint count, brace pruning) is available if
+  turn pace feels bad.
+- Hold-all now stands at 600 steps on host (head 1.553, drift
+  1.85 units) thanks to posture assist; drift is the remaining
+  balance issue, player still corrects position.
+- No fighter collision, grab, damage, DQ, ghost yet. Ghost next.

@@ -212,6 +212,62 @@ static void test_extend_shoulder(void)
           "shoulder opened by %.3f units", dist_after - dist_before);
 }
 
+
+static void test_demo_pose(void)
+{
+    /* Mirror the ROM attract script and ROM solver config (2x1):
+     * 24 turns of 5 steps (each move held 4 turns), reset, 3 loops. The body must stay a
+     * readable human figure the whole time, not fold into a pile. */
+    static const int script[6][2] = {
+        { SB_J_R_ELBOW, SB_EXTEND }, { SB_J_R_ELBOW, SB_CONTRACT },
+        { SB_J_R_HIP, SB_CONTRACT }, { SB_J_R_HIP, SB_EXTEND },
+        { SB_J_L_ELBOW, SB_EXTEND }, { SB_J_L_ELBOW, SB_CONTRACT }
+    };
+    double min_head_pelvis = 1e9, min_torso_ratio = 1e9;
+    double max_torso_ratio = 0, min_elbow = 1e9, min_knee = 1e9;
+    double end_head = 0;
+    int loop, turn, i;
+    printf("demo pose test: attract script, ROM solver 4x1, 3 loops\n");
+    for (loop = 0; loop < 3; loop++) {
+        sb_body b;
+        double torso0;
+        sb_body_init(&b);
+        b.substeps = 4; b.iterations = 1;
+        torso0 = fx2d(sb_point_distance(&b, SB_CHEST, SB_PELVIS));
+        for (turn = 0; turn < 24; turn++) {
+            sb_body_set_joint_state(&b, script[turn / 4][0], script[turn / 4][1]);
+            for (i = 0; i < 5; i++) {
+                double hp, tr, ea, ka;
+                sb_body_step(&b);
+                hp = point_y(&b, SB_HEAD) - point_y(&b, SB_PELVIS);
+                if (hp < min_head_pelvis) min_head_pelvis = hp;
+                tr = fx2d(sb_point_distance(&b, SB_CHEST, SB_PELVIS)) / torso0;
+                if (tr < min_torso_ratio) min_torso_ratio = tr;
+                if (tr > max_torso_ratio) max_torso_ratio = tr;
+                ea = joint_angle_deg(&b, SB_R_SHOULDER, SB_R_ELBOW, SB_R_WRIST);
+                if (ea < min_elbow) min_elbow = ea;
+                ka = joint_angle_deg(&b, SB_R_HIP, SB_R_KNEE, SB_R_ANKLE);
+                if (ka < min_knee) min_knee = ka;
+            }
+        }
+        end_head = point_y(&b, SB_HEAD);
+        printf("  loop %d end head y %.3f pelvis y %.3f hash %08x\n",
+               loop, end_head, point_y(&b, SB_PELVIS), sb_body_hash(&b));
+    }
+    printf("  min head-pelvis %.3f, torso ratio %.3f..%.3f, "
+           "min elbow %.1f deg, min knee %.1f deg\n",
+           min_head_pelvis, min_torso_ratio, max_torso_ratio,
+           min_elbow, min_knee);
+    CHECK(min_head_pelvis > 0.35, "head stayed above pelvis (min %.3f)",
+          min_head_pelvis);
+    CHECK(end_head > 1.15, "still standing at loop end (head %.3f)", end_head);
+    CHECK(min_torso_ratio > 0.80 && max_torso_ratio < 1.20,
+          "torso length preserved (%.3f..%.3f)",
+          min_torso_ratio, max_torso_ratio);
+    CHECK(min_elbow > 35.0, "elbow within human range (min %.1f)", min_elbow);
+    CHECK(min_knee > 35.0, "knee within human range (min %.1f)", min_knee);
+}
+
 static void test_performance(void)
 {
     sb_body b;
@@ -247,6 +303,7 @@ int main(void)
     test_determinism();
     test_contract();
     test_extend_shoulder();
+    test_demo_pose();
     test_performance();
     printf("\n%s (%d failure%s)\n",
            failures == 0 ? "ALL PASS" : "FAILURES",

@@ -16,7 +16,7 @@
  * punches and returns to guard instead of folding the body.
  *
  * Controls (pad 1): D-pad select joint, A contract, B extend,
- * C hold/relax toggle, Start advance one turn (20 steps).
+ * C hold/relax toggle, Start advance one turn (5 steps).
  * Boot title screen plays the demo script as an attract replay;
  * Start begins manual planning.
  */
@@ -29,8 +29,8 @@
 #define LINE_ROWS   22              /* rows 3..24, above floor row 25 */
 #define DRAW_COUNT  27
 #define NUM_SPRITES (DRAW_COUNT * 2 + 1)    /* plus selection ring */
-#define TURN_STEPS  20
-#define FRAMES_PER_STEP 6
+#define TURN_STEPS  5   /* Dayset 2026-12-17: 4x shorter turns */
+#define FRAMES_PER_STEP 3   /* interp frames per physics step */
 
 /* Drawn balls per fighter. kind 0: physics point a. kind 1: midpoint
  * of points a and b (mid-limb fill). kind 2: head variant of point a.
@@ -166,11 +166,13 @@ static fx prev_pos[2][SB_POINT_COUNT][3];
 
 static u16 bench_pair_steps;   /* both bodies stepped, per second */
 static u16 bench_line_builds;  /* skeleton line raster builds/s */
+static u16 bench_draw_builds;  /* projection+sort+sprite builds/s */
+static u16 bench_proj_builds;  /* projection+rotation only, /s */
 static u16 worst_scanline;     /* max sprites on one scanline seen */
 static u16 worst_line_tiles;   /* max dynamic line tiles in a frame */
 static bool lines_dirty = TRUE;
 static u32 sim_steps;        /* physics steps simulated this match */
-static u16 turn_frame;       /* steps done in current turn, 0..20 */
+static u16 turn_frame;       /* steps done in current turn, 0..5 */
 static u32 match_frames;     /* VBlank frames since match start */
 static u32 plan_frames;      /* VBlank frames planning this turn */
 /* Camera yaw in 1/64 turns, pitch preset 0 normal, 1 high. */
@@ -234,8 +236,8 @@ static void reset_bodies(void)
     sb_body_set_all_joint_states(&bodies[1], SB_HOLD);
     /* ROM solver budget: fewer passes than host defaults (4x3).
      * Turn playback interpolates, so step rate can stay low. */
-    bodies[0].substeps = 2; bodies[0].iterations = 1;
-    bodies[1].substeps = 2; bodies[1].iterations = 1;
+    bodies[0].substeps = 4; bodies[0].iterations = 1;
+    bodies[1].substeps = 4; bodies[1].iterations = 1;
     lines_dirty = TRUE;
 }
 
@@ -325,8 +327,11 @@ static void compute_proj(u16 interp, bool update_framing)
          * (HUD top, floor bottom). Clamp scale so close fighters
          * do not zoom absurdly and far fighters do not shrink to
          * dots; beyond that, center midpoint and accept clipping. */
-        s16 w = max_x - min_x + 16;
-        s16 h = max_y - min_y + 16;
+        s16 w, h;
+        if (max_y < 196) max_y = 196; /* keep floor in frame */
+        if (min_y > 60) min_y = 60;
+        w = max_x - min_x + 16;
+        h = max_y - min_y + 16;
         s32 target = (288 * 256) / w;
         s32 target_h = (172 * 256) / h;
         s16 tcx = (min_x + max_x) / 2;
@@ -387,23 +392,26 @@ static void line_plot(s16 x, s16 y, u8 color)
 
 static void line_draw(s16 x0, s16 y0, s16 x1, s16 y1, u8 color)
 {
-    s16 dx = x1 >= x0 ? x1 - x0 : x0 - x1;
-    s16 dy = y1 >= y0 ? y0 - y1 : y1 - y0;   /* negative */
-    s16 sx = x0 < x1 ? 1 : -1;
-    s16 sy = y0 < y1 ? 1 : -1;
-    s16 err = dx + dy;
-    u8 step = 0;
-    for (;;)
+    /* DDA in 8.8, plot every 3rd pixel along the segment. The
+     * Bresenham form looped per pixel and measured 16 builds/s;
+     * dotted lines do not need per-pixel stepping. */
+    s16 dx = x1 - x0;
+    s16 dy = y1 - y0;
+    s16 adx = dx >= 0 ? dx : -dx;
+    s16 ady = dy >= 0 ? dy : -dy;
+    s16 steps = (adx > ady ? adx : ady) / 3;
+    s32 x = (s32)x0 << 8;
+    s32 y = (s32)y0 << 8;
+    s32 ix, iy;
+    s16 i;
+    if (steps < 1) steps = 1;
+    ix = ((s32)dx << 8) / steps;
+    iy = ((s32)dy << 8) / steps;
+    for (i = 0; i <= steps; i++)
     {
-        /* Plot every other pixel: a dotted skeleton line at half
-         * the raster cost. Balls cover the gaps at joints. */
-        if ((step++ & 1) == 0) line_plot(x0, y0, color);
-        if (x0 == x1 && y0 == y1) break;
-        {
-            s16 e2 = 2 * err;
-            if (e2 >= dy) { err += dy; x0 += sx; }
-            if (e2 <= dx) { err += dx; y0 += sy; }
-        }
+        line_plot((s16)(x >> 8), (s16)(y >> 8), color);
+        x += ix;
+        y += iy;
     }
 }
 
@@ -429,10 +437,15 @@ static void build_lines(u16 interp)
                       proj_y[b][segments[s][1]], color);
         }
     }
+    /* Clear ALL rows first. Rows that had lines last build but not
+     * this one are re-queued to erase them; if their map still held
+     * old tile indices, those indices now point at pool tiles reused
+     * for other cells and orphan dots appear across the screen.
+     * That was the floating-lines bug in Dayset's screenshot. */
+    memset(line_map, 0, sizeof(line_map));
     for (row = 0; row < LINE_ROWS; row++)
     {
         if (!(line_row_mask & ((u32)1 << row))) continue;
-        memset(line_map[row], 0, sizeof(line_map[row]));
         for (col = 0; col < 40; col++)
         {
             u8 idx = line_cell[row * 40 + col];
@@ -472,6 +485,8 @@ static void queue_lines(void)
 static volatile u16 vint_count;
 static void vint_cb(void) { vint_count++; }
 
+static void draw_bodies(u16 interp, u16 sel_joint, bool ring_on);
+
 static void run_benchmarks(void)
 {
     static sb_body bench[2];
@@ -504,6 +519,28 @@ static void run_benchmarks(void)
         steps++;
     }
     bench_line_builds = steps * 2;
+
+    /* Projection + camera rotation only: 42 points. */
+    steps = 0;
+    start = vint_count;
+    while ((u16)(vint_count - start) < 30)
+    {
+        compute_proj(FRAMES_PER_STEP, TRUE);
+        steps++;
+    }
+    bench_proj_builds = steps * 2;
+
+    /* Full ball draw: projection, depth sort, sprite table, DMA
+     * queue flush. This is the per-frame render cost. */
+    steps = 0;
+    start = vint_count;
+    while ((u16)(vint_count - start) < 30)
+    {
+        draw_bodies(FRAMES_PER_STEP, 0, FALSE);
+        DMA_flushQueue();
+        steps++;
+    }
+    bench_draw_builds = steps * 2;
     SYS_setVIntCallback(NULL);
     lines_dirty = TRUE;
 }
@@ -527,6 +564,7 @@ static void draw_bodies(u16 interp, u16 sel_joint, bool ring_on)
     u16 n = 0, b, d, i, j;
     u16 line_count[224];
     u16 worst = 0;
+    bool count_scan;
 
     compute_proj(interp, TRUE);
     for (b = 0; b < 2; b++)
@@ -575,23 +613,30 @@ static void draw_bodies(u16 interp, u16 sel_joint, bool ring_on)
         balls[j] = tmp;
     }
 
-    for (i = 0; i < 224; i++) line_count[i] = 0;
+    /* Scanline counting is debug only: do it every 30th draw,
+     * not every frame. It was a measurable slice of draw cost. */
+    {
+        static u16 draw_count;
+        count_scan = ((draw_count++ % 30) == 0);
+        if (count_scan)
+            for (i = 0; i < 224; i++) line_count[i] = 0;
+    }
 
     /* Selection ring over the ball, ball stays readable under it. */
     {
         s16 rx = -32, ry = -32;
         fx rz;
+        (void)rz;
         if (ring_on)
         {
-            project(0, joint_ring_point[sel_joint], interp, &rx, &ry, &rz);
-            rx -= 16;
-            ry -= 16;
+            rx = proj_x[0][joint_ring_point[sel_joint]] - 16;
+            ry = proj_y[0][joint_ring_point[sel_joint]] - 16;
         }
         VDP_setSpriteFull(0, rx, ry, SPRITE_SIZE(4, 4),
                           TILE_ATTR_FULL(PAL3, TRUE, FALSE, FALSE,
                                          BALL_TILE + RING32_TILE),
                           1);
-        if (ring_on)
+        if (ring_on && count_scan)
         {
             s16 ly;
             for (ly = ry; ly < ry + 32; ly++)
@@ -618,14 +663,15 @@ static void draw_bodies(u16 interp, u16 sel_joint, bool ring_on)
                           TILE_ATTR_FULL(ball->pal, TRUE, FALSE, FALSE,
                                          tile),
                           (i + 2 < n + 1) ? i + 2 : 0);
-        for (ly = sy; ly < sy + (s16)px; ly++)
-        {
-            if (ly >= 0 && ly < 224)
+        if (count_scan)
+            for (ly = sy; ly < sy + (s16)px; ly++)
             {
-                line_count[ly]++;
-                if (line_count[ly] > worst) worst = line_count[ly];
+                if (ly >= 0 && ly < 224)
+                {
+                    line_count[ly]++;
+                    if (line_count[ly] > worst) worst = line_count[ly];
+                }
             }
-        }
     }
     if (worst > worst_scanline) worst_scanline = worst;
     VDP_updateSprites(n + 1, DMA);
@@ -665,10 +711,10 @@ static void draw_hud(u16 sel_joint, bool title, u16 turn)
     format_time(tbuf, plan_frames);
     sprintf(buf, "plan %s", tbuf);
     VDP_drawTextFill(buf, 1, 4, 38);
-    sprintf(buf, "phys %u/s scan %u zoom %u%% ln %u %u/s",
-            bench_pair_steps, worst_scanline,
-            (cam_scale * 100) >> 8, worst_line_tiles,
-            bench_line_builds);
+    sprintf(buf, "p%u ln%u dr%u pj%u/s scan%u z%u%%",
+            bench_pair_steps, bench_line_builds, bench_draw_builds,
+            bench_proj_builds, worst_scanline,
+            (cam_scale * 100) >> 8);
     VDP_drawTextFill(buf, 1, 26, 38);
     VDP_drawText("ud joint lr cam A contr B ext", 1, 27);
 }
@@ -726,7 +772,7 @@ int main(bool hardReset)
     sb_body_set_joint_state(&bodies[0], demo_script[0][0],
                             demo_script[0][1]);
     sel = demo_script[0][0];
-    demo_phase = 45;
+    demo_phase = 15;
     lines_dirty = TRUE;
     draw_hud(sel, title, turn);
 
@@ -861,7 +907,7 @@ int main(bool hardReset)
                     if (title)
                     {
                         demo_turn++;
-                        if (demo_turn >= 6)
+                        if (demo_turn >= 24)
                         {
                             demo_turn = 0;
                             turn = 0;
@@ -869,18 +915,28 @@ int main(bool hardReset)
                             reset_bodies();
                             snapshot_prev();
                         }
-                        sel = demo_script[demo_turn][0];
+                        /* Each script move held for 4 short turns
+                         * (4 x 5 = 20 steps, as before) so moves
+                         * still complete and return to guard. */
+                        sel = demo_script[demo_turn / 4][0];
                         sb_body_set_joint_state(&bodies[0], sel,
-                                                demo_script[demo_turn][1]);
-                        demo_phase = 40;
+                                                demo_script[demo_turn / 4][1]);
+                        demo_phase = 10;
                     }
                     draw_hud(sel, title, turn);
                 }
             }
             draw_bodies(play_phase, sel, FALSE);
-            build_lines(play_phase);
-            queue_lines();
-            lines_dirty = FALSE;
+            /* Lines rebuilt once per physics step, or when camera
+             * moved, not every interpolation frame. Balls interp
+             * smoothly; line dots lag at most one step under them.
+             * Rebuilding every frame was the playback bottleneck. */
+            if (play_phase == 0 || lines_dirty)
+            {
+                build_lines(play_phase);
+                queue_lines();
+                lines_dirty = FALSE;
+            }
             play_phase = (play_phase + 1) % FRAMES_PER_STEP;
         }
         else
