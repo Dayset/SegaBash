@@ -132,37 +132,39 @@ fx fx_sqrt(fx a)
 /* Body definition tables                                             */
 /* ------------------------------------------------------------------ */
 
-/* Initial guard pose, milli-units. Facing +X, hands up forward,
- * legs staggered front/back, slight crouch. Limbs start clear of
- * the torso so the silhouette reads at spawn (spike v2).
- * V10 proportions toward Toribash POS ratios: hips widened
- * (hip z +-120 to +-135, knee/ankle/foot z out 10-15, hip width
- * 0.238 to 0.270 against Toribash 0.400 part centres). Longer
- * arms were tried and reverted: elbow/shoulder direction tests
- * failed (dev 15.3 and 20.2 deg). Deeper crouch for shorter
- * legs was tried and reverted: hold-all drift 2.49 to 5.7. */
+/* Initial guard pose, milli-units. Facing +X, hands up forward.
+ * V11 guard fix after Dayset playtest (legs bent/strange): the
+ * old stagger put feet 360 mm apart front/back with knees at
+ * 143 and 176 degrees, so one leg folded and the other raked
+ * back. Now feet are parallel at the same depth, hips level,
+ * torso upright, knees on the hip-ankle line with a slight
+ * athletic bend only (both knees about 169 degrees, knee 35 mm
+ * forward of the line). Head 1640 (was 1620), pelvis 1000 (was
+ * 980): the straighter legs stand taller, crouch is minimal.
+ * V10 hip width kept (hip z +-135). Longer arms were tried in
+ * v10 and reverted: elbow/shoulder direction tests failed. */
 static const int16_t pose_milli[SB_POINT_COUNT][3] = {
-    {  60, 1620,    0 }, /* HEAD, slightly forward */
-    {  30, 1460,    0 }, /* NECK */
-    {   0, 1320,    0 }, /* CHEST */
-    { -20, 1140,    0 }, /* LUMBAR */
-    { -30,  980,    0 }, /* PELVIS */
-    {  20, 1420, -230 }, /* R_SHOULDER */
-    { 180, 1180, -300 }, /* R_ELBOW, guard: elbow forward */
-    { 300, 1320, -260 }, /* R_WRIST, hand up in front */
-    { 360, 1400, -240 }, /* R_HAND */
-    {  20, 1420,  230 }, /* L_SHOULDER */
-    { 140, 1140,  310 }, /* L_ELBOW */
-    { 240, 1260,  280 }, /* L_WRIST */
-    { 300, 1340,  260 }, /* L_HAND */
-    { -30,  930, -135 }, /* R_HIP, front leg */
-    { 170,  540, -175 }, /* R_KNEE */
-    {  90,   80, -190 }, /* R_ANKLE */
-    { 240,   50, -190 }, /* R_FOOT */
-    { -30,  930,  135 }, /* L_HIP, back leg */
-    { -140,  520,  185 }, /* L_KNEE */
-    { -260,   80,  210 }, /* L_ANKLE */
-    { -120,   50,  210 }  /* L_FOOT */
+    {  30, 1640,    0 }, /* HEAD */
+    {  20, 1480,    0 }, /* NECK */
+    {  10, 1340,    0 }, /* CHEST */
+    {   0, 1160,    0 }, /* LUMBAR */
+    {   0, 1000,    0 }, /* PELVIS */
+    {  20, 1440, -230 }, /* R_SHOULDER */
+    { 170, 1200, -295 }, /* R_ELBOW, guard: elbow forward */
+    { 290, 1340, -255 }, /* R_WRIST, hand up in front */
+    { 350, 1420, -235 }, /* R_HAND */
+    {  20, 1440,  230 }, /* L_SHOULDER */
+    { 170, 1200,  295 }, /* L_ELBOW */
+    { 290, 1340,  255 }, /* L_WRIST */
+    { 350, 1420,  235 }, /* L_HAND */
+    {   0,  950, -135 }, /* R_HIP */
+    {  45,  520, -155 }, /* R_KNEE, slight bend, on hip-ankle line */
+    {  10,   80, -175 }, /* R_ANKLE */
+    { 160,   50, -175 }, /* R_FOOT, flat, parallel */
+    {   0,  950,  135 }, /* L_HIP */
+    {  45,  520,  155 }, /* L_KNEE */
+    {  10,   80,  175 }, /* L_ANKLE */
+    { 160,   50,  175 }  /* L_FOOT */
 };
 
 /* Inverse mass permille: torso heavy, limbs light. */
@@ -863,6 +865,8 @@ static void body_substep(sb_body *body, int sub)
 }
 
 
+void (*sb_substep_hook)(void);
+
 void sb_body_step(sb_body *body)
 {
     int i, sub;
@@ -922,8 +926,11 @@ void sb_body_step(sb_body *body)
             partner->dist_target = sb_point_distance(body, partner->a,
                                                      partner->b);
     }
-    for (sub = 0; sub < body->substeps; sub++)
+    for (sub = 0; sub < body->substeps; sub++) {
         body_substep(body, sub);
+        if (sb_substep_hook)
+            sb_substep_hook();
+    }
     body->step_count++;
 }
 

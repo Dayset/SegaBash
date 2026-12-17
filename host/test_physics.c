@@ -8,6 +8,7 @@
 #include <math.h>
 #include <time.h>
 #include "physics.h"
+#include "attract.h"
 
 static int failures = 0;
 
@@ -488,57 +489,87 @@ static void test_pec_glute(void)
 
 static void test_demo_pose(void)
 {
-    /* Mirror the ROM attract script and ROM solver config (6x1, v9 single body):
-     * 24 turns of 5 steps (each move held 4 turns), reset, 3 loops. The body must stay a
-     * readable human figure the whole time, not fold into a pile. */
-    static const int script[6][2] = {
-        { SB_J_R_ELBOW, SB_EXTEND }, { SB_J_R_ELBOW, SB_CONTRACT },
-        { SB_J_R_HIP, SB_CONTRACT }, { SB_J_R_HIP, SB_EXTEND },
-        { SB_J_L_ELBOW, SB_EXTEND }, { SB_J_L_ELBOW, SB_CONTRACT }
-    };
+    /* Attract basic moves showcase, shared table src/attract.h,
+     * ROM solver 6x1. Each move resets to guard, phases hold for
+     * 5-step turns. Body must stay human and standing through
+     * 2 full loops, identical hash each loop. */
     double min_head_pelvis = 1e9, min_torso_ratio = 1e9;
     double max_torso_ratio = 0, min_elbow = 1e9, min_knee = 1e9;
-    double end_head = 0;
-    int loop, turn, i;
-    printf("demo pose test: attract script, ROM solver 6x1, 3 loops\n");
-    for (loop = 0; loop < 3; loop++) {
+    double clap_gap = 0, kick_foot = 0;
+    unsigned loop_hash[2] = { 0, 0 };
+    int loop;
+    printf("demo pose test: attract moves, ROM solver 6x1, 2 loops\n");
+    for (loop = 0; loop < 2; loop++) {
         sb_body b;
-        double torso0;
-        sb_body_init(&b);
-        b.substeps = 6; b.iterations = 1;
-        torso0 = fx2d(sb_point_distance(&b, SB_CHEST, SB_PELVIS));
-        for (turn = 0; turn < 24; turn++) {
-            sb_body_set_joint_state(&b, script[turn / 4][0], script[turn / 4][1]);
-            for (i = 0; i < 5; i++) {
-                double hp, tr, ea, ka;
-                sb_body_step(&b);
-                hp = point_y(&b, SB_HEAD) - point_y(&b, SB_PELVIS);
-                if (hp < min_head_pelvis) min_head_pelvis = hp;
-                tr = fx2d(sb_point_distance(&b, SB_CHEST, SB_PELVIS)) / torso0;
-                if (tr < min_torso_ratio) min_torso_ratio = tr;
-                if (tr > max_torso_ratio) max_torso_ratio = tr;
-                ea = joint_angle_deg(&b, SB_R_SHOULDER, SB_R_ELBOW, SB_R_WRIST);
-                if (ea < min_elbow) min_elbow = ea;
-                ka = joint_angle_deg(&b, SB_R_HIP, SB_R_KNEE, SB_R_ANKLE);
-                if (ka < min_knee) min_knee = ka;
+        double torso0 = 0;
+        int prev_move = -1;
+        unsigned ph;
+        for (ph = 0; ph < SB_ATTRACT_PHASE_COUNT; ph++) {
+            const sb_attract_phase *phase = &sb_attract_phases[ph];
+            int turn, i, j;
+            if ((int)phase->move != prev_move) {
+                if (prev_move >= 0)
+                    printf("  loop %d %-8s end head y %.3f pelvis y %.3f\n",
+                           loop, sb_move_name[prev_move],
+                           point_y(&b, SB_HEAD), point_y(&b, SB_PELVIS));
+                sb_body_init(&b);
+                b.substeps = 6; b.iterations = 1;
+                torso0 = fx2d(sb_point_distance(&b, SB_CHEST, SB_PELVIS));
+                prev_move = phase->move;
             }
+            for (j = 0; j < SB_ATTRACT_MAX_JOINTS &&
+                        phase->joints[j][0] != 255; j++)
+                sb_body_set_joint_state(&b, phase->joints[j][0],
+                                        phase->joints[j][1]);
+            for (turn = 0; turn < phase->turns; turn++)
+                for (i = 0; i < 5; i++) {
+                    double hp, tr, ea, ka;
+                    sb_body_step(&b);
+                    hp = point_y(&b, SB_HEAD) - point_y(&b, SB_PELVIS);
+                    if (hp < min_head_pelvis) min_head_pelvis = hp;
+                    tr = fx2d(sb_point_distance(&b, SB_CHEST, SB_PELVIS))
+                         / torso0;
+                    if (tr < min_torso_ratio) min_torso_ratio = tr;
+                    if (tr > max_torso_ratio) max_torso_ratio = tr;
+                    ea = joint_angle_deg(&b, SB_R_SHOULDER, SB_R_ELBOW,
+                                         SB_R_WRIST);
+                    if (ea < min_elbow) min_elbow = ea;
+                    ka = joint_angle_deg(&b, SB_R_HIP, SB_R_KNEE,
+                                         SB_R_ANKLE);
+                    if (ka < min_knee) min_knee = ka;
+                    if (phase->move == SB_MOVE_KICK &&
+                        point_y(&b, SB_R_FOOT) > kick_foot)
+                        kick_foot = point_y(&b, SB_R_FOOT);
+                }
+            if (phase->move == SB_MOVE_NOOBCLAP)
+                clap_gap = fx2d(sb_point_distance(&b, SB_R_HAND,
+                                                  SB_L_HAND));
         }
-        end_head = point_y(&b, SB_HEAD);
-        printf("  loop %d end head y %.3f pelvis y %.3f hash %08x\n",
-               loop, end_head, point_y(&b, SB_PELVIS), sb_body_hash(&b));
+        printf("  loop %d %-8s end head y %.3f pelvis y %.3f hash %08x\n",
+               loop, sb_move_name[prev_move], point_y(&b, SB_HEAD),
+               point_y(&b, SB_PELVIS), sb_body_hash(&b));
+        loop_hash[loop] = sb_body_hash(&b);
+        CHECK(point_y(&b, SB_HEAD) > 1.0,
+              "standing at loop %d end (head %.3f)",
+              loop, point_y(&b, SB_HEAD));
     }
     printf("  min head-pelvis %.3f, torso ratio %.3f..%.3f, "
            "min elbow %.1f deg, min knee %.1f deg\n",
            min_head_pelvis, min_torso_ratio, max_torso_ratio,
            min_elbow, min_knee);
-    CHECK(min_head_pelvis > 0.35, "head stayed above pelvis (min %.3f)",
+    printf("  clap hand gap %.3f, kick foot max height %.3f\n",
+           clap_gap, kick_foot);
+    CHECK(loop_hash[0] == loop_hash[1], "attract loops identical");
+    CHECK(min_head_pelvis > 0.30, "head stayed above pelvis (min %.3f)",
           min_head_pelvis);
-    CHECK(end_head > 1.15, "still standing at loop end (head %.3f)", end_head);
     CHECK(min_torso_ratio > 0.80 && max_torso_ratio < 1.20,
           "torso length preserved (%.3f..%.3f)",
           min_torso_ratio, max_torso_ratio);
-    CHECK(min_elbow > 35.0, "elbow within human range (min %.1f)", min_elbow);
-    CHECK(min_knee > 35.0, "knee within human range (min %.1f)", min_knee);
+    CHECK(min_elbow > 30.0, "elbow within human range (min %.1f)",
+          min_elbow);
+    CHECK(min_knee > 30.0, "knee within human range (min %.1f)", min_knee);
+    CHECK(clap_gap < 0.35, "clap hands close (gap %.3f)", clap_gap);
+    CHECK(kick_foot > 0.20, "kick foot leaves ground (%.3f)", kick_foot);
 }
 
 static void test_performance(void)

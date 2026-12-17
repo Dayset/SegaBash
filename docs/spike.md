@@ -1001,3 +1001,210 @@ boot-state builds as v5 to v9, final ROM rebuilt clean from
 real source. Front view checked in a temporary capture: two
 pec balls and abs rows read clearly, scanline 23 drops some
 balls on the worst row.
+## Issue #1: camera rotation smoothness (2026-12-17)
+
+Dayset report: rotating the view stutters even with no physics
+running. Profiled on v3 first, then ported onto v9 when v4 to v9
+landed meanwhile; numbers below are v9 before and after. Every
+fix is in the render layer; the only physics change is an optional
+substep hook (NULL on the host), so host hashes are unchanged.
+
+### What was wrong, measured
+
+The stutter was cadence first and cost second:
+
+1. **The camera barely moved.** Yaw had 64 steps and advanced one
+   step every 6th main loop while holding Left/Right, every 8th in
+   attract. Loops ran at 10 to 12 per second, so holding a
+   direction gave **2 yaw updates per second** and attract
+   **1 per second**, 5.6 degrees each.
+2. **Lines rebuilt every loop, even standing still.** The framing
+   lerp (`cam += (target - cam) / 8`) stops 1 to 7 px short of its
+   target, never equal, so `lines_dirty` was set every frame
+   forever. A full line rebuild (with its own second projection)
+   ran every loop: v9 idle planning measured **12 loops/s**.
+3. **Balls and lines on different frames.** Sprites went out with
+   immediate `DMA` in the middle of the frame (torn mid-screen,
+   one frame ahead), lines through the VBlank queue.
+4. **HUD redrew all six lines with sprintf every 6th loop**, about
+   0.8 frame of work, a periodic hitch.
+5. **Costs.** Projection used `fx_mul` plus three `__mulsi3` per
+   point and a second scale pass. Line raster used `__divsi3` per
+   segment, a multiply by 40 per dot, and cleared both full tables
+   per build. Ball draw insertion-sorted 12-byte structs from
+   scratch every frame (about 650 moves) and redid tile and offset
+   lookups in the write loop.
+
+### What changed
+
+- Yaw in 1/1024 turns (0.35 degrees), quarter-wave Q14 sine table.
+  Planning yaw eases toward a target every frame: a tap is one
+  5.6 degree notch, a hold turns about 63 degrees/s, presets ease
+  too. The attract orbit sets yaw from the VBlank the frame will
+  show on, so every frame has the exact angle for its moment.
+- Projection: rotation, screen scale and framing zoom folded into
+  one affine map, 7 `muls.w` per point, `>> 16` by swap, positions
+  8.8, interpolation in 8.8. Framing measures its box on screen
+  and lerps in 1/16 px with a snap on the last unit, so it stops.
+- Lines: rebuilt only when the projection changed (exact compare,
+  never stale), from the same projection as the balls. In planning
+  the layer is switched off while the camera eases and rebuilt on
+  the first still frame; in attract (always orbiting) it stays
+  off; in playback it follows every interpolated frame. Raster:
+  `divs` per segment, 64-wide cell grid indexed by shifts, 16.16
+  DDA with swap, byte pixel write, only last build's cells
+  cleared.
+- Balls: fixed slots (45 balls, eyes, belt, 4 rings), depth order
+  kept between frames so the sort is nearly linear, sprite words
+  built once per slot and copied into the SGDK cache, table sent
+  with `DMA_QUEUE` in the same VBlank as the lines.
+- HUD: timed lines (profile, clocks) written as tile rows through
+  the DMA queue with small `divu` formatters, one line per frame,
+  staggered; sprintf only on events.
+- Attract: `sb_substep_hook` draws a frame after a physics
+  substep, from the pre-step snapshot, once per VBlank at most,
+  sent by the VInt. The orbit keeps turning through each step
+  instead of freezing for it. Attract is paced at 30 Hz so 60 and
+  30 Hz frames do not mix. Player turns do not use the hook.
+- Fixed while porting: v9 kind 3/4 limb balls used `k = kind`, so
+  "quarter" balls sat at 3/4 and "three-quarter" balls exactly on
+  the next joint. Now 1/4 and 3/4 as documented; chains taper.
+
+### Profile, before (v9) and after
+
+Boot benches, calls per second (cost per call):
+
+| Phase | v9 | After |
+|---|---|---|
+| Physics step, 6x1 | 9/s (111 ms) | 9/s (111 ms), unchanged |
+| Projection + rotation + framing | 148/s (6.8 ms) | 340/s (2.9 ms) |
+| Line build | 34/s (29 ms, incl. projection) | 70/s (14 ms) |
+| Draw (proj, size, sort, sprites) | 26/s (38 ms, incl. flush) | 90/s (11 ms) |
+| One timed HUD line | full HUD redraw about 13 ms | 1084/s (0.9 ms) |
+
+Draw split after: projection 2.9 ms, ball and detail prep 6.3 ms
+before the slot rewrite, sort 1.4 ms, sprite write 5.0 ms before
+the slot rewrite, queue 0.5 ms; after it the whole draw is 11 ms.
+
+Live, worst scanlines per phase over one second (262 lines = one
+NTSC frame; HUD row 0: in = input and camera, dr = projection
+plus balls, ln = lines, hd = HUD, all = loop body, the rest of
+262 is VBlank wait):
+
+| Situation | v9 | After |
+|---|---|---|
+| Planning, holding Right | 12 loops/s, 2 yaw updates/s | 60 fps: in 2, dr 182, ln 2 (off), hd 19, all 201 |
+| Planning, idle | 12 loops/s | 60 fps |
+| Planning, view settles | 12 loops/s | one line rebuild (ln 275) then 60 |
+| Attract orbit | 10 loops/s, 1 yaw update/s | 32 to 33 fps, steady, yaw every frame |
+| 5-step turn playback | 84 frames | 52 frames |
+
+DMA per VBlank: sprite table 52 x 8 bytes plus, when lines are
+shown, line tiles (worst 48 x 32 bytes) and about 15 map rows of
+80 bytes, about 3.0 KB, under SGDK's 7.2 KB NTSC capacity.
+
+### Ceiling, honest
+
+- Planning rotation is 60 Hz with about 60 lines spare. The line
+  layer is off while the camera moves: a line rebuild is 14 ms,
+  which does not fit next to 11 ms of balls in one frame. It
+  comes back, exact, the first frame the view is still.
+- Attract and playback are bounded by physics: one 6x1 step is
+  111 ms. Attract hides that with frames drawn inside the step
+  (30 Hz, attract demo runs about a third slower); playback does
+  not, to keep turns fast, so the camera holds for the step there.
+
+### Tools and traps
+
+- `tools/scenario.sh OUTDIR`: boots BlastEm under Xvfb, drives the
+  pad with xdotool (attract, Start, hold Right, release, Start)
+  and saves screenshots; the HUD rows carry the numbers above.
+- BlastEm crashed with "stack smashing detected" in about half of
+  the runs, inside Mesa's threaded llvmpipe (gdb backtrace into
+  libgallium), not in the emulator core. `LP_NUM_THREADS=0` fixes
+  it at full speed (softpipe also fixes it but runs at 12 fps).
+  Earlier "black screenshot" flakes were this crash.
+- SGDK's DMA queue holds 80 transfers and refuses more with a
+  KDebug alert each; benches that queue now clear it per call.
+
+ROM 262144 bytes, MD5 `08844945fd5816c15a663f86bce37f6c`, clean
+rebuild from empty out/ identical twice. Host tests ALL PASS,
+hashes unchanged from v9 (demo `3df4f60d`, performance
+`569fd5ed`). Screenshots: docs/issue1-attract.png,
+docs/issue1-rotating.png (holding Right, lines off, 60 fps),
+docs/issue1-settled.png (still, lines back).
+
+
+## V11 merge: PR #3 onto v10, attract moves, guard pose
+
+Claude PR #3 (perf/camera-smooth, 180a729, issue #1) branched
+from v9 1227d42. V10 landed on main first (e3b1edf, 74
+sprites, split pecs, bigger fighter, muscle rates). Trial
+merge conflicts: README.md, docs/spike.md (both sections
+kept), src/main.c nine regions. src/physics.c auto-merged:
+v10 muscle rates and hip width plus PR substep hook, NULL on
+host so hashes only change where pose changed below.
+
+Conflict resolutions, both sides kept:
+
+- Framing: PR folded projection (one affine map, ease8
+  framing that settles, view_moving) with v10 fit constants
+  304x182 margin 14 and scale clamp 340. V10 snap framing
+  kept for the per-view scanline bench, adapted to PR units:
+  bench draws twice per view, snap then measure, yaw values
+  rescaled to 1/1024 turns (0, 64, 256, 512).
+- Bench: PR bench_run structure plus v10 per-view scanline
+  bench. HUD: v10 compact rows (profile, turn/joint,
+  counters, bench, scan/zoom/controls) rendered with PR fast
+  text helpers and DMA queueing, no sprintf on timed lines.
+- Draw: PR fixed slots, persistent depth order, sprite words
+  made once, queued DMA, kind 3/4 quarter placement fix, plus
+  v10 kind 5/6 offset balls (split pecs, torso surface,
+  muscle bellies, jaw, skull) through the screen-space body
+  basis, adapted to PR yaw (Q14 sin, 1/1024 turns) and proj_z
+  8.8 depth (basis_dz divides by 100, v10 fx depth did not).
+- Lines off while planning camera moves, back exact on the
+  still frame, off in attract, follow playback: PR behaviour
+  unchanged. Attract turns through physics steps via substep
+  hook: unchanged.
+
+Measured merged in BlastEm, HUD bench line: p9 ln66-68 dr56
+pj336-342 hd846-860, sprites 74 of 80, zoom 115-116 percent.
+Planning rotation fps30, attract fps22-25, 5-step turn
+53-58 frames. Honest against PR claims at 45 balls: draw
+bench 90 to 56, planning 60 to 30 fps, attract 32-33 to
+22-25 fps, line 70 to 66-68, projection 340 to 336-342,
+turn 52 to 53-58 frames. The 22 extra v10 balls and basis
+offsets cost the frame rate; yaw still updates every drawn
+frame and lines still hide while rotating, so motion is
+smooth at 30 Hz planning instead of juddering at 12.
+
+Attract basic moves showcase, shared table src/attract.h
+used by ROM and host demo test: punch, noobclap (contract
+pecs and wrists), basic kick (lift knee, extend shin),
+shovel (lower shoulders, contract pecs/elbows/wrists, then
+raise shoulders and extend hips), suplex opener pose. Each
+move resets to guard, name shown small on the title screen,
+PRESS START still blinks. Host test 2 loops identical hash,
+every move ends standing, clap hand gap and kick foot height
+asserted. No grab or collision yet, shovel and suplex show
+body motion, not the lift.
+
+Guard pose fix after Dayset playtest (legs bent and strange):
+old stagger feet 360 mm apart front/back, knees 143 and 176
+degrees, torso leaning. New pose feet parallel at the same
+depth, hips level, torso upright, knees on the hip-ankle
+line with slight athletic bend, both knees about 169
+degrees. Head 1620 to 1640, pelvis 980 to 1000. Hold-all
+600 steps still standing, direction tests pass, sample moves
+run with new hashes from the pose change. Scanline worst
+side 20 angled 21 front 24 back 20 of 20 at boot guard pose:
+the straighter symmetric pose aligns more balls on the worst
+row than v10 (17/18/23/22), so a ball or two can drop on
+that row in angled and front views. Smaller framing and
+diameter trims were measured and did not fix it, container
+sizes drive the count. Named, not hidden.
+
+Screenshots: docs/merge11-plan.png, docs/merge11-title.png,
+docs/attract-clap.png, docs/attract-kick.png,
+docs/guard-side.png, docs/guard-angled.png.

@@ -10,10 +10,21 @@ each joint (contract, extend, hold, relax), then a fixed number of
 frames plays out under physics. Single-fighter sandbox for now:
 plan a move, watch it play out, plan the next.
 
+Status: v11 merge of v10 with Claude PR #3 (issue #1 camera
+pass) plus attract basic moves and straighter guard pose.
+Measured merged, BlastEm: planning rotation 30 fps (PR alone
+60 at 45 balls, v10 figure is 67 balls), attract orbit 22-25
+fps camera turning every frame, 5-step turn 53-58 frames,
+bench p9 ln66 dr56 pj336, sprites 74 of 80, scanline worst
+side 20 angled 21 front 24 back 20 of 20, zoom 115-116
+percent. Attract showcases punch, noobclap, kick, shovel and
+suplex with the move name on the title screen. See the v11
+merge section of docs/spike.md.
+
 Status: v10 playable in emulator, single fighter. Dayset ordered
 the second player removed completely to free resources; the host
 physics core stays two-body capable for replay work. Title
-screen with orbiting attract replay of one fighter, guard pose,
+screen with orbiting attract basic moves showcase, guard pose,
 67 balls (74 of 80 sprites with overlays and ring) plus
 skeleton lines and detail overlays (split L/R pec chest,
 torso surface and muscle belly balls, facing eyes,
