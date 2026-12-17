@@ -2,9 +2,12 @@
 #include "physics.h"
 #include "attract.h"
 #include "sphere_tiles.h"
+#include "backdrop.h"
 
 /*
- * SegaBash ROM v11 merge (v10 plus PR #3 camera pass, attract
+ * SegaBash ROM v13 looks (part palettes, arena backdrop, contact
+ * shadow, clean HUD, gold logo; v11 merge of v10 plus PR #3
+ * camera pass, attract
  * basic moves showcase): ONE ball-man in guard pose, pad joint
  * control, turn advance with interpolated playback, attract demo,
  * boot benchmarks. Dayset ordered the second player removed
@@ -38,16 +41,19 @@
  */
 
 #define BALL_TILE   TILE_USER_INDEX
-#define FLOOR_TILE  (BALL_TILE + SPHERE_TILE_COUNT)
-#define LINE_TILE   (FLOOR_TILE + 2)
+#define LINE_TILE   (BALL_TILE + SPHERE_TILE_COUNT)
 #define LINE_POOL   192
+#define BACKDROP_TILE (LINE_TILE + LINE_POOL)
+/* V13 VRAM: sphere 1144 + line pool 192 + backdrop/logo/shadow
+ * 81 = 1417 tiles from TILE_USER_INDEX 16, ends 1433, font at
+ * 1440, 7 tiles free (v12: 86 free, floor tiles removed). */
 #define LINE_Y0     3               /* first tile row of line layer */
 #define LINE_ROWS   22              /* rows 3..24, above floor row 25 */
 #define DRAW_COUNT  67
-/* Single fighter v10: 67 balls + 6 detail overlays + selection
- * ring = 74 of 80 sprites (92.5 percent). Eyes hide facing away,
- * so the back view is 73 (91 percent), still in target. */
-#define NUM_SPRITES (DRAW_COUNT + 7)
+/* Single fighter: 67 balls + 6 detail overlays + selection ring
+ * + contact shadow = 75 of 80 sprites (93.8 percent). Eyes hide
+ * facing away, so the back view is 74. */
+#define NUM_SPRITES (DRAW_COUNT + 8)
 #define TURN_STEPS  5   /* Dayset 2026-12-17: 4x shorter turns */
 #define FRAMES_PER_STEP 2   /* interp frames per physics step, v9: one body, faster steps */
 
@@ -184,68 +190,77 @@ static const u8 joint_ring_dia[SB_JOINT_COUNT] = {
 };
 static const char *state_name[4] = { "relax", "hold", "contract", "extend" };
 
-/* Palettes: 1..7 normal ramp, 8..14 dark ramp for far side balls. */
+/* V13 palettes, one tile set, color by palette slot per body
+ * part: PAL1 crimson torso/head, PAL2 indigo limbs, PAL3 gold
+ * gloves/feet. Indices 1..6 ramp dark to bright, 7 is the accent
+ * (white headband/specular, cyan cuff rings, yellow selection
+ * ring and belt), 8..14 far-side dark ramp, 15 text color for
+ * HUD state words (yellow contract, cyan extend, gray relax;
+ * hold uses PAL0 white). */
 static const u16 pal_red[16] = {
     0x0000,
-    RGB3_3_3_TO_VDPCOLOR(2,0,0), RGB3_3_3_TO_VDPCOLOR(3,0,0),
-    RGB3_3_3_TO_VDPCOLOR(4,0,0), RGB3_3_3_TO_VDPCOLOR(5,1,1),
-    RGB3_3_3_TO_VDPCOLOR(6,2,2), RGB3_3_3_TO_VDPCOLOR(7,3,3),
+    RGB3_3_3_TO_VDPCOLOR(2,0,1), RGB3_3_3_TO_VDPCOLOR(3,0,1),
+    RGB3_3_3_TO_VDPCOLOR(4,0,1), RGB3_3_3_TO_VDPCOLOR(5,1,1),
+    RGB3_3_3_TO_VDPCOLOR(6,2,2), RGB3_3_3_TO_VDPCOLOR(7,4,3),
     RGB3_3_3_TO_VDPCOLOR(7,7,7),
-    RGB3_3_3_TO_VDPCOLOR(1,0,0), RGB3_3_3_TO_VDPCOLOR(2,0,0),
-    RGB3_3_3_TO_VDPCOLOR(2,0,0), RGB3_3_3_TO_VDPCOLOR(3,0,0),
+    RGB3_3_3_TO_VDPCOLOR(1,0,0), RGB3_3_3_TO_VDPCOLOR(1,0,1),
+    RGB3_3_3_TO_VDPCOLOR(2,0,1), RGB3_3_3_TO_VDPCOLOR(3,0,1),
     RGB3_3_3_TO_VDPCOLOR(4,1,1), RGB3_3_3_TO_VDPCOLOR(5,2,2),
     RGB3_3_3_TO_VDPCOLOR(6,5,5),
     RGB3_3_3_TO_VDPCOLOR(7,7,0)
 };
-/* PAL2 was the blue fighter. V9 repurposes the slot as an accent
- * palette: index 7 teal for hand cuffs and shoe rings, so limb
- * ends read in color instead of black. Other indices unused. */
-static const u16 pal_accent[16] = {
+static const u16 pal_limb[16] = {
     0x0000,
-    RGB3_3_3_TO_VDPCOLOR(0,3,3), RGB3_3_3_TO_VDPCOLOR(0,3,3),
-    RGB3_3_3_TO_VDPCOLOR(0,4,4), RGB3_3_3_TO_VDPCOLOR(0,4,4),
-    RGB3_3_3_TO_VDPCOLOR(0,5,5), RGB3_3_3_TO_VDPCOLOR(0,5,5),
-    RGB3_3_3_TO_VDPCOLOR(0,6,6),
-    RGB3_3_3_TO_VDPCOLOR(0,2,2), RGB3_3_3_TO_VDPCOLOR(0,2,2),
-    RGB3_3_3_TO_VDPCOLOR(0,3,3), RGB3_3_3_TO_VDPCOLOR(0,3,3),
-    RGB3_3_3_TO_VDPCOLOR(0,4,4), RGB3_3_3_TO_VDPCOLOR(0,4,4),
-    RGB3_3_3_TO_VDPCOLOR(0,5,5),
-    RGB3_3_3_TO_VDPCOLOR(7,7,7)
+    RGB3_3_3_TO_VDPCOLOR(0,0,2), RGB3_3_3_TO_VDPCOLOR(0,1,3),
+    RGB3_3_3_TO_VDPCOLOR(1,1,4), RGB3_3_3_TO_VDPCOLOR(1,2,4),
+    RGB3_3_3_TO_VDPCOLOR(2,3,5), RGB3_3_3_TO_VDPCOLOR(3,4,6),
+    RGB3_3_3_TO_VDPCOLOR(0,7,7),
+    RGB3_3_3_TO_VDPCOLOR(0,0,1), RGB3_3_3_TO_VDPCOLOR(0,0,2),
+    RGB3_3_3_TO_VDPCOLOR(0,1,2), RGB3_3_3_TO_VDPCOLOR(1,1,3),
+    RGB3_3_3_TO_VDPCOLOR(1,2,4), RGB3_3_3_TO_VDPCOLOR(2,3,5),
+    RGB3_3_3_TO_VDPCOLOR(3,5,6),
+    RGB3_3_3_TO_VDPCOLOR(0,7,7)
 };
-/* PAL3: yellow selection ring. */
-static const u16 pal_flash[16] = {
+static const u16 pal_gold[16] = {
     0x0000,
-    RGB3_3_3_TO_VDPCOLOR(7,7,0), RGB3_3_3_TO_VDPCOLOR(7,7,0),
-    RGB3_3_3_TO_VDPCOLOR(7,7,0), RGB3_3_3_TO_VDPCOLOR(7,7,0),
-    RGB3_3_3_TO_VDPCOLOR(7,7,0), RGB3_3_3_TO_VDPCOLOR(7,7,0),
+    RGB3_3_3_TO_VDPCOLOR(3,1,0), RGB3_3_3_TO_VDPCOLOR(4,2,0),
+    RGB3_3_3_TO_VDPCOLOR(5,3,0), RGB3_3_3_TO_VDPCOLOR(6,4,0),
+    RGB3_3_3_TO_VDPCOLOR(7,5,1), RGB3_3_3_TO_VDPCOLOR(7,6,2),
     RGB3_3_3_TO_VDPCOLOR(7,7,0),
-    RGB3_3_3_TO_VDPCOLOR(7,7,0), RGB3_3_3_TO_VDPCOLOR(7,7,0),
-    RGB3_3_3_TO_VDPCOLOR(7,7,0), RGB3_3_3_TO_VDPCOLOR(7,7,0),
-    RGB3_3_3_TO_VDPCOLOR(7,7,0), RGB3_3_3_TO_VDPCOLOR(7,7,0),
-    RGB3_3_3_TO_VDPCOLOR(7,7,0),
-    RGB3_3_3_TO_VDPCOLOR(7,7,7)
+    RGB3_3_3_TO_VDPCOLOR(2,1,0), RGB3_3_3_TO_VDPCOLOR(3,1,0),
+    RGB3_3_3_TO_VDPCOLOR(3,2,0), RGB3_3_3_TO_VDPCOLOR(4,2,0),
+    RGB3_3_3_TO_VDPCOLOR(5,3,0), RGB3_3_3_TO_VDPCOLOR(6,4,1),
+    RGB3_3_3_TO_VDPCOLOR(7,6,3),
+    RGB3_3_3_TO_VDPCOLOR(4,4,4)
 };
-/* PAL0: background, floor, skeleton lines, text.
- * Index 5 light gray line, 6 dim line for far side, 15 text. */
+/* PAL0: backdrop, floor, skeleton lines, eyes, shadow, text.
+ * 0 deep navy, 1 sky low, 2 sky mid, 3 horizon glow, 4 floor
+ * light, 5 line light, 6 line dim, 7 black eyes, 8 gold dojo
+ * ring, 9 floor dark/grout, 10 floor mid, 11 HUD panel,
+ * 12 shadow core, 13 shadow edge, 14 cyan accent, 15 text. */
 static const u16 pal_bg[16] = {
     RGB3_3_3_TO_VDPCOLOR(0,0,1),
-    RGB3_3_3_TO_VDPCOLOR(1,1,2), RGB3_3_3_TO_VDPCOLOR(1,2,2),
-    RGB3_3_3_TO_VDPCOLOR(2,3,3), RGB3_3_3_TO_VDPCOLOR(3,4,4),
+    RGB3_3_3_TO_VDPCOLOR(0,0,2), RGB3_3_3_TO_VDPCOLOR(0,1,3),
+    RGB3_3_3_TO_VDPCOLOR(0,2,3), RGB3_3_3_TO_VDPCOLOR(1,2,3),
     RGB3_3_3_TO_VDPCOLOR(5,5,5), RGB3_3_3_TO_VDPCOLOR(2,2,3),
-    RGB3_3_3_TO_VDPCOLOR(0,0,0), RGB3_3_3_TO_VDPCOLOR(0,0,0),
-    RGB3_3_3_TO_VDPCOLOR(0,0,0), RGB3_3_3_TO_VDPCOLOR(0,0,0),
-    RGB3_3_3_TO_VDPCOLOR(0,0,0), RGB3_3_3_TO_VDPCOLOR(0,0,0),
-    RGB3_3_3_TO_VDPCOLOR(0,0,0), RGB3_3_3_TO_VDPCOLOR(0,0,0),
+    RGB3_3_3_TO_VDPCOLOR(0,0,0), RGB3_3_3_TO_VDPCOLOR(7,5,1),
+    RGB3_3_3_TO_VDPCOLOR(0,1,2), RGB3_3_3_TO_VDPCOLOR(1,1,2),
+    RGB3_3_3_TO_VDPCOLOR(0,0,1), RGB3_3_3_TO_VDPCOLOR(0,0,1),
+    RGB3_3_3_TO_VDPCOLOR(0,0,2), RGB3_3_3_TO_VDPCOLOR(0,6,6),
     RGB3_3_3_TO_VDPCOLOR(7,7,7)
 };
 
-/* Floor tiles: bright top edge, then dark fill. Palette 0 indices. */
-static const u32 floor_tiles[16] = {
-    0x44444444, 0x44444444, 0x22222222, 0x22222222,
-    0x11111111, 0x11111111, 0x11111111, 0x11111111,
-    0x11111111, 0x11111111, 0x11111111, 0x11111111,
-    0x11111111, 0x11111111, 0x11111111, 0x11111111
-};
+/* V13 body-part palette by draw_defs index: torso/head/hips/
+ * shoulders crimson, limb chains and muscle bellies indigo,
+ * hands and feet gold. Ranges follow the draw_defs table. */
+static u16 ball_palette(u16 d)
+{
+    if (d == 7 || d == 10 || d == 14 || d == 18) return PAL3;
+    if (d == 11 || d == 15) return PAL1;   /* hips are torso */
+    if ((d >= 6 && d <= 18) || (d >= 19 && d <= 42) ||
+        (d >= 57 && d <= 64)) return PAL2;
+    return PAL1;
+}
 
 static sb_body body;
 /* Previous step positions for interpolation, [point][xyz]. */
@@ -259,6 +274,7 @@ static u16 bench_hud_lines;    /* one timed HUD line redraw, /s */
 static u16 worst_scanline;     /* single fighter worst */
 static u16 sprite_count;       /* sprites in last draw */
 static bool in_playback;
+static bool debug_hud;   /* Y toggles bench/profile HUD (v13) */
 static bool snap_framing;      /* benchmarks: framing target now */
 static u16 scan_bench[4];      /* side, angled, front, back */
 static u16 worst_line_tiles;   /* max dynamic line tiles in a frame */
@@ -409,6 +425,8 @@ static void snapshot_prev(void)
 /* Projected screen positions. x/y are final screen pixels after
  * framing; z is rotated depth in 8.8 units (positive is nearer the
  * camera), it drives sort order, ball size and far-side darkening. */
+static s16 shadow_x, shadow_y;  /* pelvis ground projection */
+static s16 shadow_h;            /* pelvis height 8.8, shadow size */
 static s16 proj_x[SB_POINT_COUNT];
 static s16 proj_y[SB_POINT_COUNT];
 static s16 proj_z[SB_POINT_COUNT];
@@ -745,6 +763,15 @@ static void compute_proj(u16 interp, bool update_framing)
         if (sy < min_y) min_y = sy;
         if (sy > max_y) max_y = sy;
     }
+    /* Contact shadow anchor: pelvis x/z projected at ground
+     * height y=0 with the same affine map, one extra projection
+     * per draw, under 1 percent of frame (v12 estimate). */
+    {
+        s16 px8 = rig_sm[SB_PELVIS][0], pz8 = rig_sm[SB_PELVIS][2];
+        shadow_x = (s16)((m16(px8, ax) + m16(pz8, az)) >> 16) + kx;
+        shadow_y = (s16)((m16(px8, yx) + m16(pz8, yz)) >> 16) + ky;
+        shadow_h = rig_sm[SB_PELVIS][1];
+    }
     if (update_framing)
     {
         /* Fit the fighter with margin. V10 tighter fit with the
@@ -762,7 +789,11 @@ static void compute_proj(u16 interp, bool update_framing)
         if (max_y < ky) max_y = ky;          /* keep floor in frame */
         if (min_y > top) min_y = top;
         target = (s16)divu(m16(304, sc), (u16)(max_x - min_x + marg));
-        target_h = (s16)divu(m16(182, sc), (u16)(max_y - min_y + marg));
+        /* Title fits shorter (164) so the head stays below the
+         * subtitle and feet above PRESS START. Bench snap keeps
+         * the planning fit, its scanline numbers are for play. */
+        target_h = (s16)divu(m16(title && !snap_framing ? 164 : 182, sc),
+                             (u16)(max_y - min_y + marg));
         if (target_h < target) target = target_h;
         if (target > 340) target = 340;
         if (target < 128) target = 128;
@@ -800,13 +831,20 @@ static u16 line_alloc(u16 cell)
     u16 idx = line_tiles_used++;
     u16 row = cell >> 6;
     u32 *t = &line_pool[idx * 8];
+    const u32 *bg;
+    u16 k;
     line_cell[cell] = (u8)idx;
     line_cell_of[idx] = cell;
     line_map[row * 40 + (cell & 63)] =
         TILE_ATTR_FULL(PAL0, FALSE, FALSE, FALSE, LINE_TILE + idx);
     line_row_mask |= (u32)1 << row;
-    t[0] = t[1] = t[2] = t[3] = 0;
-    t[4] = t[5] = t[6] = t[7] = 0;
+    /* V13: line tile starts as a copy of the backdrop tile under
+     * it, dots draw over, so the backdrop has no square holes
+     * where skeleton lines pass. 32 byte copy per allocated
+     * cell, line build rate measured in spike.md. */
+    bg = &backdrop_tiles[backdrop_map[(row + LINE_Y0) * 40 +
+                                       (cell & 63)] * 8];
+    for (k = 0; k < 8; k++) t[k] = bg[k];
     return idx;
 }
 
@@ -859,8 +897,12 @@ static void clear_lines(void)
     for (k = 0; k < line_tiles_used; k++)
     {
         u16 cell = line_cell_of[k];
+        u16 row = cell >> 6;
         line_cell[cell] = 255;
-        line_map[(cell >> 6) * 40 + (cell & 63)] = 0;
+        /* Restore the backdrop tile, not empty (v13). */
+        line_map[row * 40 + (cell & 63)] =
+            TILE_ATTR_FULL(PAL0, FALSE, FALSE, FALSE, BACKDROP_TILE +
+                backdrop_map[(row + LINE_Y0) * 40 + (cell & 63)]);
     }
     line_tiles_used = 0;
     line_row_mask = 0;
@@ -1182,8 +1224,9 @@ static void compute_basis(void)
  * moves a frame). Each slot's sprite words are made once here and
  * copied in depth order; v9 looked tiles and offsets up again in
  * the write loop through a 12-byte stride. */
-#define NSLOT (DRAW_COUNT + 6)
+#define NSLOT (DRAW_COUNT + 7)
 #define SLOT_EYES DRAW_COUNT
+#define SLOT_SHADOW (DRAW_COUNT + 6)
 static VDPSprite slot_spr[NSLOT];
 static s16 slot_z[NSLOT];
 
@@ -1307,7 +1350,8 @@ static void draw_fighter(u16 interp, u16 sel_joint, bool ring_on)
                                : sphere_tile[dia - BALL_DIA_MIN];
         set_slot(d, x, y, z, dia_off[dia - BALL_DIA_MIN],
                  dia_size[dia - BALL_DIA_MIN],
-                 TILE_ATTR_FULL(PAL1, TRUE, FALSE, FALSE, BALL_TILE + tile));
+                 TILE_ATTR_FULL(ball_palette(d), TRUE, FALSE, FALSE,
+                           BALL_TILE + tile));
     }
     /* Detail overlays, information first: eyes show facing, belt
      * marks pelvis, teal rings mark hands and feet. Eyes facing
@@ -1320,6 +1364,20 @@ static void draw_fighter(u16 interp, u16 sel_joint, bool ring_on)
     add_detail(SLOT_EYES + 3, SB_L_HAND, 4, 0, 34);
     add_detail(SLOT_EYES + 4, SB_R_FOOT, 4, 0, 29);
     add_detail(SLOT_EYES + 5, SB_L_FOOT, 4, 0, 29);
+    /* Contact shadow: one sprite, 32x16 at normal pelvis height,
+     * 16x8 when airborne high (jump apex pelvis about 1.09 in
+     * guard units, suplex crouch lower). Sorts behind every ball
+     * (z very far), drawn over the floor only. */
+    {
+        VDPSprite *sp = &slot_spr[SLOT_SHADOW];
+        bool big = shadow_h < 300;
+        slot_z[SLOT_SHADOW] = -30000;
+        sp->y = shadow_y - (big ? 8 : 4) + 0x80;
+        sp->size_link = (big ? SPRITE_SIZE(4, 2) : SPRITE_SIZE(2, 1)) << 8;
+        sp->attribut = TILE_ATTR_FULL(PAL0, TRUE, FALSE, FALSE,
+            BACKDROP_TILE + (big ? SHADOW32_TILE : SHADOW16_TILE));
+        sp->x = shadow_x - (big ? 16 : 8) + 0x80;
+    }
 
     /* Depth sort, near first, over the previous frame's order. */
     if (!order_init)
@@ -1436,24 +1494,58 @@ static char *put_time(char *p, u32 frames)
 
 /* Text for HUD rows 0..4 straight into the BG_A map row (columns
  * 1..38, padded with spaces) through the DMA queue: font tiles,
- * PAL0, high priority, as SGDK text. VDP_drawTextFill cost about a
- * tenth of a frame per line, this is a few scanlines. */
-static void hud_text(u16 row, const char *t)
+ * high priority, as SGDK text. Palette picks the text color via
+ * palette index 15. VDP_drawTextFill cost about a tenth of a
+ * frame per line, this is a few scanlines. */
+static u16 hud_rows[5][38];
+static void hud_text_pal(u16 row, const char *t, u16 pal)
 {
-    static u16 rows[5][38];
-    u16 *m = rows[row], i;
+    u16 *m = hud_rows[row], i;
     for (i = 0; i < 38; i++)
-        m[i] = TILE_ATTR_FULL(PAL0, TRUE, FALSE, FALSE,
+        m[i] = TILE_ATTR_FULL(pal, TRUE, FALSE, FALSE,
                               TILE_FONT_INDEX + ((*t ? *t++ : ' ') - 32));
     DMA_queueDma(DMA_VRAM, m, VDP_getPlaneAddress(BG_A, 1, row), 38, 2);
 }
+static void hud_text(u16 row, const char *t)
+{
+    hud_text_pal(row, t, PAL0);
+}
+/* Row with a colored tail: head in white, tail in pal, for the
+ * joint state word. Head is padded to col chars. */
+static void hud_text_tail(u16 row, const char *head, u16 col,
+                          const char *tail, u16 pal)
+{
+    u16 *m = hud_rows[row], i;
+    bool head_done = FALSE, tail_done = FALSE;
+    for (i = 0; i < 38; i++)
+    {
+        char c = ' ';
+        u16 p = PAL0;
+        if (i < col && !head_done)
+        {
+            if (head[i]) c = head[i]; else head_done = TRUE;
+        }
+        else if (i >= col && !tail_done)
+        {
+            if (tail[i - col]) { c = tail[i - col]; p = pal; }
+            else tail_done = TRUE;
+        }
+        m[i] = TILE_ATTR_FULL(p, TRUE, FALSE, FALSE,
+                              TILE_FONT_INDEX + (c - 32));
+    }
+    DMA_queueDma(DMA_VRAM, m, VDP_getPlaneAddress(BG_A, 1, row), 38, 2);
+}
 
-/* One HUD text line, v10 compact rows with PR #3 fast text.
- * 0 live profile row 0, 1 and 2 combined turn/mode/view/joint/
- * state row 1, 3 and 4 combined counters/clocks row 2, 5 bench
- * rates row 26 plus scan bench/sprite/zoom/controls row 27.
- * Timed lines (0, 3, 4) use put_ helpers and hud_text, about 20
- * scanlines; 1, 2 and 5 change on events and keep sprintf. */
+/* State word color and icon: contract yellow <, extend cyan >,
+ * hold white =, relax gray ~. */
+static const u16 state_pal[4] = { PAL3, PAL0, PAL1, PAL2 };
+static const char *state_icon[4] = { "~", "=", "<", ">" };
+
+/* One HUD text line. Player HUD (v13): row 0 turn, mode, view,
+ * plan clock; row 1 joint and colored state; row 2 blank;
+ * rows 26-27 controls hint on the panel. Debug HUD (Y): row 0
+ * live profile, row 2 counters and clocks, rows 26-27 bench
+ * rates and scan bench, as v10-v12. */
 static void draw_hud_line(u16 line, u16 sel_joint, u16 turn)
 {
     char buf[64];
@@ -1461,43 +1553,78 @@ static void draw_hud_line(u16 line, u16 sel_joint, u16 turn)
     switch (line)
     {
     case 0:
-        p = put_u(put_s(p, "fps"), loop_fps);
-        p = put_u(put_s(p, " in"), prof_show[PH_IN]);
-        p = put_u(put_s(p, " dr"), prof_show[PH_DR]);
-        p = put_u(put_s(p, " ln"), prof_show[PH_LN]);
-        p = put_u(put_s(p, " hd"), prof_show[PH_HD]);
-        p = put_u(put_s(p, " all"), prof_show[PH_ALL]);
+        if (debug_hud)
+        {
+            p = put_u(put_s(p, "fps"), loop_fps);
+            p = put_u(put_s(p, " in"), prof_show[PH_IN]);
+            p = put_u(put_s(p, " dr"), prof_show[PH_DR]);
+            p = put_u(put_s(p, " ln"), prof_show[PH_LN]);
+            p = put_u(put_s(p, " hd"), prof_show[PH_HD]);
+            p = put_u(put_s(p, " all"), prof_show[PH_ALL]);
+        }
+        else
+        {
+            p = put_u(put_s(p, "TURN "), turn);
+            p = put_s(p, in_playback ? "  PLAYING  " : "  PLAN  ");
+            p = put_s(p, cam_preset < 5 ?
+                      cam_presets[cam_preset].name : "custom");
+            p = put_time(put_s(p, "  "), plan_frames);
+        }
         *p = 0;
         hud_text(0, buf);
         break;
     case 1:
     case 2:
-        sprintf(buf, "turn %u %s %s %s %s", turn,
-                in_playback ? "playback" : "plan",
-                cam_preset < 5 ? cam_presets[cam_preset].name : "custom",
-                joint_name[sel_joint],
-                state_name[body.joints[sel_joint].state]);
-        hud_text(1, buf);
+        if (line == 2 && debug_hud)
+        {
+            p = put_u(put_s(p, "f "), sim_steps);
+            p = put_u(put_s(p, " tf "), turn_frame);
+            p = put_u(put_s(p, "/"), TURN_STEPS);
+            p = put_time(put_s(p, " time "), match_frames);
+            p = put_time(put_s(p, " plan "), plan_frames);
+            *p = 0;
+            hud_text(2, buf);
+            break;
+        }
+        {
+            u8 st = body.joints[sel_joint].state;
+            char tail[24];
+            sprintf(buf, "%s", joint_name[sel_joint]);
+            /* Uppercase joint name for the player HUD. */
+            for (p = buf; *p; p++)
+                if (*p >= 'a' && *p <= 'z') *p -= 32;
+            sprintf(tail, "%s %s", state_icon[st], state_name[st]);
+            for (p = tail; *p; p++)
+                if (*p >= 'a' && *p <= 'z') *p -= 32;
+            hud_text_tail(1, buf, 16, tail, state_pal[st]);
+            if (line == 1 && !debug_hud) hud_text(2, "");
+        }
         break;
     case 3:
     case 4:
-        p = put_u(put_s(p, "f "), sim_steps);
-        p = put_u(put_s(p, " tf "), turn_frame);
-        p = put_u(put_s(p, "/"), TURN_STEPS);
-        p = put_time(put_s(p, " time "), match_frames);
-        p = put_time(put_s(p, " plan "), plan_frames);
-        *p = 0;
-        hud_text(2, buf);
+        if (debug_hud) draw_hud_line(2, sel_joint, turn);
+        else draw_hud_line(0, sel_joint, turn);   /* plan clock */
         break;
     default:
-        sprintf(buf, "p%u ln%u dr%u pj%u hd%u t%uf",
-                bench_steps, bench_line_builds, bench_draw_builds,
-                bench_proj_builds, bench_hud_lines, turn_frames);
-        VDP_drawTextFill(buf, 1, 26, 38);
-        sprintf(buf, "sc%u/%u/%u/%u sp%u z%u%% ud lr A/B/C",
-                scan_bench[0], scan_bench[1], scan_bench[2],
-                scan_bench[3], sprite_count, (cam_scale * 100) >> 8);
-        VDP_drawTextFill(buf, 1, 27, 38);
+        if (debug_hud)
+        {
+            sprintf(buf, "p%u ln%u dr%u pj%u hd%u t%uf",
+                    bench_steps, bench_line_builds, bench_draw_builds,
+                    bench_proj_builds, bench_hud_lines, turn_frames);
+            VDP_drawTextFill(buf, 1, 26, 38);
+            sprintf(buf, "sc%u/%u/%u/%u sp%u z%u%% ud lr A/B/C",
+                    scan_bench[0], scan_bench[1], scan_bench[2],
+                    scan_bench[3], sprite_count, (cam_scale * 100) >> 8);
+            VDP_drawTextFill(buf, 1, 27, 38);
+        }
+        else
+        {
+            VDP_setTextPalette(PAL0);
+            VDP_drawTextFill("UD JOINT  LR CAMERA  A/B/C STATE",
+                             1, 26, 38);
+            VDP_drawTextFill("START PLAY TURN  MODE VIEW  Y DEBUG",
+                             1, 27, 38);
+        }
         break;
     }
 }
@@ -1506,23 +1633,31 @@ static void draw_hud(u16 sel_joint, u16 turn)
 {
     if (title)
     {
+        u16 i, q;
         VDP_drawTextFill("", 1, 0, 38);
         VDP_drawTextFill("", 1, 1, 38);
         VDP_drawTextFill("", 1, 2, 38);
-        VDP_drawTextFill("S E G A B A S H", 12, 1, 16);
+        /* Gold block logo, 16x16 letters with a column gap,
+         * rows 0-1, cols 8..30, palette 3. Subtitle on row 2,
+         * clear of the fighter head in title framing. */
+        for (i = 0; i < 8; i++)
+            for (q = 0; q < 4; q++)
+                VDP_setTileMapXY(BG_A,
+                    TILE_ATTR_FULL(PAL3, TRUE, FALSE, FALSE,
+                        BACKDROP_TILE + logo_letter_tiles[i][q]),
+                    8 + i * 3 + (q & 1), q >> 1);
+        VDP_setTextPalette(PAL2);
         VDP_drawTextFill("turn-based ball fighting", 8, 2, 24);
+        VDP_setTextPalette(PAL0);
         VDP_drawTextFill("", 1, 3, 38);
         VDP_drawTextFill("", 1, 4, 38);
+        VDP_drawTextFill("", 1, 26, 38);
         VDP_drawTextFill("", 1, 27, 38);
         return;
     }
-    /* V10 compact HUD rows with PR #3 fast text: row 0 live
-     * profile, row 1 turn/mode/view/joint/state, row 2 counters
-     * and clocks, row 26 bench rates, row 27 scan bench, sprite
-     * count, zoom and controls. Fighter keeps the v10 height. */
+    VDP_drawTextFill("", 1, 3, 38);   /* title subtitle */
     draw_hud_line(0, sel_joint, turn);
     draw_hud_line(1, sel_joint, turn);
-    draw_hud_line(3, sel_joint, turn);
     draw_hud_line(5, sel_joint, turn);
 }
 
@@ -1561,14 +1696,17 @@ static void ease_yaw(void)
     cam_yaw = (cam_yaw + step) & YAW_MASK;
 }
 
-/* Attract move name, small text left of PRESS START row. */
+/* Attract move name, small text inset from the left edge on
+ * row 25, above the PRESS START row and clear of the ring. */
 static u16 attract_move_shown = 255;
 static void draw_move_name(u16 move)
 {
     if (move == attract_move_shown) return;
     attract_move_shown = move;
-    VDP_drawTextFill("", 1, 24, 16);
-    VDP_drawText(sb_move_name[move], 1, 24);
+    VDP_drawTextFill("", 1, 25, 16);
+    VDP_setTextPalette(PAL1);
+    VDP_drawText(sb_move_name[move], 2, 25);
+    VDP_setTextPalette(PAL0);
 }
 
 /* Apply one attract phase from src/attract.h. A new move resets
@@ -1614,15 +1752,29 @@ int main(bool hardReset)
 
     PAL_setPalette(PAL0, pal_bg, DMA);
     PAL_setPalette(PAL1, pal_red, DMA);
-    PAL_setPalette(PAL2, pal_accent, DMA);
-    PAL_setPalette(PAL3, pal_flash, DMA);
+    PAL_setPalette(PAL2, pal_limb, DMA);
+    PAL_setPalette(PAL3, pal_gold, DMA);
     VDP_loadTileData(sphere_tiles_all, BALL_TILE, SPHERE_TILE_COUNT, DMA);
-    VDP_loadTileData(floor_tiles, FLOOR_TILE, 2, DMA);
-    VDP_fillTileMapRect(BG_B, 0, 0, LINE_Y0, 40, LINE_ROWS);
-    VDP_fillTileMapRect(BG_B, TILE_ATTR_FULL(PAL0, FALSE, FALSE, FALSE,
-                                             FLOOR_TILE), 0, 25, 40, 1);
-    VDP_fillTileMapRect(BG_B, TILE_ATTR_FULL(PAL0, FALSE, FALSE, FALSE,
-                                             FLOOR_TILE + 1), 0, 26, 40, 2);
+    VDP_loadTileData(backdrop_tiles, BACKDROP_TILE,
+                     BACKDROP_TILE_COUNT, DMA);
+    /* V13 backdrop: gradient sky, checker arena floor, dojo ring,
+     * HUD panel, all static BG_B. Line tiles composite over it. */
+    {
+        u16 bx, by;
+        for (by = 0; by < 28; by++)
+            for (bx = 0; bx < 40; bx++)
+                VDP_setTileMapXY(BG_B,
+                    TILE_ATTR_FULL(PAL0, FALSE, FALSE, FALSE,
+                        BACKDROP_TILE + backdrop_map[by * 40 + bx]),
+                    bx, by);
+        /* Line map rows start as backdrop, clear restores it. */
+        for (by = 0; by < LINE_ROWS; by++)
+            for (bx = 0; bx < 40; bx++)
+                line_map[by * 40 + bx] =
+                    TILE_ATTR_FULL(PAL0, FALSE, FALSE, FALSE,
+                        BACKDROP_TILE +
+                        backdrop_map[(by + LINE_Y0) * 40 + bx]);
+    }
     memset(line_cell, 255, sizeof(line_cell));
     init_dia_tables();
 
@@ -1659,6 +1811,12 @@ int main(bool hardReset)
          * to cycle presets; the turn then starts on Start release
          * only if Start was not used for the camera. The view eases
          * to every new target, presets included. */
+        if ((pressed & BUTTON_Y) && title)
+        {
+            debug_hud = !debug_hud;
+            if (debug_hud) draw_hud_line(5, sel, turn);
+            else draw_hud(sel, turn);
+        }
         if (pressed & (BUTTON_MODE | BUTTON_Z))
         {
             cam_preset = (cam_preset + 1) % 5;
@@ -1728,6 +1886,7 @@ int main(bool hardReset)
             cam_yaw_t = cam_presets[1].yaw;
             cam_pitch = cam_presets[1].pitch;
             VDP_drawTextFill("", 1, 24, 38);
+            VDP_drawTextFill("", 1, 25, 38);
             VDP_drawTextFill("", 1, 26, 38);
             attract_move_shown = 255;
             draw_hud(sel, turn);
@@ -1743,6 +1902,12 @@ int main(bool hardReset)
                 sb_body_set_joint_state(&body, sel, SB_CONTRACT);
             else if (pressed & BUTTON_B)
                 sb_body_set_joint_state(&body, sel, SB_EXTEND);
+            else if (pressed & BUTTON_Y)
+            {
+                debug_hud = !debug_hud;
+                draw_hud(sel, turn);
+                hud = FALSE;
+            }
             else if (pressed & BUTTON_X)
             {
                 /* Debug: shove fighter right, zoom/framing test. */
@@ -1853,7 +2018,7 @@ int main(bool hardReset)
             frames_drawn = 0;
             memcpy(prof_show, prof_max, sizeof(prof_max));
             memset(prof_max, 0, sizeof(prof_max));
-            draw_hud_line(0, sel, turn);
+            if (!title || debug_hud) draw_hud_line(0, sel, turn);
         }
         if (title)
         {
