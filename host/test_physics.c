@@ -488,7 +488,7 @@ static void test_pec_glute(void)
 
 static void test_demo_pose(void)
 {
-    /* Mirror the ROM attract script and ROM solver config (2x1):
+    /* Mirror the ROM attract script and ROM solver config (6x1, v9 single body):
      * 24 turns of 5 steps (each move held 4 turns), reset, 3 loops. The body must stay a
      * readable human figure the whole time, not fold into a pile. */
     static const int script[6][2] = {
@@ -500,12 +500,12 @@ static void test_demo_pose(void)
     double max_torso_ratio = 0, min_elbow = 1e9, min_knee = 1e9;
     double end_head = 0;
     int loop, turn, i;
-    printf("demo pose test: attract script, ROM solver 4x1, 3 loops\n");
+    printf("demo pose test: attract script, ROM solver 6x1, 3 loops\n");
     for (loop = 0; loop < 3; loop++) {
         sb_body b;
         double torso0;
         sb_body_init(&b);
-        b.substeps = 4; b.iterations = 1;
+        b.substeps = 6; b.iterations = 1;
         torso0 = fx2d(sb_point_distance(&b, SB_CHEST, SB_PELVIS));
         for (turn = 0; turn < 24; turn++) {
             sb_body_set_joint_state(&b, script[turn / 4][0], script[turn / 4][1]);

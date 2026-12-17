@@ -28,7 +28,9 @@
  * no fighter-vs-fighter collision and no grab, so bodies pass
  * through each other. That absence is part of the measurement.
  *
- * Solver config matches the ROM: 4 substeps x 1 iteration.
+ * Solver config 4 substeps x 1 iteration, as measured in
+ * docs/toribash-alignment.md. ROM v9 single body uses 6x1; this
+ * tool keeps 4x1 so sample hashes stay comparable to that doc.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -129,7 +131,7 @@ static void init_player(int id)
     player *p = &players[id];
     int i;
     sb_body_init(&p->body);
-    p->body.substeps = 4;    /* ROM config */
+    p->body.substeps = 4;    /* alignment doc config */
     p->body.iterations = 1;
     if (id == 1) {
         /* Rotate 180 deg yaw, place at engage distance.
@@ -345,7 +347,7 @@ int main(int argc, char **argv)
     if (!f) { perror(argv[1]); return 1; }
     printf("== %s\n", argv[1]);
     printf("assumption: 1 toribash frame = 1 segabash step (1/60 s), "
-           "solver 4x1 ROM config, no collision, no grab\n");
+           "solver 4x1 alignment config, no collision, no grab\n");
     init_player(0);
 
     while (fgets(line, sizeof(line), f)) {

@@ -786,3 +786,85 @@ physics untouched, hashes unchanged from v6. Screenshots:
 docs/focus-p1.png, docs/focus-p2.png, docs/playback8.png, from
 temporary boot-state builds as in v5/v6, final ROM rebuilt clean
 from real source.
+
+## V9: second player removed completely
+
+Dayset order: single fighter game for now, remove the second
+player to free resources. Removed from the ROM game layer: blue
+body, P2 planning phase, focus/simplified opponent rendering,
+second pad and dummy logic, X debug shove target changed to the
+single fighter. No dead blue code paths remain in src/main.c.
+The host physics core stays two-body capable: rpl_run samples
+still run two bodies and host tests pass unchanged apart from
+the demo test mirroring the new ROM solver config. PAL2, the old
+blue palette, is repurposed as an accent palette: index 7 teal
+for hand cuffs and shoe rings, zero new tiles.
+
+Flow: title attract, one fighter replaying the demo script with
+orbiting camera and single-body auto-framing. Start: planning,
+full detail, selection ring, eyes, belt, cuffs. Start release:
+playback 5 steps. Then back to planning, turn counter
+increments. HUD says plan or playback, no P1/P2 labels. Demo
+script unchanged, single body punches and knee lift returning
+to guard; host demo test at the new solver config ends head
+1.620, pelvis 0.980 every loop, min head-pelvis 0.632.
+
+### What the freed resources bought
+
+1. Physics: solver 4x1 per body times two bodies becomes 6x1
+   for one body. Host measured before choosing: demo 3 loops
+   end head 1.493 at 4x1, 1.620 at 6x1; hold-all 600 steps
+   head falls to 1.037 at 4x1, stays 1.607 at 6x1. 4x2 was
+   stabler (pelvis drift 2.0 vs 5.2 units over 600 hold steps)
+   but steps at the old pair rate, so 6x1 is the balance.
+   ROM bench: 9 steps/s against 7 pair-steps/s before, with a
+   better solver per step. Interpolation frames per step drop
+   3 to 2, playback turn is 10 frames of interpolation.
+2. Lines and draw: skeleton lines rebuild every playback frame
+   at interpolated positions, no one-step lag under the balls.
+   Line bench 34 builds/s, was 18. Draw 26/s, was 24 playback
+   and 30 focus. Projection 148/s, was 76, half the points.
+   Planning rotation rebuilds lines on yaw change against a
+   34/s line bench instead of 18/s, so rotation has more
+   headroom, but issue #1 cadence coupling is not claimed
+   fixed; that ticket stays Claude's.
+3. Detail: 18 extra balls bought with sprite budget. Quarter
+   point and three-quarter point balls on every limb segment
+   (16, 10 px base, smaller than the 12 px mid balls so chains
+   taper) plus 2 torso fill balls. 45 balls total, was 27 per
+   fighter. Limb chains read denser in screenshots, less
+   dotted-bead. Teal cuffs and shoes from the freed palette.
+
+### Budget before and after
+
+| Item | V8 two fighters | V9 single |
+|---|---|---|
+| Physics bench | 7 pair-steps/s, 4x1 x2 | 9 steps/s, 6x1 |
+| Interp frames/step | 3 | 2 |
+| Line builds | 18/s | 34/s |
+| Draw builds | 24 playback, 30 focus | 26/s |
+| Projection | 76/s, 42 points | 148/s, 21 points |
+| Sprites | 49 focus, 67 playback, of 80 | 52 of 80 |
+| Worst scanline | 14 focus, 18 playback, of 20 | 14 of 20 |
+| Balls drawn | 27 per fighter | 45 |
+| Line tiles worst | about 95 to 111 | 48 |
+| Line DMA estimate | about 4.4 to 4.9 KB | about 2.7 KB |
+| VRAM tiles | 1144, 86 free | 1144, 86 free |
+| Palettes | bg, red, blue, ring | bg, red, accent, ring |
+
+Line DMA estimate: tile data is line tiles times 32 bytes plus
+tilemap rows at 80 bytes a row, about 15 rows single fighter.
+VRAM unchanged because extra balls reuse the existing 1 px
+size set and the accent palette spends no tiles. Zoom in
+planning screenshot is 105 percent, single-body framing centers
+the fighter instead of the midpoint between two.
+
+ROM 262144 bytes, MD5 5986623e122b2d5d779b4becc9e2497f, clean
+rebuild from empty out/ identical twice. Host tests ALL PASS,
+demo hash 3df4f60d at 6x1, rpl samples still run with two
+bodies at the alignment doc 4x1 config, hashes unchanged.
+Screenshots: docs/title9.png attract single orbiting,
+docs/spike9.png planning, docs/spike9-turn.png playback
+tf 1/5. Planning and playback from temporary boot-state
+builds as in v5 to v8, final ROM rebuilt clean from real
+source. HUD profile line: p9 ln34 dr26 pj148 sc14 sp52 lt48.
