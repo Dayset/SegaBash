@@ -17,7 +17,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           persist-credentials: false
       - name: Prepare Ubuntu and SGDK
@@ -27,6 +27,7 @@ jobs:
           tc="$HOME/workspace/toolchain"
           mkdir -p "$tc"
           ln -s "$JAVA_HOME_21_X64" "$tc/jre"
+          export LD_LIBRARY_PATH="$tc/apt-root/usr/lib/x86_64-linux-gnu"
           sh tools/setup-toolchain.sh
           test "$(git -C "$tc/SGDK" rev-parse HEAD)" = ef9292c03fe33a2f8af3a2589ab856a53dcef35c
       - name: Compare two clean release builds
@@ -50,7 +51,7 @@ jobs:
           if colors < 8:
               raise SystemExit("Blank or low-color frame")
           PY
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         if: always()
         with:
           name: blastem-boot
