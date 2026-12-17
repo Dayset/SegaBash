@@ -1,0 +1,255 @@
+/*
+ * Host tests for the SegaBash physics core.
+ * Floats are allowed here, for printing and angle checks only.
+ * The core under test (physics.c) is integer only.
+ */
+#include <stdio.h>
+#include <stdlib.h>
+#include <math.h>
+#include <time.h>
+#include "physics.h"
+
+static int failures = 0;
+
+#define CHECK(cond, ...) do { \
+    if (cond) { printf("  PASS: "); printf(__VA_ARGS__); printf("\n"); } \
+    else { printf("  FAIL: "); printf(__VA_ARGS__); printf("\n"); failures++; } \
+} while (0)
+
+static double fx2d(fx v) { return (double)v / 65536.0; }
+
+static double point_y(const sb_body *b, int p) { return fx2d(b->points[p].y); }
+
+/* Angle at joint j between points a and b, degrees. 180 = straight. */
+static double joint_angle_deg(const sb_body *b, int a, int j, int c)
+{
+    double ax = fx2d(b->points[a].x - b->points[j].x);
+    double ay = fx2d(b->points[a].y - b->points[j].y);
+    double az = fx2d(b->points[a].z - b->points[j].z);
+    double cx = fx2d(b->points[c].x - b->points[j].x);
+    double cy = fx2d(b->points[c].y - b->points[j].y);
+    double cz = fx2d(b->points[c].z - b->points[j].z);
+    double la = sqrt(ax*ax + ay*ay + az*az);
+    double lc = sqrt(cx*cx + cy*cy + cz*cz);
+    double cosang = (ax*cx + ay*cy + az*cz) / (la * lc);
+    if (cosang > 1.0) cosang = 1.0;
+    if (cosang < -1.0) cosang = -1.0;
+    return acos(cosang) * 180.0 / 3.14159265358979;
+}
+
+static int all_finite_and_bounded(const sb_body *b, double bound)
+{
+    int i;
+    for (i = 0; i < SB_POINT_COUNT; i++) {
+        double x = fx2d(b->points[i].x);
+        double y = fx2d(b->points[i].y);
+        double z = fx2d(b->points[i].z);
+        if (!(x > -bound && x < bound)) return 0;
+        if (!(y > -bound && y < bound)) return 0;
+        if (!(z > -bound && z < bound)) return 0;
+    }
+    return 1;
+}
+
+static double min_ground_clearance(const sb_body *b)
+{
+    /* Smallest (y - radius); negative means below ground. */
+    double m = 1e9;
+    int i;
+    for (i = 0; i < SB_POINT_COUNT; i++) {
+        double c = fx2d(b->points[i].y - b->points[i].radius);
+        if (c < m) m = c;
+    }
+    return m;
+}
+
+/* ------------------------------------------------------------------ */
+
+static void test_drop(void)
+{
+    sb_body b;
+    int i;
+    double head_start, head_end, clearance;
+    printf("drop test: relax all, drop from 2 units, 300 steps\n");
+    sb_body_init(&b);
+    sb_body_set_all_joint_states(&b, SB_RELAX);
+    sb_body_translate(&b, 0, FX_FROM_INT(2), 0);
+    head_start = point_y(&b, SB_HEAD);
+    for (i = 0; i < 300; i++) sb_body_step(&b);
+    head_end = point_y(&b, SB_HEAD);
+    clearance = min_ground_clearance(&b);
+    printf("  head y %.3f -> %.3f, min clearance %.4f, hash %08x\n",
+           head_start, head_end, clearance, sb_body_hash(&b));
+    CHECK(head_end < head_start - 1.0, "body fell (head dropped %.3f)",
+          head_start - head_end);
+    CHECK(clearance >= -0.001, "no point below ground (min %.4f)", clearance);
+    CHECK(all_finite_and_bounded(&b, 20.0), "all points finite and bounded");
+}
+
+static void test_stand(void)
+{
+    sb_body b;
+    int i;
+    double head_start, head_60, head_end, pelvis_drift;
+    printf("stand test: hold all, feet on ground, 600 steps (10 s)\n");
+    sb_body_init(&b);
+    sb_body_set_all_joint_states(&b, SB_HOLD);
+    head_start = point_y(&b, SB_HEAD);
+    for (i = 0; i < 60; i++) sb_body_step(&b);
+    head_60 = point_y(&b, SB_HEAD);
+    for (i = 0; i < 540; i++) sb_body_step(&b);
+    head_end = point_y(&b, SB_HEAD);
+    pelvis_drift = sqrt(pow(fx2d(b.points[SB_PELVIS].x), 2) +
+                        pow(fx2d(b.points[SB_PELVIS].z), 2));
+    printf("  head y %.3f -> %.3f (60 steps) -> %.3f (600 steps), "
+           "pelvis horizontal drift %.3f, hash %08x\n",
+           head_start, head_60, head_end, pelvis_drift, sb_body_hash(&b));
+    CHECK(head_60 > head_start - 0.25,
+          "still upright after 1 s (head %.3f)", head_60);
+    /* Honest limitation, not a pass: with no balance feedback a
+     * hold-all body is an inverted pendulum and falls forward
+     * between 1 s and 10 s. Turns are 10 to 20 steps, so 60 steps
+     * unattended is 3 to 6 turns; the player is the balance loop,
+     * as in Toribash. See host/README.md. */
+    printf("  NOTE: long-run hold-all falls (head %.3f at 600 steps); "
+           "known limitation, no balance feedback\n", head_end);
+    CHECK(all_finite_and_bounded(&b, 20.0), "all points finite and bounded");
+}
+
+static uint32_t scripted_run(void)
+{
+    sb_body b;
+    int i;
+    sb_body_init(&b);
+    sb_body_set_all_joint_states(&b, SB_HOLD);
+    for (i = 0; i < 240; i++) {
+        if (i == 10) sb_body_set_joint_state(&b, SB_J_R_KNEE, SB_CONTRACT);
+        if (i == 10) sb_body_set_joint_state(&b, SB_J_R_HIP, SB_CONTRACT);
+        if (i == 40) sb_body_set_joint_state(&b, SB_J_R_KNEE, SB_EXTEND);
+        if (i == 40) sb_body_set_joint_state(&b, SB_J_L_SHOULDER, SB_CONTRACT);
+        if (i == 80) sb_body_set_all_joint_states(&b, SB_RELAX);
+        sb_body_step(&b);
+    }
+    return sb_body_hash(&b);
+}
+
+static void test_determinism(void)
+{
+    uint32_t h1 = scripted_run();
+    uint32_t h2 = scripted_run();
+    printf("determinism test: scripted 240 steps, run twice\n");
+    printf("  hash run1 %08x run2 %08x\n", h1, h2);
+    CHECK(h1 == h2, "identical hashes");
+}
+
+static void test_contract(void)
+{
+    sb_body b;
+    int i;
+    double knee_before, knee_after, elbow_before, elbow_after;
+
+    printf("contract test: zero gravity, pinned torso, contract "
+           "right knee and right elbow, 90 steps\n");
+    sb_body_init(&b);
+    b.gravity_step = 0;
+    sb_body_set_all_joint_states(&b, SB_RELAX);
+    /* Pin the torso chain so limb motion is isolated. */
+    sb_body_set_pinned(&b, SB_HEAD, 1);
+    sb_body_set_pinned(&b, SB_NECK, 1);
+    sb_body_set_pinned(&b, SB_CHEST, 1);
+    sb_body_set_pinned(&b, SB_LUMBAR, 1);
+    sb_body_set_pinned(&b, SB_PELVIS, 1);
+    sb_body_set_pinned(&b, SB_R_SHOULDER, 1);
+    sb_body_set_pinned(&b, SB_R_HIP, 1);
+
+    knee_before = joint_angle_deg(&b, SB_R_HIP, SB_R_KNEE, SB_R_ANKLE);
+    elbow_before = joint_angle_deg(&b, SB_R_SHOULDER, SB_R_ELBOW, SB_R_WRIST);
+    sb_body_set_joint_state(&b, SB_J_R_KNEE, SB_CONTRACT);
+    sb_body_set_joint_state(&b, SB_J_R_ELBOW, SB_CONTRACT);
+    for (i = 0; i < 90; i++) sb_body_step(&b);
+    knee_after = joint_angle_deg(&b, SB_R_HIP, SB_R_KNEE, SB_R_ANKLE);
+    elbow_after = joint_angle_deg(&b, SB_R_SHOULDER, SB_R_ELBOW, SB_R_WRIST);
+
+    printf("  knee angle %.1f -> %.1f deg, elbow angle %.1f -> %.1f deg\n",
+           knee_before, knee_after, elbow_before, elbow_after);
+    CHECK(knee_after < knee_before - 30.0,
+          "knee contracted by %.1f deg", knee_before - knee_after);
+    CHECK(elbow_after < elbow_before - 30.0,
+          "elbow contracted by %.1f deg", elbow_before - elbow_after);
+    CHECK(all_finite_and_bounded(&b, 20.0), "all points finite and bounded");
+}
+
+static void test_extend_shoulder(void)
+{
+    sb_body b;
+    int i;
+    double elbow_y_before, elbow_y_after, dist_before, dist_after;
+    printf("shoulder test: zero gravity, pinned torso, contract "
+           "left shoulder (raise arm), 90 steps\n");
+    sb_body_init(&b);
+    b.gravity_step = 0;
+    sb_body_set_all_joint_states(&b, SB_RELAX);
+    sb_body_set_pinned(&b, SB_HEAD, 1);
+    sb_body_set_pinned(&b, SB_NECK, 1);
+    sb_body_set_pinned(&b, SB_CHEST, 1);
+    sb_body_set_pinned(&b, SB_LUMBAR, 1);
+    sb_body_set_pinned(&b, SB_PELVIS, 1);
+    sb_body_set_pinned(&b, SB_L_SHOULDER, 1);
+    elbow_y_before = point_y(&b, SB_L_ELBOW);
+    dist_before = fx2d(sb_point_distance(&b, SB_PELVIS, SB_L_ELBOW));
+    sb_body_set_joint_state(&b, SB_J_L_SHOULDER, SB_CONTRACT);
+    for (i = 0; i < 90; i++) sb_body_step(&b);
+    elbow_y_after = point_y(&b, SB_L_ELBOW);
+    dist_after = fx2d(sb_point_distance(&b, SB_PELVIS, SB_L_ELBOW));
+    printf("  left elbow y %.3f -> %.3f, pelvis-elbow dist %.3f -> %.3f\n",
+           elbow_y_before, elbow_y_after, dist_before, dist_after);
+    /* The arm rises, but sideways as much as forward: the muscle is
+     * a ball joint with no hinge plane yet. Check the raise itself,
+     * and see README for the hinge-plane limitation. */
+    CHECK(elbow_y_after > elbow_y_before + 0.10,
+          "arm raised by %.3f units", elbow_y_after - elbow_y_before);
+    CHECK(dist_after > dist_before + 0.15,
+          "shoulder opened by %.3f units", dist_after - dist_before);
+}
+
+static void test_performance(void)
+{
+    sb_body b;
+    int i;
+    const int steps = 20000;
+    clock_t t0, t1;
+    double seconds, per_sec;
+    sb_body_init(&b);
+    sb_body_set_all_joint_states(&b, SB_HOLD);
+    printf("performance: %d steps, one body, %d bone constraints + "
+           "%d joints, %d iterations x %d substeps = %d solves/step\n",
+           steps, b.constraint_count, SB_JOINT_COUNT, b.iterations, b.substeps,
+           (b.constraint_count + SB_JOINT_COUNT) * b.iterations *
+           b.substeps);
+    t0 = clock();
+    for (i = 0; i < steps; i++) sb_body_step(&b);
+    t1 = clock();
+    seconds = (double)(t1 - t0) / (double)CLOCKS_PER_SEC;
+    per_sec = steps / seconds;
+    printf("  %.3f s, %.0f steps/s on host, %.1f us/step, hash %08x\n",
+           seconds, per_sec, seconds * 1e6 / steps, sb_body_hash(&b));
+    printf("  note: host number only. 68000 will be far slower; "
+           "turn precompute is the budget that matters.\n");
+    CHECK(per_sec > 1000.0, "host throughput sane");
+}
+
+int main(void)
+{
+    printf("SegaBash physics host tests\n");
+    printf("points %d, joints %d\n\n", SB_POINT_COUNT, SB_JOINT_COUNT);
+    test_drop();
+    test_stand();
+    test_determinism();
+    test_contract();
+    test_extend_shoulder();
+    test_performance();
+    printf("\n%s (%d failure%s)\n",
+           failures == 0 ? "ALL PASS" : "FAILURES",
+           failures, failures == 1 ? "" : "s");
+    return failures == 0 ? 0 : 1;
+}
