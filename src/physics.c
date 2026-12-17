@@ -1406,9 +1406,10 @@ static int16_t motor_delta(sb_joint *jt, int16_t ang, int16_t w)
  * gimbal's axis for this hinge, NULL at the pole. */
 static void solve_axis_hinge(sb_body *body, sb_joint *jt, const int16_t ng[3],
                              int twist, const uint8_t *chain, int nchain,
-                             int reread, int drive, int16_t n_out[3])
+                             int reread, int drive, int16_t n_out[3],
+                             const int16_t cu[3])
 {
-    int16_t c[3], cu[3], n[3], m[3], v[3], k, i2;
+    int16_t n[3], m[3], v[3], k, i2;
     int i, planted = 0;
     /* A planted chain (foot on the floor) is not slid around by
      * the kinematic plane and twist corrections: they skidded the
@@ -1417,8 +1418,16 @@ static void solve_axis_hinge(sb_body *body, sb_joint *jt, const int16_t ng[3],
         const sb_point *q = &body->points[chain[i]];
         if (q->y <= q->radius + FX_MILLI(3)) planted = 1;
     }
-    delta12(body, jt->a, jt->j, c);
-    if (!unit14(c, cu)) return;
+    /* The caller already normalized the incoming segment. Check
+     * the reuse contract in diagnostic builds only. */
+#ifdef SB_CHECK_DIVS
+    {
+        int16_t raw[3], expected[3];
+        delta12(body, jt->a, jt->j, raw);
+        if (!unit14(raw, expected) || expected[0] != cu[0] ||
+            expected[1] != cu[1] || expected[2] != cu[2]) abort();
+    }
+#endif
     delta12(body, jt->j, jt->b, v);
     k = dot14(cu, jt->axis_n);
     for (i = 0; i < 3; i++) m[i] = (int16_t)(jt->axis_n[i] - rsh_round(mul16(cu[i], k), 14));
@@ -1588,7 +1597,10 @@ static void solve_arm(sb_body *body, int left, const int16_t U[3][3], int drive)
         int tw = pec->state != SB_RELAX || sh->state != SB_RELAX;
         if (unit14(c, cu2)) cross14(cu2, hdir, ng);
         if (!drive) { el->axis_n[0] = ng[0]; el->axis_n[1] = ng[1]; el->axis_n[2] = ng[2]; }
-        solve_axis_hinge(body, el, far ? ng : 0, tw, chain + 1, 2, 1, drive, ne);
+        /* Torque may have moved the shoulder since cu2 was computed. */
+        delta12(body, el->a, el->j, c);
+        if (unit14(c, cu2))
+            solve_axis_hinge(body, el, far ? ng : 0, tw, chain + 1, 2, 1, drive, ne, cu2);
     }
     delta12(body, el->j, wr->j, c);
     if (unit14(c, fu)) {
@@ -1599,7 +1611,7 @@ static void solve_arm(sb_body *body, int left, const int16_t U[3][3], int drive)
         int16_t ng[3];
         cross14(fu, flex, ng);
         if (!drive) { wr->axis_n[0] = ng[0]; wr->axis_n[1] = ng[1]; wr->axis_n[2] = ng[2]; }
-        solve_axis_hinge(body, wr, ng, wr->state != SB_RELAX, chain + 2, 1, 0, drive, n);
+        solve_axis_hinge(body, wr, ng, wr->state != SB_RELAX, chain + 2, 1, 0, drive, n, fu);
     }
 }
 
@@ -1666,7 +1678,7 @@ static void solve_leg(sb_body *body, int left, const int16_t P[3][3], int drive)
         cross14(cn, dk, ng);
         if (unit14(ng, n)) { ng[0] = n[0]; ng[1] = n[1]; ng[2] = n[2]; }
         if (!drive) { kn->axis_n[0] = ng[0]; kn->axis_n[1] = ng[1]; kn->axis_n[2] = ng[2]; }
-        solve_axis_hinge(body, kn, away ? ng : 0, tw, chain + 1, 2, 1, drive, nk);
+        solve_axis_hinge(body, kn, away ? ng : 0, tw, chain + 1, 2, 1, drive, nk, cn);
     }
     delta12(body, kn->j, an->j, c);
     if (unit14(c, su)) {
@@ -1678,7 +1690,7 @@ static void solve_leg(sb_body *body, int left, const int16_t P[3][3], int drive)
          * bent about 45 deg, on the negative side); deriving it
          * from the knee axis flipped it when a relaxed leg twisted
          * (measured: ankle read 122 deg past its range) */
-        solve_axis_hinge(body, an, ng, 0, chain + 2, 1, -1, drive, n);
+        solve_axis_hinge(body, an, ng, 0, chain + 2, 1, -1, drive, n, su);
     }
 }
 
