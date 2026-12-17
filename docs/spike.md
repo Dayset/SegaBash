@@ -1443,3 +1443,96 @@ f3e9de6088eea459d4526236d2548567, clean rebuild from empty
 out/, host tests ALL PASS, sprite count and fps paths
 unchanged (text positions and one title fit constant only).
 Screenshot look13-title updated.
+
+## V14 Toribash warrior alignment, 1 to 1 proportions
+
+Dayset: find Toribash warriors online, make 1 to 1 alignment,
+our dude looks funky and crooked. Research in
+docs/toribash-reference.md: Kenpo mod body definition cross
+checked against stock POS data, joint guide, replay spec.
+Warrior is blocky segments with large spherical joint balls,
+spawn T-pose arms horizontal. No reference images stored.
+
+Root cause of funky: v13 skeleton was invented proportions.
+Forearm half Toribash length, thigh long and shin short split
+inverted, head ball 64 half-px against shoulder 38 while
+Toribash head and shoulder joint diameters are equal. Joint
+neutral distances were measured from the crouched guard pose,
+so permille targets meant different angles than Toribash moves.
+
+Changes:
+1. Rest skeleton is Toribash T-pose at scale 0.625, total
+   height 1.741, head centre 1.656. Bone rest lengths and
+   joint neutrals measured from rest table, guard pose derived
+   with segment lengths matching rest within 1 mm, exact
+   left/right mirror. New sb_body_init_tpose spawn, host test
+   asserts symmetry error 0.0000 and T-pose hold 600 head
+   1.649. ROM planning still spawns guard, attract resets
+   guard, T-pose is the reference and replay spawn.
+2. Joint permille targets recalibrated to T-pose neutrals:
+   pec contract 420, shoulder contract 1100 extend 680,
+   elbow contract 420, hip contract 760, knee contract 500,
+   glute contract 890. Rates pec 48, shoulder 36, elbow 36.
+3. Ball diameters proportional to Toribash world diameters:
+   head 44, shoulder 42, hip 40, pec 38, knee 34, elbow 30,
+   hand 30, neck 22, wrist 20 half-px. Pecs at true lateral
+   15 cm. Muscle belly offsets cut to 2-3 cm. Wrist balls
+   added, forearm quarter fill removed, count stays 67 balls,
+   75 sprites with overlays, ring and shadow. Joint balls
+   sort ahead of fill balls so the T-pose arm scanline drops
+   fill, not the far hand.
+4. Physics retune forced by geometry: hold motor cap 2 to 3
+   (8.8 correction units), foot friction cap plus 6 mm,
+   foot contact radius 66, ankle 90, default solver 6x1
+   (was 4x3, ROM already ran 6x1). Jump test sequence gains
+   Toribash arm swing, shoulders down in crouch, raised on
+   extension, crouch 11 steps.
+
+Proportions, normalised by total height:
+
+| Measure | Toribash | V13 | V14 |
+|---|---|---|---|
+| Upper arm | 0.108 | 0.166 | 0.108 |
+| Forearm | 0.197 | 0.107 | 0.198 |
+| Thigh | 0.215 | 0.250 | 0.215 |
+| Shin | 0.197 | 0.266 | 0.198 |
+| Shoulder width | 0.251 | 0.263 | 0.252 |
+| Hip width | 0.151 | 0.154 | 0.151 |
+| Head diameter | 0.136 | 0.176 | 0.137 |
+| Shoulder ball | 0.136 | 0.119 | 0.132 |
+| Knee ball | 0.108 | 0.091 | 0.106 |
+| Hand span T-pose | 0.970 | n/a | 0.970 |
+
+All within 5 percent. Named deviations: elbow and ankle
+joint radii are estimates (mod source does not state them),
+foot is one ball not a 0.50 long block, torso blocks are
+balls, chest and lumbar rotation joints still missing,
+guard stance feet at Toribash width 0.250 not wide stance.
+
+Regression, before v13 to after v14: hold 600 head 1.617 to
+1.637, drift 0.529 to 0.455. Direction dev knee 3.4 to 0.0,
+elbow 12.0 to 9.9, shoulder 11.9 to 7.3, rotated knee 3.8
+to 0.0 degrees. Attract clap gap 0.219 to 0.043, kick foot
+height 0.632 to 0.327 (regression, shorter leg chain and
+kick phases tuned for old geometry), suplex end head 1.353
+to 1.319. Jump rise 0.086 to 0.070 with arm swing, legs
+alone 0.02, both feet 0.122. Punch peak hand velocity about
+1.5 m/s and kick peak foot about 3.7 m/s by substep velocity
+estimate, down from v12 2.84 and 4.72, named regression.
+Samples all standing: noobclap gap 0.223 to 0.113, basic
+kick foot max 0.575 to 0.345, shovel hand min 1.213 to
+1.337 (guard hands start lower, less lowering travel),
+suplex opener end head 1.295 to 1.478.
+
+ROM bench debug HUD: p8 ln72 dr40 pj122, planning fps29,
+attract fps17 in noobclap phase (v13 fps21 same phase on
+this host, variance dominates), sprites 75, zoom 114,
+scanline side/angled/front/back 24/25/29/24 of 20 (v13
+23/24/30/23). VRAM unchanged, 7 tiles free, no new tiles.
+Screenshots align14-tpose-front, align14-tpose-side,
+align14-guard-angled in docs, T-pose shots from temporary
+boot-state builds, final ROM rebuilt clean from real source.
+Host ALL PASS, check_sizes PASS, demo hash 33a09e27,
+determinism 46f4915b. ROM 262144 bytes, MD5
+ae87642c9558590e04279d91c71a36d6, clean rebuild from empty
+out/ identical.

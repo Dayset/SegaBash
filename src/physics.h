@@ -165,6 +165,9 @@ typedef struct {
 /* Standing pose at origin, facing +X, feet on ground, all joints HOLD. */
 void sb_body_init(sb_body *body);
 
+/* Toribash T-pose spawn, same skeleton, arms horizontal. */
+void sb_body_init_tpose(sb_body *body);
+
 /* Shift whole body (position and previous position) by a delta. */
 void sb_body_translate(sb_body *body, fx dx, fx dy, fx dz);
 

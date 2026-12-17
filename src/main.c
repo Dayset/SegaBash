@@ -5,7 +5,7 @@
 #include "backdrop.h"
 
 /*
- * SegaBash ROM v13 looks (part palettes, arena backdrop, contact
+ * SegaBash ROM v14 Toribash alignment, v13 looks (part palettes, arena backdrop, contact
  * shadow, clean HUD, gold logo; v11 merge of v10 plus PR #3
  * camera pass, attract
  * basic moves showcase): ONE ball-man in guard pose, pad joint
@@ -81,72 +81,72 @@ typedef struct {
     u8 frac8;
 } draw_def;
 static const draw_def draw_defs[DRAW_COUNT] = {
-    { SB_HEAD, 0, 64, 2 },
-    { SB_NECK, 0, 24, 0 },
-    /* V10 split chest: small centre ball, pecs are offset balls
-     * at the end of the table (L/R, lateral +-10.5 cm, forward
-     * 9 cm), so the chest reads as two pecs, not one big ball.
-     * Physics chest point unchanged. */
-    { SB_CHEST, 0, 30, 0 },
-    { SB_LUMBAR, 0, 24, 0 }, { SB_PELVIS, 0, 48, 0 },
-    { SB_R_SHOULDER, 0, 38, 0 }, { SB_R_ELBOW, 0, 29, 0 },
-    { SB_R_HAND, 0, 34, 0 },
-    { SB_L_SHOULDER, 0, 38, 0 }, { SB_L_ELBOW, 0, 29, 0 },
-    { SB_L_HAND, 0, 34, 0 },
-    { SB_R_HIP, 0, 32, 0 }, { SB_R_KNEE, 0, 29, 0 },
-    { SB_R_ANKLE, 0, 24, 0 }, { SB_R_FOOT, 0, 29, 0 },
-    { SB_L_HIP, 0, 32, 0 }, { SB_L_KNEE, 0, 29, 0 },
-    { SB_L_ANKLE, 0, 24, 0 }, { SB_L_FOOT, 0, 29, 0 },
-    /* mid-limb balls: upper arm, forearm, thigh, shin, both sides */
+    /* V14 Toribash diameters: dia half-px proportional to world
+     * diameter at scale 0.625. Head and shoulder joints equal
+     * (Toribash radius 0.19 both), hip 40, knee 34, pec 38,
+     * neck 22, wrist 20. V13 head 64 with shoulder 38 made a
+     * big-head skinny-limb dude, the funky look. */
+    { SB_HEAD, 0, 44, 2 },
+    { SB_NECK, 0, 22, 0 },
+    { SB_CHEST, 0, 36, 0 },
+    { SB_LUMBAR, 0, 30, 0 }, { SB_PELVIS, 0, 42, 0 },
+    { SB_R_SHOULDER, 0, 42, 0 }, { SB_R_ELBOW, 0, 30, 0 },
+    { SB_R_HAND, 0, 30, 0 },
+    { SB_L_SHOULDER, 0, 42, 0 }, { SB_L_ELBOW, 0, 30, 0 },
+    { SB_L_HAND, 0, 30, 0 },
+    { SB_R_HIP, 0, 40, 0 }, { SB_R_KNEE, 0, 34, 0 },
+    { SB_R_ANKLE, 0, 24, 0 }, { SB_R_FOOT, 0, 26, 0 },
+    { SB_L_HIP, 0, 40, 0 }, { SB_L_KNEE, 0, 34, 0 },
+    { SB_L_ANKLE, 0, 24, 0 }, { SB_L_FOOT, 0, 26, 0 },
+    /* Segment volume at Toribash thickness: upper arm 24,
+     * forearm 18, thigh 30, shin 28. */
     { SB_R_SHOULDER, SB_R_ELBOW, 24, 1 },
     { SB_R_ELBOW, SB_R_WRIST, 24, 1 },
     { SB_L_SHOULDER, SB_L_ELBOW, 24, 1 },
     { SB_L_ELBOW, SB_L_WRIST, 24, 1 },
-    { SB_R_HIP, SB_R_KNEE, 24, 1 },
-    { SB_R_KNEE, SB_R_ANKLE, 24, 1 },
-    { SB_L_HIP, SB_L_KNEE, 24, 1 },
-    { SB_L_KNEE, SB_L_ANKLE, 24, 1 },
-    /* v9 quarter-point limb balls (kind 3 = 1/4 a to b, kind 4 =
-     * 3/4), smaller than mid balls so the chain tapers in and out
-     * of each joint instead of reading as dotted beads. */
-    { SB_R_SHOULDER, SB_R_ELBOW, 20, 3 }, { SB_R_SHOULDER, SB_R_ELBOW, 20, 4 },
-    { SB_R_ELBOW, SB_R_WRIST, 20, 3 }, { SB_R_ELBOW, SB_R_WRIST, 20, 4 },
-    { SB_L_SHOULDER, SB_L_ELBOW, 20, 3 }, { SB_L_SHOULDER, SB_L_ELBOW, 20, 4 },
-    { SB_L_ELBOW, SB_L_WRIST, 20, 3 }, { SB_L_ELBOW, SB_L_WRIST, 20, 4 },
-    { SB_R_HIP, SB_R_KNEE, 20, 3 }, { SB_R_HIP, SB_R_KNEE, 20, 4 },
-    { SB_R_KNEE, SB_R_ANKLE, 20, 3 }, { SB_R_KNEE, SB_R_ANKLE, 20, 4 },
-    { SB_L_HIP, SB_L_KNEE, 20, 3 }, { SB_L_HIP, SB_L_KNEE, 20, 4 },
-    { SB_L_KNEE, SB_L_ANKLE, 20, 3 }, { SB_L_KNEE, SB_L_ANKLE, 20, 4 },
-    /* torso fill */
-    { SB_CHEST, SB_LUMBAR, 36, 1 }, { SB_LUMBAR, SB_PELVIS, 36, 1 },
-    /* V10 split pecs: two chest balls, body-frame offset */
-    { SB_CHEST, 0, 34, 5, 9, 1, -11, 0 },
-    { SB_CHEST, 0, 34, 5, 9, 1, 11, 0 },
-    /* V10 torso surface: abs rows, obliques, traps, glutes */
-    { SB_LUMBAR, 0, 20, 5, 9, 6, -7, 0 },
-    { SB_LUMBAR, 0, 20, 5, 9, 6, 7, 0 },
-    { SB_LUMBAR, 0, 20, 5, 9, -5, -7, 0 },
-    { SB_LUMBAR, 0, 20, 5, 9, -5, 7, 0 },
-    { SB_PELVIS, 0, 24, 5, 4, 2, -13, 0 },
-    { SB_PELVIS, 0, 24, 5, 4, 2, 13, 0 },
-    { SB_NECK, 0, 22, 5, -2, -2, -12, 0 },
-    { SB_NECK, 0, 22, 5, -2, -2, 12, 0 },
-    { SB_PELVIS, 0, 26, 5, -9, -1, -9, 0 },
-    { SB_PELVIS, 0, 26, 5, -9, -1, 9, 0 },
-    /* V10 muscle bellies: offset from segment axis, proximal
-     * third where the belly sits, bicep/forearm/thigh front,
-     * calf back. frac8 is position along a..b in eighths. */
-    { SB_R_SHOULDER, SB_R_ELBOW, 24, 6, 5, 0, 0, 3 },
-    { SB_R_ELBOW, SB_R_WRIST, 20, 6, 4, 0, 0, 3 },
-    { SB_L_SHOULDER, SB_L_ELBOW, 24, 6, 5, 0, 0, 3 },
-    { SB_L_ELBOW, SB_L_WRIST, 20, 6, 4, 0, 0, 3 },
-    { SB_R_HIP, SB_R_KNEE, 28, 6, 6, 0, 0, 3 },
-    { SB_R_KNEE, SB_R_ANKLE, 24, 6, -5, 0, 0, 2 },
-    { SB_L_HIP, SB_L_KNEE, 28, 6, 6, 0, 0, 3 },
-    { SB_L_KNEE, SB_L_ANKLE, 24, 6, -5, 0, 0, 2 },
-    /* V10 head volume: jaw front-low, skull back-high */
-    { SB_HEAD, 0, 20, 5, 7, -7, 0, 0 },
-    { SB_HEAD, 0, 26, 5, -7, 3, 0, 0 }
+    { SB_R_HIP, SB_R_KNEE, 30, 1 },
+    { SB_R_KNEE, SB_R_ANKLE, 28, 1 },
+    { SB_L_HIP, SB_L_KNEE, 30, 1 },
+    { SB_L_KNEE, SB_L_ANKLE, 28, 1 },
+    { SB_R_SHOULDER, SB_R_ELBOW, 22, 3 }, { SB_R_SHOULDER, SB_R_ELBOW, 22, 4 },
+    { SB_R_ELBOW, SB_R_WRIST, 22, 3 }, { SB_R_ELBOW, SB_R_WRIST, 22, 4 },
+    { SB_L_SHOULDER, SB_L_ELBOW, 22, 3 }, { SB_L_SHOULDER, SB_L_ELBOW, 22, 4 },
+    { SB_L_ELBOW, SB_L_WRIST, 22, 3 }, { SB_L_ELBOW, SB_L_WRIST, 22, 4 },
+    { SB_R_HIP, SB_R_KNEE, 28, 3 }, { SB_R_HIP, SB_R_KNEE, 28, 4 },
+    { SB_R_KNEE, SB_R_ANKLE, 26, 3 }, { SB_R_KNEE, SB_R_ANKLE, 26, 4 },
+    { SB_L_HIP, SB_L_KNEE, 28, 3 }, { SB_L_HIP, SB_L_KNEE, 28, 4 },
+    { SB_L_KNEE, SB_L_ANKLE, 26, 3 }, { SB_L_KNEE, SB_L_ANKLE, 26, 4 },
+    /* torso fill, block width 0.40 Toribash units */
+    { SB_CHEST, SB_LUMBAR, 38, 1 }, { SB_LUMBAR, SB_PELVIS, 38, 1 },
+    /* Split pecs at Toribash pec body centres: lateral 15 cm,
+     * same height and depth as breast centre. */
+    { SB_CHEST, 0, 38, 5, 0, -1, -15, 0 },
+    { SB_CHEST, 0, 38, 5, 0, -1, 15, 0 },
+    /* Torso surface: abs, obliques, pelvis sides, traps, glutes
+     * at Toribash glute joint lateral 6 cm, back offset. */
+    { SB_LUMBAR, 0, 24, 5, 7, 4, -6, 0 },
+    { SB_LUMBAR, 0, 24, 5, 7, 4, 6, 0 },
+    { SB_LUMBAR, 0, 24, 5, -4, -4, -6, 0 },
+    { SB_LUMBAR, 0, 24, 5, -4, -4, 6, 0 },
+    { SB_PELVIS, 0, 28, 5, 2, 0, -11, 0 },
+    { SB_PELVIS, 0, 28, 5, 2, 0, 11, 0 },
+    { SB_NECK, 0, 24, 5, -1, -2, -11, 0 },
+    { SB_NECK, 0, 24, 5, -1, -2, 11, 0 },
+    { SB_PELVIS, 0, 34, 5, -8, 2, -6, 0 },
+    { SB_PELVIS, 0, 34, 5, -8, 2, 6, 0 },
+    /* Muscle bellies, small offsets on the segment axis so the
+     * chain reads straight, not crooked. */
+    { SB_R_SHOULDER, SB_R_ELBOW, 26, 6, 3, 0, 0, 3 },
+    { SB_R_ELBOW, SB_R_WRIST, 20, 6, 2, 0, 0, 3 },
+    { SB_L_SHOULDER, SB_L_ELBOW, 26, 6, 3, 0, 0, 3 },
+    { SB_L_ELBOW, SB_L_WRIST, 20, 6, 2, 0, 0, 3 },
+    { SB_R_HIP, SB_R_KNEE, 32, 6, 3, 0, 0, 3 },
+    { SB_R_KNEE, SB_R_ANKLE, 28, 6, -3, 0, 0, 2 },
+    { SB_L_HIP, SB_L_KNEE, 32, 6, 3, 0, 0, 3 },
+    { SB_L_KNEE, SB_L_ANKLE, 28, 6, -3, 0, 0, 2 },
+    /* Head volume, small offsets inside the head sphere. */
+    { SB_HEAD, 0, 18, 5, 5, -5, 0, 0 },
+    { SB_HEAD, 0, 22, 5, -5, 2, 0, 0 }
 };
 
 /* Skeleton segments drawn as thin lines under the balls. */
@@ -182,11 +182,11 @@ static const u8 joint_ring_point[SB_JOINT_COUNT] = {
 /* Base diameter (half px, as draw_defs) of the ball each selection
  * ring sits on, so the ring can be sized to the ball. */
 static const u8 joint_ring_dia[SB_JOINT_COUNT] = {
-    64, 48,
-    38, 38, 29, 34,
-    38, 38, 29, 34,
-    32, 29, 29, 24,
-    32, 29, 29, 24
+    44, 42,
+    42, 42, 30, 26,
+    42, 42, 30, 26,
+    40, 34, 34, 24,
+    40, 34, 34, 24
 };
 static const char *state_name[4] = { "relax", "hold", "contract", "extend" };
 
@@ -1348,7 +1348,12 @@ static void draw_fighter(u16 interp, u16 sel_joint, bool ring_on)
         else
             tile = (z < FAR_Z) ? sphere_tile_dark[dia - BALL_DIA_MIN]
                                : sphere_tile[dia - BALL_DIA_MIN];
-        set_slot(d, x, y, z, dia_off[dia - BALL_DIA_MIN],
+        /* Joint balls sort ahead of fill balls: on the T-pose arm
+         * scanline the hardware 20 sprite limit otherwise drops
+         * the far hand and forearm, fill is expendable, joints
+         * are the figure. */
+        set_slot(d, x, y, (s16)(z + (d < 19 ? 96 : 0)),
+                 dia_off[dia - BALL_DIA_MIN],
                  dia_size[dia - BALL_DIA_MIN],
                  TILE_ATTR_FULL(ball_palette(d), TRUE, FALSE, FALSE,
                            BALL_TILE + tile));
@@ -1357,13 +1362,13 @@ static void draw_fighter(u16 interp, u16 sel_joint, bool ring_on)
      * marks pelvis, teal rings mark hands and feet. Eyes facing
      * away keep their slot and are skipped below. */
     eyes = eyes_variant();
-    add_detail(SLOT_EYES, SB_HEAD, 1, eyes == 255 ? 1 : eyes, 64);
+    add_detail(SLOT_EYES, SB_HEAD, 1, eyes == 255 ? 1 : eyes, 44);
     if (eyes == 255) slot_z[SLOT_EYES] = -32768;
-    add_detail(SLOT_EYES + 1, SB_PELVIS, 2, 0, 48);
-    add_detail(SLOT_EYES + 2, SB_R_HAND, 4, 0, 34);
-    add_detail(SLOT_EYES + 3, SB_L_HAND, 4, 0, 34);
-    add_detail(SLOT_EYES + 4, SB_R_FOOT, 4, 0, 29);
-    add_detail(SLOT_EYES + 5, SB_L_FOOT, 4, 0, 29);
+    add_detail(SLOT_EYES + 1, SB_PELVIS, 2, 0, 42);
+    add_detail(SLOT_EYES + 2, SB_R_HAND, 4, 0, 30);
+    add_detail(SLOT_EYES + 3, SB_L_HAND, 4, 0, 30);
+    add_detail(SLOT_EYES + 4, SB_R_FOOT, 4, 0, 26);
+    add_detail(SLOT_EYES + 5, SB_L_FOOT, 4, 0, 26);
     /* Contact shadow: one sprite, 32x16 at normal pelvis height,
      * 16x8 when airborne high (jump apex pelvis about 1.09 in
      * guard units, suplex crouch lower). Sorts behind every ball

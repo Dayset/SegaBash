@@ -586,7 +586,12 @@ static void test_feel(void)
     sb_body_set_joint_state(&b, SB_J_R_KNEE, SB_CONTRACT);
     sb_body_set_joint_state(&b, SB_J_L_KNEE, SB_CONTRACT);
     sb_body_set_joint_state(&b, SB_J_ABS, SB_CONTRACT);
-    for (i = 0; i < 15; i++) sb_body_step(&b);
+    /* Arm swing, Toribash jump style: shoulders down in the
+     * crouch, raised on extension. V14 geometry needs it, legs
+     * alone rise only 0.02 (measured). */
+    sb_body_set_joint_state(&b, SB_J_R_SHOULDER, SB_EXTEND);
+    sb_body_set_joint_state(&b, SB_J_L_SHOULDER, SB_EXTEND);
+    for (i = 0; i < 11; i++) sb_body_step(&b);
     sb_body_set_joint_state(&b, SB_J_R_HIP, SB_EXTEND);
     sb_body_set_joint_state(&b, SB_J_L_HIP, SB_EXTEND);
     sb_body_set_joint_state(&b, SB_J_R_KNEE, SB_EXTEND);
@@ -594,6 +599,8 @@ static void test_feel(void)
     sb_body_set_joint_state(&b, SB_J_R_ANKLE, SB_EXTEND);
     sb_body_set_joint_state(&b, SB_J_L_ANKLE, SB_EXTEND);
     sb_body_set_joint_state(&b, SB_J_ABS, SB_EXTEND);
+    sb_body_set_joint_state(&b, SB_J_R_SHOULDER, SB_CONTRACT);
+    sb_body_set_joint_state(&b, SB_J_L_SHOULDER, SB_CONTRACT);
     for (i = 0; i < 90; i++) {
         double f;
         sb_body_step(&b);
@@ -611,6 +618,57 @@ static void test_feel(void)
     CHECK(foot_air > 0.12, "both feet airborne (%.3f)", foot_air);
     CHECK(point_y(&b, SB_HEAD) > 1.2,
           "lands standing (head %.3f)", point_y(&b, SB_HEAD));
+}
+
+
+static void test_proportions(void)
+{
+    /* V14: T-pose proportions vs Toribash reference at scale
+     * 0.625 (docs/toribash-reference.md), exact symmetry. */
+    sb_body b;
+    int i;
+    double sym = 0;
+    static const int pairs[8][2] = {
+        { SB_R_SHOULDER, SB_L_SHOULDER }, { SB_R_ELBOW, SB_L_ELBOW },
+        { SB_R_WRIST, SB_L_WRIST }, { SB_R_HAND, SB_L_HAND },
+        { SB_R_HIP, SB_L_HIP }, { SB_R_KNEE, SB_L_KNEE },
+        { SB_R_ANKLE, SB_L_ANKLE }, { SB_R_FOOT, SB_L_FOOT }
+    };
+    printf("proportion test: Toribash T-pose alignment\n");
+    sb_body_init_tpose(&b);
+    for (i = 0; i < 8; i++) {
+        double dx = fabs(fx2d(b.points[pairs[i][0]].x -
+                              b.points[pairs[i][1]].x));
+        double dy = fabs(fx2d(b.points[pairs[i][0]].y -
+                              b.points[pairs[i][1]].y));
+        double dz = fabs(fx2d(b.points[pairs[i][0]].z +
+                              b.points[pairs[i][1]].z));
+        if (dx > sym) sym = dx;
+        if (dy > sym) sym = dy;
+        if (dz > sym) sym = dz;
+    }
+    printf("  head %.3f shoulder width %.3f hip width %.3f "
+           "hand span %.3f\n",
+           point_y(&b, SB_HEAD),
+           fx2d(b.points[SB_L_SHOULDER].z - b.points[SB_R_SHOULDER].z),
+           fx2d(b.points[SB_L_HIP].z - b.points[SB_R_HIP].z),
+           fx2d(b.points[SB_L_HAND].z - b.points[SB_R_HAND].z));
+    printf("  upper arm %.3f forearm %.3f thigh %.3f shin %.3f "
+           "symmetry error %.4f\n",
+           fx2d(sb_point_distance(&b, SB_R_SHOULDER, SB_R_ELBOW)),
+           fx2d(sb_point_distance(&b, SB_R_ELBOW, SB_R_WRIST)),
+           fx2d(sb_point_distance(&b, SB_R_HIP, SB_R_KNEE)),
+           fx2d(sb_point_distance(&b, SB_R_KNEE, SB_R_ANKLE)), sym);
+    CHECK(sym < 0.001, "T-pose exact left/right symmetry");
+    CHECK(fabs(point_y(&b, SB_HEAD) - 1.656) < 0.01,
+          "head height Toribash scale");
+    CHECK(fabs(fx2d(sb_point_distance(&b, SB_R_ELBOW, SB_R_WRIST)) -
+               0.344) < 0.01, "forearm length Toribash scale");
+    CHECK(fabs(fx2d(sb_point_distance(&b, SB_R_HIP, SB_R_KNEE)) -
+               0.375) < 0.01, "thigh length Toribash scale");
+    for (i = 0; i < 600; i++) sb_body_step(&b);
+    printf("  T-pose hold 600: head %.3f\n", point_y(&b, SB_HEAD));
+    CHECK(point_y(&b, SB_HEAD) > 1.45, "T-pose hold stands");
 }
 
 static void test_performance(void)
@@ -652,6 +710,7 @@ int main(void)
     test_pec_glute();
     test_demo_pose();
     test_feel();
+    test_proportions();
     test_performance();
     printf("\n%s (%d failure%s)\n",
            failures == 0 ? "ALL PASS" : "FAILURES",

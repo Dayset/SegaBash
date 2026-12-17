@@ -132,39 +132,69 @@ fx fx_sqrt(fx a)
 /* Body definition tables                                             */
 /* ------------------------------------------------------------------ */
 
-/* Initial guard pose, milli-units. Facing +X, hands up forward.
- * V11 guard fix after Dayset playtest (legs bent/strange): the
- * old stagger put feet 360 mm apart front/back with knees at
- * 143 and 176 degrees, so one leg folded and the other raked
- * back. Now feet are parallel at the same depth, hips level,
- * torso upright, knees on the hip-ankle line with a slight
- * athletic bend only (both knees about 169 degrees, knee 35 mm
- * forward of the line). Head 1640 (was 1620), pelvis 1000 (was
- * 980): the straighter legs stand taller, crouch is minimal.
- * V10 hip width kept (hip z +-135). Longer arms were tried in
- * v10 and reverted: elbow/shoulder direction tests failed. */
+/* V14 Toribash alignment. Rest skeleton is the Toribash T-pose
+ * scaled 0.625 (docs/toribash-reference.md): total height 1.741,
+ * head centre 1.656, shoulder joints +-219, hip joints +-131,
+ * upper arm 188, forearm 344, thigh 375, shin 344. Bone rest
+ * lengths and joint neutral distances are measured from this
+ * rest pose, not from the guard pose, so joint permille targets
+ * mean the same angles Toribash moves assume. V13 measured
+ * neutrals from a crouched guard with a 188 forearm (Toribash
+ * 344 at this scale) and a long thigh/short shin split, which
+ * is why the dude read funky and crooked.
+ * Facing +X, lateral Z, heights Y, milli-units. */
+static const int16_t rest_milli[SB_POINT_COUNT][3] = {
+    {  63, 1656,    0 }, /* HEAD */
+    {  31, 1563,    0 }, /* NECK joint */
+    {  50, 1375,    0 }, /* CHEST, breast centre */
+    {   0, 1081,    0 }, /* LUMBAR, stomach centre */
+    { -31,  931,    0 }, /* PELVIS, thorax centre */
+    {  31, 1438, -219 }, /* R_SHOULDER joint */
+    {  31, 1438, -406 }, /* R_ELBOW */
+    {  31, 1438, -750 }, /* R_WRIST */
+    {  31, 1438, -844 }, /* R_HAND centre */
+    {  31, 1438,  219 }, /* L_SHOULDER */
+    {  31, 1438,  406 }, /* L_ELBOW */
+    {  31, 1438,  750 }, /* L_WRIST */
+    {  31, 1438,  844 }, /* L_HAND */
+    {   0,  875, -131 }, /* R_HIP joint */
+    {   0,  500, -125 }, /* R_KNEE */
+    {   0,  156, -125 }, /* R_ANKLE */
+    {  94,   63, -125 }, /* R_FOOT centre, flat */
+    {   0,  875,  131 }, /* L_HIP */
+    {   0,  500,  125 }, /* L_KNEE */
+    {   0,  156,  125 }, /* L_ANKLE */
+    {  94,   63,  125 }  /* L_FOOT */
+};
+
+/* Guard pose derived from the rest skeleton: same torso stack,
+ * arms bent with hands up forward, knees with a slight athletic
+ * bend on the hip-ankle line, feet flat and parallel. Every
+ * segment length matches rest within 1 mm, so the solver does
+ * not snap the pose straight at spawn. Left and right are exact
+ * mirrors. */
 static const int16_t pose_milli[SB_POINT_COUNT][3] = {
-    {  30, 1640,    0 }, /* HEAD */
-    {  20, 1480,    0 }, /* NECK */
-    {  10, 1340,    0 }, /* CHEST */
-    {   0, 1160,    0 }, /* LUMBAR */
-    {   0, 1000,    0 }, /* PELVIS */
-    {  20, 1440, -230 }, /* R_SHOULDER */
-    { 170, 1200, -295 }, /* R_ELBOW, guard: elbow forward */
-    { 290, 1340, -255 }, /* R_WRIST, hand up in front */
-    { 350, 1420, -235 }, /* R_HAND */
-    {  20, 1440,  230 }, /* L_SHOULDER */
-    { 170, 1200,  295 }, /* L_ELBOW */
-    { 290, 1340,  255 }, /* L_WRIST */
-    { 350, 1420,  235 }, /* L_HAND */
-    {   0,  950, -135 }, /* R_HIP */
-    {  45,  520, -155 }, /* R_KNEE, slight bend, on hip-ankle line */
-    {  10,   80, -175 }, /* R_ANKLE */
-    { 160,   50, -175 }, /* R_FOOT, flat, parallel */
-    {   0,  950,  135 }, /* L_HIP */
-    {  45,  520,  155 }, /* L_KNEE */
-    {  10,   80,  175 }, /* L_ANKLE */
-    { 160,   50,  175 }  /* L_FOOT */
+    {  63, 1656,    0 }, /* HEAD */
+    {  31, 1563,    0 }, /* NECK */
+    {  50, 1375,    0 }, /* CHEST */
+    {   0, 1081,    0 }, /* LUMBAR */
+    { -31,  931,    0 }, /* PELVIS */
+    {  31, 1438, -219 }, /* R_SHOULDER */
+    {  91, 1278, -249 }, /* R_ELBOW, down and out */
+    { 421, 1328, -184 }, /* R_WRIST, forearm up forward */
+    { 496, 1353, -166 }, /* R_HAND */
+    {  31, 1438,  219 }, /* L_SHOULDER */
+    {  91, 1278,  249 }, /* L_ELBOW */
+    { 421, 1328,  184 }, /* L_WRIST */
+    { 496, 1353,  166 }, /* L_HAND */
+    {   0,  875, -131 }, /* R_HIP */
+    {  35,  502, -125 }, /* R_KNEE, slight bend */
+    {   0,  160, -125 }, /* R_ANKLE */
+    {  94,   66, -125 }, /* R_FOOT, flat, parallel */
+    {   0,  875,  131 }, /* L_HIP */
+    {  35,  502,  125 }, /* L_KNEE */
+    {   0,  160,  125 }, /* L_ANKLE */
+    {  94,   66,  125 }  /* L_FOOT */
 };
 
 /* Inverse mass permille, v12: torso and head heavy (pelvis
@@ -181,12 +211,16 @@ static const int16_t inv_mass_permille[SB_POINT_COUNT] = {
     400, 800, 900, 900
 };
 
+/* Contact radii from Toribash joint radii at scale 0.625:
+ * head and shoulder 119, hip 113, knee 94, elbow 81 (estimate),
+ * hand 69, ankle 69 (estimate), wrist 56, neck 63. Torso radii
+ * are self-collision approximations of the block widths. */
 static const int16_t radius_milli[SB_POINT_COUNT] = {
-    110, 70, 130, 120, 130,
-    80, 70, 60, 60,
-    80, 70, 60, 60,
-    90, 80, 70, 50,
-    90, 80, 70, 50
+    119, 63, 90, 80, 100,
+    119, 81, 56, 69,
+    119, 81, 56, 69,
+    113, 94, 90, 66,
+    113, 94, 90, 66
 };
 
 /* Bones and structural braces. Rest lengths are measured from the
@@ -308,48 +342,48 @@ static const joint_def joint_defs[SB_JOINT_COUNT] = {
      * stop the arm crossing the centreline far or hyperextending
      * behind the back; self-collision keeps elbow out of chest. */
     { SB_CHEST, SB_R_SHOULDER, SB_R_ELBOW, SB_AXIS_FWD, SB_J_R_SHOULDER,
-      580, 1350,  620, 1250, 36, 500 },
+      400, 1050,  420, 1020, 48, 700 },
     /* R shoulder: contract raises arm forward (elbow away from pelvis) */
     { SB_PELVIS, SB_R_SHOULDER, SB_R_ELBOW, SB_AXIS_LAT, SB_J_R_PEC,
-      800, 1650, 1500,  880, 28, 500 },
+      620, 1150, 1100,  680, 36, 500 },
     /* R elbow: contract folds forearm */
     { SB_R_SHOULDER, SB_R_ELBOW, SB_R_WRIST, SB_AXIS_LAT, -1,
-      580, 1030,  640, 1010, 14, 650 },
+      400, 1010,  420, 1000, 36, 650 },
     /* R wrist */
     { SB_R_ELBOW, SB_R_WRIST, SB_R_HAND, SB_AXIS_LAT, -1,
-      720, 1010,  800, 1000, 20, 350 },
+      760, 1010,  820, 1000, 20, 350 },
     /* L pec, L shoulder, L elbow, L wrist: mirror of right */
     { SB_CHEST, SB_L_SHOULDER, SB_L_ELBOW, SB_AXIS_FWD, SB_J_L_SHOULDER,
-      580, 1350,  620, 1250, 36, 500 },
+      400, 1050,  420, 1020, 48, 700 },
     { SB_PELVIS, SB_L_SHOULDER, SB_L_ELBOW, SB_AXIS_LAT, SB_J_L_PEC,
-      800, 1650, 1500,  880, 28, 500 },
+      620, 1150, 1100,  680, 36, 500 },
     { SB_L_SHOULDER, SB_L_ELBOW, SB_L_WRIST, SB_AXIS_LAT, -1,
-      580, 1030,  640, 1010, 14, 650 },
+      400, 1010,  420, 1000, 36, 650 },
     { SB_L_ELBOW, SB_L_WRIST, SB_L_HAND, SB_AXIS_LAT, -1,
-      720, 1010,  800, 1000, 20, 350 },
+      760, 1010,  820, 1000, 20, 350 },
     /* R glute: contract adducts knee toward centreline, extend
      * abducts out to the side. Actuator measured from the opposite
      * hip: pelvis-to-knee distance barely changes under adduction
      * (thigh points down), opposite-hip distance changes about
      * three times as much per unit of lateral travel. */
     { SB_L_HIP, SB_R_HIP, SB_R_KNEE, SB_AXIS_FWD, SB_J_R_HIP,
-      860, 1280,  900, 1200, 24, 500 },
+      840, 1220,  890, 1160, 24, 500 },
     /* R hip: contract raises thigh forward (knee toward lumbar) */
     { SB_LUMBAR, SB_R_HIP, SB_R_KNEE, SB_AXIS_LAT, SB_J_R_GLUTE,
-      680, 1120,  760, 1080, 28, 750 },
+      700, 1080,  760, 1040, 28, 750 },
     /* R knee: contract folds shin back */
     { SB_R_HIP, SB_R_KNEE, SB_R_ANKLE, SB_AXIS_LAT, -1,
-      580, 1030,  640, 1010, 28, 750 },
+      430, 1010,  500, 1000, 28, 750 },
     /* R ankle: contract lifts toes */
     { SB_R_KNEE, SB_R_ANKLE, SB_R_FOOT, SB_AXIS_LAT, -1,
       760, 1060,  840, 1030, 24, 600 },
     /* L glute, L hip, L knee, L ankle: mirror of right */
     { SB_R_HIP, SB_L_HIP, SB_L_KNEE, SB_AXIS_FWD, SB_J_L_HIP,
-      860, 1280,  900, 1200, 24, 500 },
+      840, 1220,  890, 1160, 24, 500 },
     { SB_LUMBAR, SB_L_HIP, SB_L_KNEE, SB_AXIS_LAT, SB_J_L_GLUTE,
-      680, 1120,  760, 1080, 28, 750 },
+      700, 1080,  760, 1040, 28, 750 },
     { SB_L_HIP, SB_L_KNEE, SB_L_ANKLE, SB_AXIS_LAT, -1,
-      580, 1030,  640, 1010, 28, 750 },
+      430, 1010,  500, 1000, 28, 750 },
     { SB_L_KNEE, SB_L_ANKLE, SB_L_FOOT, SB_AXIS_LAT, -1,
       760, 1060,  840, 1030, 24, 600 }
 };
@@ -436,14 +470,27 @@ static fx permille_of(fx base, int permille)
     return (fx)(((int64_t)base * permille) / 1000);
 }
 
-void sb_body_init(sb_body *body)
+/* Distance in the rest T-pose table, milli-units to fx. Bone
+ * rest lengths and joint neutrals come from here, so guard and
+ * T-pose spawns share one skeleton. */
+static fx rest_distance(int a, int b)
+{
+    int32_t dx = rest_milli[b][0] - rest_milli[a][0];
+    int32_t dy = rest_milli[b][1] - rest_milli[a][1];
+    int32_t dz = rest_milli[b][2] - rest_milli[a][2];
+    uint32_t d2 = (uint32_t)(dx * dx + dy * dy + dz * dz);
+    return FX_MILLI((int)isqrt32(d2));
+}
+
+static void body_init_pose(sb_body *body,
+                           const int16_t pose[SB_POINT_COUNT][3])
 {
     int i;
     for (i = 0; i < SB_POINT_COUNT; i++) {
         sb_point *p = &body->points[i];
-        p->x = FX_MILLI(pose_milli[i][0]);
-        p->y = FX_MILLI(pose_milli[i][1]);
-        p->z = FX_MILLI(pose_milli[i][2]);
+        p->x = FX_MILLI(pose[i][0]);
+        p->y = FX_MILLI(pose[i][1]);
+        p->z = FX_MILLI(pose[i][2]);
         p->px = p->x; p->py = p->y; p->pz = p->z;
         p->radius = FX_MILLI(radius_milli[i]);
         p->inv_mass = permille_of(FX_ONE, inv_mass_permille[i]);
@@ -457,7 +504,7 @@ void sb_body_init(sb_body *body)
         sb_constraint *c = &body->constraints[body->constraint_count++];
         c->a = bone_defs[i].a;
         c->b = bone_defs[i].b;
-        c->rest = sb_point_distance(body, c->a, c->b);
+        c->rest = rest_distance(c->a, c->b);
         c->stiffness = permille_of(FX_ONE, bone_defs[i].stiffness_permille);
         c->share_a = fx_div(body->points[c->a].inv_mass,
                             body->points[c->a].inv_mass +
@@ -467,17 +514,17 @@ void sb_body_init(sb_body *body)
     for (i = 0; i < SB_JOINT_COUNT; i++) {
         const joint_def *d = &joint_defs[i];
         sb_joint *jt = &body->joints[i];
-        fx neutral = sb_point_distance(body, d->a, d->b);
+        fx neutral = rest_distance(d->a, d->b);
         jt->a = d->a; jt->j = d->j; jt->b = d->b;
         jt->state = SB_HOLD;
         jt->dist_min = permille_of(neutral, d->min_permille);
         jt->dist_max = permille_of(neutral, d->max_permille);
         jt->dist_contract = permille_of(neutral, d->contract_permille);
         jt->dist_extend = permille_of(neutral, d->extend_permille);
-        jt->dist_target = neutral;
+        jt->dist_target = sb_point_distance(body, d->a, d->b);
         jt->rate = permille_of(neutral, d->rate_permille);
-        jt->seg_a_len = sb_point_distance(body, d->a, d->j);
-        jt->seg_b_len = sb_point_distance(body, d->j, d->b);
+        jt->seg_a_len = rest_distance(d->a, d->j);
+        jt->seg_b_len = rest_distance(d->j, d->b);
         jt->strength = permille_of(FX_ONE, d->strength_permille);
         jt->axis = d->axis;
         jt->pair = d->pair;
@@ -508,9 +555,21 @@ void sb_body_init(sb_body *body)
 
     /* g = 9.8 units/s^2, dt = 1/60 s: g*dt*dt = 0.002722 units. */
     body->gravity_step = (fx)-178;
-    body->iterations = 3;
-    body->substeps = 4;
+    body->iterations = 1;
+    body->substeps = 6; /* ROM solver config, v14 default */
     body->step_count = 0;
+}
+
+void sb_body_init(sb_body *body)
+{
+    body_init_pose(body, pose_milli);
+}
+
+/* Toribash spawn: straight T-pose, arms horizontal, legs straight,
+ * exact left/right symmetry. Same skeleton as guard. */
+void sb_body_init_tpose(sb_body *body)
+{
+    body_init_pose(body, rest_milli);
 }
 
 void sb_body_translate(sb_body *body, fx dx, fx dy, fx dz)
@@ -814,7 +873,7 @@ static void body_substep(sb_body *body, int sub)
                  * Bend plane is solve_hinge_plane below. */
                 solve_distance(body, jt->a, jt->b, jt->dist_target,
                                jt->strength, jt->share_a,
-                               jt->state == SB_HOLD ? 2 : 4);
+                               jt->state == SB_HOLD ? 3 : 4);
             } else {
                 /* Relaxed: only enforce angle limits. */
                 fx d = sb_point_distance(body, jt->a, jt->b);
@@ -904,7 +963,7 @@ static void body_substep(sb_body *body, int sub)
             {
                 fx vx = p->x - p->px, vz = p->z - p->pz;
                 fx cap = FX_MILLI(2) + p->ground_load;
-                if (i==SB_R_FOOT||i==SB_L_FOOT||i==SB_R_ANKLE||i==SB_L_ANKLE) cap += FX_MILLI(2);
+                if (i==SB_R_FOOT||i==SB_L_FOOT||i==SB_R_ANKLE||i==SB_L_ANKLE) cap += FX_MILLI(6);
                 fx sp = fx_abs(vx) + fx_abs(vz);
                 if (sp <= cap) { p->px = p->x; p->pz = p->z; }
                 else { p->px += fx_div(fx_mul(vx,cap),sp); p->pz += fx_div(fx_mul(vz,cap),sp); }
