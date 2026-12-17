@@ -10,20 +10,24 @@ each joint (contract, extend, hold, relax), then a fixed number of
 frames plays out under physics. Single-fighter sandbox for now:
 plan a move, watch it play out, plan the next.
 
-Status: v9 playable in emulator, single fighter. Dayset ordered
+Status: v10 playable in emulator, single fighter. Dayset ordered
 the second player removed completely to free resources; the host
 physics core stays two-body capable for replay work. Title
 screen with orbiting attract replay of one fighter, guard pose,
-45 balls plus skeleton lines and detail overlays (facing eyes,
+67 balls (74 of 80 sprites with overlays and ring) plus
+skeleton lines and detail overlays (split L/R pec chest,
+torso surface and muscle belly balls, facing eyes,
 belt, teal hand and foot rings from the repurposed blue palette
 slot), camera presets with free yaw rotation and auto-framing
 zoom, HUD sim counters, timers and profile rates. 18 stateful
 joints including Toribash pec and glute lateral joints, hinge
 bend planes relative to the body frame. Turns are 5 physics
 steps at 6 substeps, interpolation 2 frames per step. Physics
-9 steps/s, line builds 34/s, draw 26/s, projection 148/s,
-sprites 52 of 80, scanline worst 14 of 20, measured in
-BlastEm. See [docs/spike.md](docs/spike.md) for what was built,
+9 steps/s, line builds 34/s, draw 18/s, projection 148/s,
+sprites 74 of 80, scanline worst side 17 angled 18 front 23
+back 22 of 20, zoom 116 percent, measured in BlastEm.
+Muscle rates raised toward Toribash (pec 14 to 36 permille
+per step, hip/knee to 22), strengths unchanged by measurement. See [docs/spike.md](docs/spike.md) for what was built,
 controls, measured numbers and known issues, and
 [docs/research.md](docs/research.md) for the design research.
 
@@ -39,7 +43,7 @@ Mode/Z cycles camera presets (3-button fallback: hold Start,
 tap Left/Right), A contract, B extend, C hold/relax, X debug
 shove. Joint cycle: neck, abs, pec, shoulder, elbow, wrist per
 side, glute, hip, knee, ankle per side. See docs/spike.md for
-the full v9 notes.
+the full v10 notes.
 
 This is an unofficial fan project, not affiliated with Sega or with
 Toribash / Nabi Studios.

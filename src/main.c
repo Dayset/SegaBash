@@ -3,11 +3,15 @@
 #include "sphere_tiles.h"
 
 /*
- * SegaBash ROM v9: ONE ball-man in guard pose, pad joint
+ * SegaBash ROM v10: ONE ball-man in guard pose, pad joint
  * control, turn advance with interpolated playback, attract demo,
  * boot benchmarks. Dayset ordered the second player removed
  * completely to free resources; the host physics core stays
  * two-body capable for replay work, removal is ROM layer only.
+ * V10 spends the sprite budget to 90-95 percent: 67 balls plus
+ * 6 detail overlays plus selection ring = 74 of 80 sprites,
+ * split L/R pec chest, torso surface and muscle belly balls
+ * offset in the body frame, tighter framing with compact HUD.
  *
  * Readability pass after Dayset feedback on v1 (folded column of
  * balls, head not identifiable): guard pose with limbs clear of the
@@ -30,10 +34,10 @@
 #define LINE_POOL   192
 #define LINE_Y0     3               /* first tile row of line layer */
 #define LINE_ROWS   22              /* rows 3..24, above floor row 25 */
-#define DRAW_COUNT  45
-/* Single fighter: 45 balls (27 v8 balls plus 16 quarter-point
- * limb balls and 2 torso fill balls bought with the removed
- * second fighter) + 6 detail overlays + selection ring. */
+#define DRAW_COUNT  67
+/* Single fighter v10: 67 balls + 6 detail overlays + selection
+ * ring = 74 of 80 sprites (92.5 percent). Eyes hide facing away,
+ * so the back view is 73 (91 percent), still in target. */
 #define NUM_SPRITES (DRAW_COUNT + 7)
 #define TURN_STEPS  5   /* Dayset 2026-12-17: 4x shorter turns */
 #define FRAMES_PER_STEP 2   /* interp frames per physics step, v9: one body, faster steps */
@@ -51,10 +55,24 @@
  * (16 to 14.5), feet/toes -10% (16 to 14.5). Mid-limb fill balls
  * unchanged at 12 px: they are filler, not joint balls, and
  * shrinking them with the endpoints would thin the limb chain. */
-typedef struct { u8 a, b, dia, kind; } draw_def;
+/* kind 5: point a plus body-frame offset. kind 6: segment a..b
+ * at frac8/8 plus body-frame offset. Offsets are centimetres
+ * along frame fwd/up/lat, applied in screen space through a
+ * per-draw basis (projection is linear), so surface balls rotate
+ * with the body and camera at mul16 cost, no new tiles. */
+typedef struct {
+    u8 a, b, dia, kind;
+    s8 off_fwd, off_up, off_lat;
+    u8 frac8;
+} draw_def;
 static const draw_def draw_defs[DRAW_COUNT] = {
     { SB_HEAD, 0, 64, 2 },
-    { SB_NECK, 0, 24, 0 }, { SB_CHEST, 0, 48, 0 },
+    { SB_NECK, 0, 24, 0 },
+    /* V10 split chest: small centre ball, pecs are offset balls
+     * at the end of the table (L/R, lateral +-10.5 cm, forward
+     * 9 cm), so the chest reads as two pecs, not one big ball.
+     * Physics chest point unchanged. */
+    { SB_CHEST, 0, 30, 0 },
     { SB_LUMBAR, 0, 24, 0 }, { SB_PELVIS, 0, 48, 0 },
     { SB_R_SHOULDER, 0, 38, 0 }, { SB_R_ELBOW, 0, 29, 0 },
     { SB_R_HAND, 0, 34, 0 },
@@ -85,7 +103,35 @@ static const draw_def draw_defs[DRAW_COUNT] = {
     { SB_L_HIP, SB_L_KNEE, 20, 3 }, { SB_L_HIP, SB_L_KNEE, 20, 4 },
     { SB_L_KNEE, SB_L_ANKLE, 20, 3 }, { SB_L_KNEE, SB_L_ANKLE, 20, 4 },
     /* torso fill */
-    { SB_CHEST, SB_LUMBAR, 36, 1 }, { SB_LUMBAR, SB_PELVIS, 36, 1 }
+    { SB_CHEST, SB_LUMBAR, 36, 1 }, { SB_LUMBAR, SB_PELVIS, 36, 1 },
+    /* V10 split pecs: two chest balls, body-frame offset */
+    { SB_CHEST, 0, 36, 5, 9, 1, -11, 0 },
+    { SB_CHEST, 0, 36, 5, 9, 1, 11, 0 },
+    /* V10 torso surface: abs rows, obliques, traps, glutes */
+    { SB_LUMBAR, 0, 22, 5, 9, 6, -7, 0 },
+    { SB_LUMBAR, 0, 22, 5, 9, 6, 7, 0 },
+    { SB_LUMBAR, 0, 22, 5, 9, -5, -7, 0 },
+    { SB_LUMBAR, 0, 22, 5, 9, -5, 7, 0 },
+    { SB_PELVIS, 0, 26, 5, 4, 2, -13, 0 },
+    { SB_PELVIS, 0, 26, 5, 4, 2, 13, 0 },
+    { SB_NECK, 0, 24, 5, -2, -2, -12, 0 },
+    { SB_NECK, 0, 24, 5, -2, -2, 12, 0 },
+    { SB_PELVIS, 0, 28, 5, -9, -1, -9, 0 },
+    { SB_PELVIS, 0, 28, 5, -9, -1, 9, 0 },
+    /* V10 muscle bellies: offset from segment axis, proximal
+     * third where the belly sits, bicep/forearm/thigh front,
+     * calf back. frac8 is position along a..b in eighths. */
+    { SB_R_SHOULDER, SB_R_ELBOW, 24, 6, 5, 0, 0, 3 },
+    { SB_R_ELBOW, SB_R_WRIST, 20, 6, 4, 0, 0, 3 },
+    { SB_L_SHOULDER, SB_L_ELBOW, 24, 6, 5, 0, 0, 3 },
+    { SB_L_ELBOW, SB_L_WRIST, 20, 6, 4, 0, 0, 3 },
+    { SB_R_HIP, SB_R_KNEE, 28, 6, 6, 0, 0, 3 },
+    { SB_R_KNEE, SB_R_ANKLE, 24, 6, -5, 0, 0, 2 },
+    { SB_L_HIP, SB_L_KNEE, 28, 6, 6, 0, 0, 3 },
+    { SB_L_KNEE, SB_L_ANKLE, 24, 6, -5, 0, 0, 2 },
+    /* V10 head volume: jaw front-low, skull back-high */
+    { SB_HEAD, 0, 20, 5, 7, -7, 0, 0 },
+    { SB_HEAD, 0, 26, 5, -7, 3, 0, 0 }
 };
 
 /* Skeleton segments drawn as thin lines under the balls. */
@@ -204,6 +250,8 @@ static u16 worst_scanline;     /* single fighter worst */
 static u16 sprite_count;       /* sprites in last draw */
 static bool in_playback;
 static bool force_scan_count;  /* benchmarks: count every draw */
+static bool snap_framing;      /* benchmarks: framing target now */
+static u16 scan_bench[4];      /* side, angled, front, back */
 static u16 worst_line_tiles;   /* max dynamic line tiles in a frame */
 static bool lines_dirty = TRUE;
 static u32 sim_steps;        /* physics steps simulated this match */
@@ -348,28 +396,43 @@ static void compute_proj(u16 interp, bool update_framing)
     }
     if (update_framing)
     {
-        /* Fit the single fighter with margin: 288 px wide, 172
-         * tall (HUD top, floor bottom). Clamp scale so a close
-         * pose does not zoom absurdly. */
+        /* V10 tighter fit, compact HUD: fit point bbox into
+         * 304x182 with small margin. HUD is now 2 rows at top
+         * (to y 24) and profile at row 26 (y 208), floor at
+         * y 200, so the fighter can use y 24..200. Bbox is
+         * point centres; head and foot ball radii extend about
+         * 16 and 8 px past it, which the 182 fit against a
+         * 176 px window absorbs at the measured scale.
+         * Clamp scale so a close pose does not zoom absurdly. */
         s16 w, h;
         if (max_y < 196) max_y = 196; /* keep floor in frame */
         if (min_y > 60) min_y = 60;
-        w = max_x - min_x + 16;
-        h = max_y - min_y + 16;
-        s32 target = (288 * 256) / w;
-        s32 target_h = (172 * 256) / h;
+        w = max_x - min_x + 14;
+        h = max_y - min_y + 14;
+        s32 target = (304 * 256) / w;
+        s32 target_h = (182 * 256) / h;
         s16 tcx = (min_x + max_x) / 2;
         s16 tcy = (min_y + max_y) / 2;
         if (target_h < target) target = target_h;
-        if (target > 320) target = 320;
+        if (target > 340) target = 340;
         if (target < 128) target = 128;
         if ((s16)target != cam_scale || tcx != cam_cx || tcy != cam_cy)
             lines_dirty = TRUE;
-        cam_scale += (s16)(((s16)target - cam_scale) / 8);
-        if (cam_scale == (s16)target - 1 || cam_scale == (s16)target + 1)
+        if (snap_framing)
+        {
             cam_scale = (s16)target;
-        cam_cx += (tcx - cam_cx) / 8;
-        cam_cy += (tcy - cam_cy) / 8;
+            cam_cx = tcx;
+            cam_cy = tcy;
+        }
+        else
+        {
+            cam_scale += (s16)(((s16)target - cam_scale) / 8);
+            if (cam_scale == (s16)target - 1 ||
+                cam_scale == (s16)target + 1)
+                cam_scale = (s16)target;
+            cam_cx += (tcx - cam_cx) / 8;
+            cam_cy += (tcy - cam_cy) / 8;
+        }
     }
     for (i = 0; i < SB_POINT_COUNT; i++)
     {
@@ -550,6 +613,31 @@ static void run_benchmarks(void)
         steps++;
     }
     bench_draw_builds = steps * 2;
+
+    /* V10 per-view worst scanline, measured at boot in guard
+     * pose with ring on: side, angled, front, back (title orbit
+     * sample). Framing snaps per view so scale is the settled
+     * scale for that view, not a lerp in transit. */
+    {
+        static const u8 scan_yaw[4] = { 0, 4, 16, 32 };
+        u16 v;
+        snap_framing = TRUE;
+        force_scan_count = TRUE;
+        for (v = 0; v < 4; v++)
+        {
+            cam_yaw = scan_yaw[v];
+            cam_pitch = 0;
+            worst_scanline = 0;
+            draw_fighter(FRAMES_PER_STEP, 0, TRUE);
+            scan_bench[v] = worst_scanline;
+        }
+        force_scan_count = FALSE;
+        snap_framing = FALSE;
+        cam_yaw = cam_presets[1].yaw;
+        cam_pitch = cam_presets[1].pitch;
+        worst_scanline = scan_bench[1];
+        draw_fighter(FRAMES_PER_STEP, 0, TRUE);
+    }
     SYS_setVIntCallback(NULL);
     lines_dirty = TRUE;
 }
@@ -666,15 +754,61 @@ static void add_detail(draw_ball *balls, u16 *n, u16 point,
     }
 }
 
+/* Screen-space body-frame basis for offset balls. Projection is
+ * linear, so a world offset along frame fwd/up/lat maps to a
+ * fixed screen dx/dy/depth per centimetre at a given camera.
+ * Basis is recomputed once per draw from body frame and yaw;
+ * each offset ball then costs three mul16 per component.
+ * basis_dx/dy: framed px per cm in 8.8. basis_dz: depth fx
+ * per cm. Axes order fwd, up, lat. */
+static s16 basis_dx[3], basis_dy[3], basis_dz[3];
+static void compute_basis(void)
+{
+    const fx *axes[3];
+    s16 c = cos_table[cam_yaw & 63];
+    s16 sn = sin_table[cam_yaw & 63];
+    s16 y_scale = cam_pitch ? 52 : 88;
+    s16 d_scale = cam_pitch ? 44 : 20;
+    u16 i;
+    axes[0] = body.frame_fwd;
+    axes[1] = body.frame_up;
+    axes[2] = body.frame_lat;
+    for (i = 0; i < 3; i++)
+    {
+        /* Volatile copies force full 32-bit loads. Plain fx>>8
+         * lets the compiler emit a word load at an odd address,
+         * which traps on 68000 (measured ADDRESS ERROR here,
+         * same trap class as v4 plane_offset). */
+        volatile fx ax = axes[i][0];
+        volatile fx ay = axes[i][1];
+        volatile fx az = axes[i][2];
+        s16 vx8 = (s16)(ax >> 8);
+        s16 vy8 = (s16)(ay >> 8);
+        s16 vz8 = (s16)(az >> 8);
+        s16 rx8 = (s16)(((s32)vx8 * c + (s32)vz8 * sn) >> 8);
+        s16 rz8 = (s16)(((s32)vz8 * c - (s32)vx8 * sn) >> 8);
+        /* px per metre, 8.8, framed, then per cm. Reciprocal
+         * multiply instead of /100: __divsi3 nine times per draw
+         * is measurable at 74 sprites. 41/4096 = 0.01001. */
+        basis_dx[i] = (s16)((((s32)rx8 * 84 * cam_scale) >> 8) * 41 >> 12);
+        basis_dy[i] = (s16)((((-(s32)vy8 * y_scale +
+                                (s32)rz8 * d_scale) * cam_scale)
+                              >> 8) * 41 >> 12);
+        basis_dz[i] = (s16)(((s32)rz8 * 41) >> 4);
+    }
+}
+
 static void draw_fighter(u16 interp, u16 sel_joint, bool ring_on)
 {
     draw_ball balls[DRAW_COUNT + 6];
+    u8 order[DRAW_COUNT + 6];
     u16 n = 0, d, i, j;
     u16 line_count[224];
     u16 worst = 0;
     bool count_scan;
 
     compute_proj(interp, TRUE);
+    compute_basis();
     for (d = 0; d < DRAW_COUNT; d++)
     {
         const draw_def *def = &draw_defs[d];
@@ -682,7 +816,16 @@ static void draw_fighter(u16 interp, u16 sel_joint, bool ring_on)
         fx z = proj_z[def->a];
         ball->x = proj_x[def->a];
         ball->y = proj_y[def->a];
-        if (def->kind >= 1 && def->kind <= 4 && def->kind != 2)
+        if (def->kind == 6)
+        {
+            /* segment a..b at frac8/8, then body-frame offset */
+            ball->x = (s16)(ball->x +
+                (((proj_x[def->b] - ball->x) * def->frac8) >> 3));
+            ball->y = (s16)(ball->y +
+                (((proj_y[def->b] - ball->y) * def->frac8) >> 3));
+            z = z + (((proj_z[def->b] - z) * def->frac8) >> 3);
+        }
+        else if (def->kind >= 1 && def->kind <= 4 && def->kind != 2)
         {
             /* kind 1 midpoint, 3 quarter, 4 three-quarter a to b */
             s16 num = (def->kind == 1) ? 2 : def->kind;
@@ -691,6 +834,20 @@ static void draw_fighter(u16 interp, u16 sel_joint, bool ring_on)
             ball->y = (s16)(ball->y +
                 ((proj_y[def->b] - ball->y) * num) / 4);
             z = z + ((proj_z[def->b] - z) * num) / 4;
+        }
+        if (def->kind >= 5)
+        {
+            ball->x = (s16)(ball->x +
+                ((basis_dx[0] * def->off_fwd +
+                  basis_dx[1] * def->off_up +
+                  basis_dx[2] * def->off_lat) >> 8));
+            ball->y = (s16)(ball->y +
+                ((basis_dy[0] * def->off_fwd +
+                  basis_dy[1] * def->off_up +
+                  basis_dy[2] * def->off_lat) >> 8));
+            z = z + basis_dz[0] * def->off_fwd +
+                    basis_dz[1] * def->off_up +
+                    basis_dz[2] * def->off_lat;
         }
         ball->z = z;
         ball->head = (def->kind == 2) ? 1 : 0;
@@ -714,18 +871,23 @@ static void draw_fighter(u16 interp, u16 sel_joint, bool ring_on)
         add_detail(balls, &n, SB_L_FOOT, 4, 0, 29);
     }
 
-    /* Depth sort, near first. Sprite 0 is the selection ring, so
-     * balls start at sprite 1. */
+    /* Depth sort, near first, by index: at 73 balls, insertion
+     * sort shifting 16-byte structs was a measurable slice of
+     * draw cost (v10 first cut draw 16/s). Shifting u8 indices
+     * is the same algorithm with 1-byte moves. Sprite 0 is the
+     * selection ring, so balls start at sprite 1. */
+    for (i = 0; i < n; i++) order[i] = (u8)i;
     for (i = 1; i < n; i++)
     {
-        draw_ball tmp = balls[i];
+        u8 tmp = order[i];
+        fx tz = balls[tmp].z;
         j = i;
-        while (j > 0 && balls[j - 1].z < tmp.z)
+        while (j > 0 && balls[order[j - 1]].z < tz)
         {
-            balls[j] = balls[j - 1];
+            order[j] = order[j - 1];
             j--;
         }
-        balls[j] = tmp;
+        order[j] = tmp;
     }
 
     /* Scanline counting is debug only: do it every 30th draw,
@@ -773,7 +935,7 @@ static void draw_fighter(u16 interp, u16 sel_joint, bool ring_on)
 
     for (i = 0; i < n; i++)
     {
-        draw_ball *ball = &balls[i];
+        draw_ball *ball = &balls[order[i]];
         u16 px = ball_container_px[ball->dia - BALL_DIA_MIN];
         /* Center the ball, not the container: sprite origin is
          * center minus half diameter minus container pad. Detail
@@ -854,29 +1016,36 @@ static void draw_hud(u16 sel_joint, bool title, u16 turn)
         VDP_drawTextFill("", 1, 4, 38);
         return;
     }
+    /* V10 compact HUD, 2 top rows instead of 4, so the fighter
+     * gets the screen height. All counters kept: turn, mode,
+     * view, joint, state, sim frame, turn frame, match time,
+     * plan time. Profile row carries per-view scanline bench
+     * side/angled/front/back and sprite count. */
     if (in_playback)
-        sprintf(buf, "SEGABASH turn %u  playback view %s", turn,
-                cam_preset < 5 ? cam_presets[cam_preset].name : "custom");
+        sprintf(buf, "turn %u playback %s %s %s", turn,
+                cam_preset < 5 ? cam_presets[cam_preset].name : "custom",
+                joint_name[sel_joint],
+                state_name[body.joints[sel_joint].state]);
     else
-        sprintf(buf, "SEGABASH turn %u  plan view %s", turn,
-                cam_preset < 5 ? cam_presets[cam_preset].name : "custom");
+        sprintf(buf, "turn %u plan %s %s %s", turn,
+                cam_preset < 5 ? cam_presets[cam_preset].name : "custom",
+                joint_name[sel_joint],
+                state_name[body.joints[sel_joint].state]);
     VDP_drawTextFill(buf, 1, 1, 38);
-    sprintf(buf, "joint: %-10s %s", joint_name[sel_joint],
-            state_name[body.joints[sel_joint].state]);
-    VDP_drawTextFill(buf, 1, 2, 38);
     format_time(tbuf, match_frames);
-    sprintf(buf, "f %lu  tf %u/%u  time %s",
-            sim_steps, turn_frame, TURN_STEPS, tbuf);
-    VDP_drawTextFill(buf, 1, 3, 38);
+    sprintf(buf, "f %lu tf %u/%u time %s", sim_steps, turn_frame,
+            TURN_STEPS, tbuf);
+    VDP_drawTextFill(buf, 1, 2, 38);
     format_time(tbuf, plan_frames);
-    sprintf(buf, "plan %s", tbuf);
-    VDP_drawTextFill(buf, 1, 4, 38);
-    sprintf(buf, "p%u ln%u dr%u pj%u sc%u sp%u lt%u z%u%%",
+    sprintf(buf, "plan %s sc%u/%u/%u/%u ud lr A/B/C",
+            tbuf, scan_bench[0], scan_bench[1], scan_bench[2],
+            scan_bench[3]);
+    VDP_drawTextFill(buf, 1, 27, 38);
+    sprintf(buf, "p%u ln%u dr%u pj%u sp%u z%u%%",
             bench_steps, bench_line_builds, bench_draw_builds,
-            bench_proj_builds, worst_scanline, sprite_count,
-            worst_line_tiles, (cam_scale * 100) >> 8);
+            bench_proj_builds, sprite_count,
+            (cam_scale * 100) >> 8);
     VDP_drawTextFill(buf, 1, 26, 38);
-    VDP_drawText("ud joint lr cam A/B/C Start=play", 1, 27);
 }
 
 int main(bool hardReset)

@@ -134,7 +134,13 @@ fx fx_sqrt(fx a)
 
 /* Initial guard pose, milli-units. Facing +X, hands up forward,
  * legs staggered front/back, slight crouch. Limbs start clear of
- * the torso so the silhouette reads at spawn (spike v2). */
+ * the torso so the silhouette reads at spawn (spike v2).
+ * V10 proportions toward Toribash POS ratios: hips widened
+ * (hip z +-120 to +-135, knee/ankle/foot z out 10-15, hip width
+ * 0.238 to 0.270 against Toribash 0.400 part centres). Longer
+ * arms were tried and reverted: elbow/shoulder direction tests
+ * failed (dev 15.3 and 20.2 deg). Deeper crouch for shorter
+ * legs was tried and reverted: hold-all drift 2.49 to 5.7. */
 static const int16_t pose_milli[SB_POINT_COUNT][3] = {
     {  60, 1620,    0 }, /* HEAD, slightly forward */
     {  30, 1460,    0 }, /* NECK */
@@ -149,14 +155,14 @@ static const int16_t pose_milli[SB_POINT_COUNT][3] = {
     { 140, 1140,  310 }, /* L_ELBOW */
     { 240, 1260,  280 }, /* L_WRIST */
     { 300, 1340,  260 }, /* L_HAND */
-    { -30,  930, -120 }, /* R_HIP, front leg */
-    { 170,  540, -160 }, /* R_KNEE */
-    {  90,   80, -180 }, /* R_ANKLE */
-    { 240,   50, -180 }, /* R_FOOT */
-    { -30,  930,  120 }, /* L_HIP, back leg */
-    { -140,  520,  170 }, /* L_KNEE */
-    { -260,   80,  200 }, /* L_ANKLE */
-    { -120,   50,  200 }  /* L_FOOT */
+    { -30,  930, -135 }, /* R_HIP, front leg */
+    { 170,  540, -175 }, /* R_KNEE */
+    {  90,   80, -190 }, /* R_ANKLE */
+    { 240,   50, -190 }, /* R_FOOT */
+    { -30,  930,  135 }, /* L_HIP, back leg */
+    { -140,  520,  185 }, /* L_KNEE */
+    { -260,   80,  210 }, /* L_ANKLE */
+    { -120,   50,  210 }  /* L_FOOT */
 };
 
 /* Inverse mass permille: torso heavy, limbs light. */
@@ -247,6 +253,18 @@ static const bone_def bone_defs[] = {
  * split; hip and glute do the same for the leg. Chest and lumbar
  * torso rotation are the two Toribash joints still missing.
  *
+ * V10 muscle power: rates raised per joint toward Toribash
+ * feel (pec 14 to 36 permille/step, hip and knee 10/12 to 22,
+ * shoulder 16 to 28, abs 10 to 24, glute and ankle 12 to 24,
+ * neck 10 to 20, wrist 12 to 20, elbow 12 to 14), shoulder
+ * extend target 950 to 880 and hip extend 1030 to 1080.
+ * Strengths deliberately unchanged: measured, raising stiffness
+ * destabilised hold-all (pelvis drift 2.49 to 5.7-10 units over
+ * 600 steps) and broke the shoulder direction test (dev 16.2
+ * deg). Rate is the Toribash gap, stiffness is not. Evidence
+ * in docs/spike.md v10: clap gap, shovel hand height, kick
+ * foot height before and after.
+ *
  * Paired joints: shoulder/pec and hip/glute share one child
  * segment, two degrees of freedom at one ball joint. Two firm
  * planes would intersect in a vertical line and lock the limb, and
@@ -274,59 +292,59 @@ typedef struct {
 static const joint_def joint_defs[SB_JOINT_COUNT] = {
     /* neck: contract tucks head forward/down */
     { SB_CHEST, SB_NECK, SB_HEAD, SB_AXIS_LAT, -1,
-      800, 1030,  880, 1000, 10, 450 },
+      800, 1030,  880, 1000, 20, 450 },
     /* abs: contract leans torso forward */
     { SB_CHEST, SB_LUMBAR, SB_PELVIS, SB_AXIS_LAT, -1,
-      800, 1030,  860, 1010, 10, 550 },
+      800, 1030,  860, 1010, 24, 550 },
     /* R pec: contract adducts elbow across chest (chest-elbow
      * distance shrinks), extend abducts out to the side. Limits
      * stop the arm crossing the centreline far or hyperextending
      * behind the back; self-collision keeps elbow out of chest. */
     { SB_CHEST, SB_R_SHOULDER, SB_R_ELBOW, SB_AXIS_FWD, SB_J_R_SHOULDER,
-      580, 1350,  620, 1250, 14, 500 },
+      580, 1350,  620, 1250, 36, 500 },
     /* R shoulder: contract raises arm forward (elbow away from pelvis) */
     { SB_PELVIS, SB_R_SHOULDER, SB_R_ELBOW, SB_AXIS_LAT, SB_J_R_PEC,
-      850, 1650, 1500,  950, 16, 500 },
+      800, 1650, 1500,  880, 28, 500 },
     /* R elbow: contract folds forearm */
     { SB_R_SHOULDER, SB_R_ELBOW, SB_R_WRIST, SB_AXIS_LAT, -1,
-      580, 1030,  640, 1010, 12, 650 },
+      580, 1030,  640, 1010, 14, 650 },
     /* R wrist */
     { SB_R_ELBOW, SB_R_WRIST, SB_R_HAND, SB_AXIS_LAT, -1,
-      720, 1010,  800, 1000, 12, 350 },
+      720, 1010,  800, 1000, 20, 350 },
     /* L pec, L shoulder, L elbow, L wrist: mirror of right */
     { SB_CHEST, SB_L_SHOULDER, SB_L_ELBOW, SB_AXIS_FWD, SB_J_L_SHOULDER,
-      580, 1350,  620, 1250, 14, 500 },
+      580, 1350,  620, 1250, 36, 500 },
     { SB_PELVIS, SB_L_SHOULDER, SB_L_ELBOW, SB_AXIS_LAT, SB_J_L_PEC,
-      850, 1650, 1500,  950, 16, 500 },
+      800, 1650, 1500,  880, 28, 500 },
     { SB_L_SHOULDER, SB_L_ELBOW, SB_L_WRIST, SB_AXIS_LAT, -1,
-      580, 1030,  640, 1010, 12, 650 },
+      580, 1030,  640, 1010, 14, 650 },
     { SB_L_ELBOW, SB_L_WRIST, SB_L_HAND, SB_AXIS_LAT, -1,
-      720, 1010,  800, 1000, 12, 350 },
+      720, 1010,  800, 1000, 20, 350 },
     /* R glute: contract adducts knee toward centreline, extend
      * abducts out to the side. Actuator measured from the opposite
      * hip: pelvis-to-knee distance barely changes under adduction
      * (thigh points down), opposite-hip distance changes about
      * three times as much per unit of lateral travel. */
     { SB_L_HIP, SB_R_HIP, SB_R_KNEE, SB_AXIS_FWD, SB_J_R_HIP,
-      860, 1280,  900, 1200, 12, 500 },
+      860, 1280,  900, 1200, 24, 500 },
     /* R hip: contract raises thigh forward (knee toward lumbar) */
     { SB_LUMBAR, SB_R_HIP, SB_R_KNEE, SB_AXIS_LAT, SB_J_R_GLUTE,
-      680, 1060,  760, 1030, 10, 550 },
+      680, 1120,  760, 1080, 22, 550 },
     /* R knee: contract folds shin back */
     { SB_R_HIP, SB_R_KNEE, SB_R_ANKLE, SB_AXIS_LAT, -1,
-      580, 1030,  640, 1010, 12, 550 },
+      580, 1030,  640, 1010, 22, 550 },
     /* R ankle: contract lifts toes */
     { SB_R_KNEE, SB_R_ANKLE, SB_R_FOOT, SB_AXIS_LAT, -1,
-      760, 1060,  840, 1030, 12, 400 },
+      760, 1060,  840, 1030, 24, 400 },
     /* L glute, L hip, L knee, L ankle: mirror of right */
     { SB_R_HIP, SB_L_HIP, SB_L_KNEE, SB_AXIS_FWD, SB_J_L_HIP,
-      860, 1280,  900, 1200, 12, 500 },
+      860, 1280,  900, 1200, 24, 500 },
     { SB_LUMBAR, SB_L_HIP, SB_L_KNEE, SB_AXIS_LAT, SB_J_L_GLUTE,
-      680, 1060,  760, 1030, 10, 550 },
+      680, 1120,  760, 1080, 22, 550 },
     { SB_L_HIP, SB_L_KNEE, SB_L_ANKLE, SB_AXIS_LAT, -1,
-      580, 1030,  640, 1010, 12, 550 },
+      580, 1030,  640, 1010, 22, 550 },
     { SB_L_KNEE, SB_L_ANKLE, SB_L_FOOT, SB_AXIS_LAT, -1,
-      760, 1060,  840, 1030, 12, 400 }
+      760, 1060,  840, 1030, 24, 400 }
 };
 
 /* ------------------------------------------------------------------ */

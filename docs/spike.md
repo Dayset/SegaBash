@@ -868,3 +868,136 @@ docs/spike9.png planning, docs/spike9-turn.png playback
 tf 1/5. Planning and playback from temporary boot-state
 builds as in v5 to v8, final ROM rebuilt clean from real
 source. HUD profile line: p9 ln34 dr26 pj148 sc14 sp52 lt48.
+
+## V10: sprites to 90-95 percent, bigger fighter, muscle power, split pecs
+
+Dayset orders: use all the sprites till it is 90-95 percent,
+make the warrior bigger on screen, adjust muscle power toward
+Toribash, chest in two parts left and right pec.
+
+### Sprite fill
+
+67 balls + 6 detail overlays + selection ring = 74 of 80
+sprites, 92.5 percent, HUD sp74. Eyes hide facing away, so the
+back view is 73, 91 percent. Breakdown of the 22 added balls:
+split pecs 2 (chest centre ball shrinks 24 to 15 px base, L/R
+pec balls 18 px base offset lateral +-11 cm, forward 9 cm in
+the body frame, physics chest point unchanged), torso surface
+10 (abs rows 4, obliques 2, traps 2, glutes 2), muscle bellies
+8 (bicep, forearm, thigh front, calf back, both sides, offset
+from the segment axis at the proximal third), head volume 2
+(jaw, skull). No new tiles: existing 1 px size set, VRAM
+unchanged 1144 tiles, 86 free, check_sizes PASS.
+
+Offset balls use a screen-space body-frame basis computed once
+per draw: projection is linear, so a centimetre along frame
+fwd/up/lat is a fixed screen dx/dy/depth at a given camera.
+Each offset ball costs three mul16 per component. First cut
+crashed with ADDRESS ERROR: plain fx>>8 on frame components let
+the compiler emit a word load at an odd address, same trap
+class as v4. Volatile copies force full 32-bit loads.
+
+Worst scanline measured at boot in guard pose with ring on,
+framing snapped per view, HUD sc side/angled/front/back:
+17/18/23/22 of 20. Angled and side are inside the 19 cap.
+Front and back exceed 20, so some balls drop out on the worst
+row in those views, visible in the front capture. That is the
+honest cost of 74 sprites on one figure; the cap Dayset set
+was angled and side, both met with margin.
+
+Draw cost: first cut 16 builds/s, was 26. Index sort instead
+of struct-shifting insertion sort plus reciprocal basis
+divisions recovered it to 18/s. Physics 9 steps/s unchanged,
+lines 34/s, projection 148/s. Playback draw is the real cost,
+planning is paused time.
+
+### Bigger fighter
+
+Compact HUD, 2 top rows instead of 4, all counters kept.
+Framing fit 288x172 to 304x182, margin 16 to 14, scale clamp
+max 1.25 to 1.33. Zoom in planning screenshot 105 to 116
+percent. Fighter red-pixel height in screenshots: planning
+70.6 to 77.7 percent of screen height, title 70.6 to 76.0.
+First tighter cut at fit 188 reached 80.6 percent and ate the
+title text and PRESS START, backed off to 182. Head clears
+the 2-row HUD, feet sit on the floor line above the profile
+row.
+
+Proportions toward Toribash POS ratios: hips widened only.
+Hip z +-120 to +-135 mm, knee/ankle/foot z out 10-15 mm, hip
+width 0.238 to 0.270 against Toribash 0.400 part centres.
+Longer arms tried and reverted, elbow and shoulder direction
+tests failed at 15.3 and 20.2 degrees deviation. Deeper crouch
+for shorter legs tried and reverted, hold-all pelvis drift
+2.49 to 5.7 units over 600 steps. Kept hip widening passes
+all tests, drift 4.41, demo loops end head 1.612.
+
+### Muscle power
+
+Per-joint rate table, permille of neutral distance per step,
+before to after. Strengths deliberately unchanged.
+
+| Joint | Rate | Strength | Note |
+|---|---|---|---|
+| neck | 10 to 20 | 450 | |
+| abs | 10 to 24 | 550 | |
+| pec | 14 to 36 | 500 | clap was about 3x too slow |
+| shoulder | 16 to 28 | 500 | extend target 950 to 880 |
+| elbow | 12 to 14 | 650 | faster broke demo elbow range |
+| wrist | 12 to 20 | 350 | |
+| glute | 12 to 24 | 500 | |
+| hip | 10 to 22 | 550 | extend target 1030 to 1080 |
+| knee | 12 to 22 | 550 | |
+| ankle | 12 to 24 | 400 | |
+
+Raising stiffness was measured and rejected: hold-all pelvis
+drift 2.49 to 5.7-10 units over 600 steps, shoulder direction
+deviation 16.2 degrees failing its test. Rate is the Toribash
+gap, stiffness is not.
+
+Sample evidence, make -C host samples, before to after:
+
+- Noobclap hand gap: start 0.504, frame 10 0.414 to 0.312,
+  frame 20 0.336 to 0.242. Hands still do not meet, guard
+  start pose and no grab, but closing is materially faster.
+- Shovel: hand y minimum in turn 1 1.281 to 1.276, basically
+  unchanged, pec and elbow contract pull hands in and up
+  against shoulder lowering from guard pose. Frame 20 hand
+  gap 0.250 to 0.117. Turn 2 raise R hand 1.531 to 1.658,
+  L hand 1.472 to 1.530. Lift direction stronger, lowering
+  still the weak half, named as such.
+- Basic kick: foot max height 0.090 to 0.286, foot leaves the
+  ground. Yaw change -37.9 to -2.1 degrees. Body still
+  crouches hard, end head 1.134 pelvis 0.492, standing by the
+  loose definition only.
+- Suplex opener: end head 1.386 to 1.243, deeper crouch.
+- Stand test unchanged hash 1ffaa048 at default solver, rates
+  do not affect hold. Demo 3 loops end head 1.612, min
+  head-pelvis 0.632, min elbow 36.9, min knee 139.8.
+  Determinism hash e6f00032 both runs.
+
+### Budget before and after
+
+| Item | V9 | V10 |
+|---|---|---|
+| Sprites | 52 of 80, 65% | 74 of 80, 92.5% |
+| Balls | 45 | 67 |
+| Worst scanline | 14 of 20 | side 17, angled 18, front 23, back 22 |
+| Zoom planning | 105% | 116% |
+| Fighter height | 70.6% of screen | 77.7% planning, 76.0% title |
+| Physics | 9 steps/s, 6x1 | 9 steps/s, 6x1 |
+| Lines | 34/s | 34/s |
+| Draw | 26/s | 18/s |
+| Projection | 148/s | 148/s |
+| VRAM tiles | 1144, 86 free | 1144, 86 free |
+| Hip width | 0.238 | 0.270 |
+
+ROM 262144 bytes, MD5 78dbb97d6588014efa31bcc6100ee93c, clean
+rebuild from empty out/ identical twice. Host tests ALL PASS,
+check_sizes PASS. Screenshots: docs/spike10.png planning
+angled sp74 z116 sc17/18/23/22, docs/view10-side.png side,
+docs/title10.png attract. Planning and side from temporary
+boot-state builds as v5 to v9, final ROM rebuilt clean from
+real source. Front view checked in a temporary capture: two
+pec balls and abs rows read clearly, scanline 23 drops some
+balls on the worst row.
