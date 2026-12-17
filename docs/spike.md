@@ -1282,3 +1282,95 @@ Rendering video for README: docs/render-5s.mp4 (640x448,
 captured from BlastEm under Xvfb with ffmpeg x11grab,
 mouse hidden. README embeds the gif inline, GitHub markdown
 does not reliably embed relative mp4, and links the mp4.
+
+## V12 physics feel: mass, motor caps, friction
+
+Dayset verdict: physics broken, skeleton there to work on.
+Measured baseline first (host harness, ROM solver 6x1 unless
+noted): hold-all 600 steps head 1.595 drift 1.013 (default
+4x3: head 1.511 drift 1.940), rest jitter 0.46 m/s average
+point speed, punch peak hand velocity 1.91 m/s, kick peak
+foot velocity 3.24 m/s, jump from crouch pelvis rise 0.005,
+no airborne step. Standing body was walking sideways and
+sinking, limbs underwater.
+
+Changes, all in src/physics.c/h, rendering untouched:
+
+1. Mass ratios widened. Inverse mass permille: head 350,
+   neck 300, chest 220, lumbar 220, pelvis 180, shoulder 700,
+   elbow/wrist/hand 1000, hip 400, knee 800, ankle/foot 900
+   (was head 500, chest 350, pelvis 300, hip 600, ankle 800).
+   Pelvis mass is 5.6x a hand. Bone and muscle correction
+   shares were already precomputed from inverse mass, now the
+   ratios are worth something: arm swing moves hand a lot,
+   chest a little. Bone stiffness 900 to 1000 permille.
+2. Motor force limits. solve_distance takes a correction cap
+   per pass: hold 2/256 unit, contract/extend/relax limits
+   4/256, bones unlimited. Held joints resist with limited
+   force and can be overpowered, driven joints push harder
+   but not infinitely. Hip/knee strength 550 to 750 and rate
+   22 to 28, ankle strength 400 to 600, so legs can launch
+   the body against the cap.
+3. Ground friction is Coulomb-style. Old model killed 75
+   percent of tangential velocity per substep (comment said
+   60). Now friction removes at most a capped amount per
+   substep, cap = 2 mm + solver penetration depth (normal
+   load approximation, new ground_load field), feet and
+   ankles +2 mm. Under the cap: static, planted foot stops.
+   Over it: kinetic slide keeps the excess.
+4. Posture assist reduced to 1/512 per substep from 1/128,
+   a quarter of the crutch. Full removal measured: hold-all
+   falls by 600 steps, head 0.34, point feet and no ankle
+   torque model make it an inverted pendulum. Named, not
+   hidden: balance still has a small assist.
+5. Damping unchanged at 31/32 per substep. V11 comment
+   claimed 255/256, code shifted by 5. Reducing damping to
+   63/64, 127/128 and velocity-dependent damping were all
+   measured and reverted: solver correction energy walks the
+   standing body metres sideways (drift 2.3 to 11.7). The
+   underwater feel was mass, friction and motor caps, not
+   damping. Reverting damping changes is deliberate.
+
+Before and after, ROM solver 6x1:
+
+| Measure | V11 | V12 |
+|---|---|---|
+| Hold 600 head | 1.595 | 1.603 |
+| Hold 600 drift | 1.013 | 0.257 |
+| Hold 600 default 4x3 head/drift | 1.511 / 1.940 | 1.617 / 0.529 |
+| Rest jitter, avg point speed | 0.46 m/s | 0.42 m/s |
+| Punch peak hand velocity | 1.91 m/s | 2.84 m/s |
+| Kick peak foot velocity | 3.24 m/s | 4.72 m/s |
+| Kick foot max height | 0.383 | 0.632 |
+| Jump pelvis rise | 0.005 | 0.086 |
+| Jump both-feet height | 0.113 | 0.123, airborne |
+| Landing drop 0.5 end head | 1.580 | 1.613 |
+| Clap hand gap attract | 0.027 | 0.219 |
+| Planted slide kick / shovel | 0.182 / 0.354 | 0.105 / 0.473 |
+
+Honest regressions: attract clap gap wider (0.027 to 0.219,
+hands still close, test bound 0.35), shovel planted slide
+larger (feet slide more while body drives forward, kinetic
+friction working as designed but worth playtest), suplex
+attract end head lower (1.508 to 1.353, still standing).
+Rest jitter barely moved: points still oscillate under
+solver correction, that is the next physics problem, likely
+velocity-level constraint handling.
+
+Toribash samples, all standing: noobclap gap 0.246 to 0.223,
+shovel player 1 hand min height 1.248 to 1.213 (lower
+reach), basic kick foot max 0.302 to 0.575 and end head
+1.083 to 1.197, suplex opener player 0 end head 1.381 to
+1.295 (deeper lean, mixed). Direction tests pass: knee dev
+3.4, elbow 12.0, shoulder 11.9, rotated knee 3.8 degrees.
+New host feel test asserts jump rise, airborne feet and
+landing standing. Hashes updated: demo 911e9929,
+determinism and performance in test output.
+
+Shadow cost estimate for looks pass, not implemented:
+one scaled dark sprite under fighter is one extra sprite
+(75 of 80), one ball-prep slot in draw. Draw bench dr44
+is about 23 ms for projection plus 74 balls, per-ball cost
+roughly 0.15 ms, so shadow is under 1 percent of frame.
+Scanline cost +1 on the ground row only. Cheap, CPU is not
+the blocker, sprite count and ground-row scanline are.

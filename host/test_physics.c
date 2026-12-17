@@ -107,13 +107,12 @@ static void test_stand(void)
            head_start, head_60, head_end, pelvis_drift, sb_body_hash(&b));
     CHECK(head_60 > head_start - 0.25,
           "still upright after 1 s (head %.3f)", head_60);
-    /* Honest limitation, not a pass: with no balance feedback a
-     * hold-all body is an inverted pendulum and falls forward
-     * between 1 s and 10 s. Turns are 10 to 20 steps, so 60 steps
-     * unattended is 3 to 6 turns; the player is the balance loop,
-     * as in Toribash. See host/README.md. */
-    printf("  NOTE: long-run hold-all falls (head %.3f at 600 steps); "
-           "known limitation, no balance feedback\n", head_end);
+    /* V12: hold motors, planted-foot friction and a quarter
+     * strength posture nudge keep hold-all standing 600 steps,
+     * head above 1.45 and drift under 1.0 in both solver
+     * configs. V11 drifted 1.94 and sank to head 1.511. */
+    CHECK(head_end > 1.45, "standing at 600 steps (head %.3f)", head_end);
+    CHECK(pelvis_drift < 1.0, "drift under 1.0 (%.3f)", pelvis_drift);
     CHECK(all_finite_and_bounded(&b, 20.0), "all points finite and bounded");
 }
 
@@ -572,6 +571,48 @@ static void test_demo_pose(void)
     CHECK(kick_foot > 0.20, "kick foot leaves ground (%.3f)", kick_foot);
 }
 
+
+static void test_feel(void)
+{
+    /* V12 physics feel regressions, ROM solver 6x1. */
+    sb_body b;
+    int i;
+    double pelvis0, pelvis_max = 0, foot_air = 0;
+    printf("feel test: jump from crouch, ROM solver 6x1\n");
+    sb_body_init(&b); b.substeps = 6; b.iterations = 1;
+    pelvis0 = point_y(&b, SB_PELVIS);
+    sb_body_set_joint_state(&b, SB_J_R_HIP, SB_CONTRACT);
+    sb_body_set_joint_state(&b, SB_J_L_HIP, SB_CONTRACT);
+    sb_body_set_joint_state(&b, SB_J_R_KNEE, SB_CONTRACT);
+    sb_body_set_joint_state(&b, SB_J_L_KNEE, SB_CONTRACT);
+    sb_body_set_joint_state(&b, SB_J_ABS, SB_CONTRACT);
+    for (i = 0; i < 15; i++) sb_body_step(&b);
+    sb_body_set_joint_state(&b, SB_J_R_HIP, SB_EXTEND);
+    sb_body_set_joint_state(&b, SB_J_L_HIP, SB_EXTEND);
+    sb_body_set_joint_state(&b, SB_J_R_KNEE, SB_EXTEND);
+    sb_body_set_joint_state(&b, SB_J_L_KNEE, SB_EXTEND);
+    sb_body_set_joint_state(&b, SB_J_R_ANKLE, SB_EXTEND);
+    sb_body_set_joint_state(&b, SB_J_L_ANKLE, SB_EXTEND);
+    sb_body_set_joint_state(&b, SB_J_ABS, SB_EXTEND);
+    for (i = 0; i < 90; i++) {
+        double f;
+        sb_body_step(&b);
+        if (point_y(&b, SB_PELVIS) > pelvis_max)
+            pelvis_max = point_y(&b, SB_PELVIS);
+        f = point_y(&b, SB_R_FOOT) < point_y(&b, SB_L_FOOT) ?
+            point_y(&b, SB_R_FOOT) : point_y(&b, SB_L_FOOT);
+        if (f > foot_air) foot_air = f;
+    }
+    printf("  pelvis max %.3f (rise %.3f), both-feet height %.3f, "
+           "end head %.3f\n", pelvis_max, pelvis_max - pelvis0,
+           foot_air, point_y(&b, SB_HEAD));
+    CHECK(pelvis_max - pelvis0 > 0.03,
+          "jump leaves ground (pelvis rise %.3f)", pelvis_max - pelvis0);
+    CHECK(foot_air > 0.12, "both feet airborne (%.3f)", foot_air);
+    CHECK(point_y(&b, SB_HEAD) > 1.2,
+          "lands standing (head %.3f)", point_y(&b, SB_HEAD));
+}
+
 static void test_performance(void)
 {
     sb_body b;
@@ -610,6 +651,7 @@ int main(void)
     test_direction();
     test_pec_glute();
     test_demo_pose();
+    test_feel();
     test_performance();
     printf("\n%s (%d failure%s)\n",
            failures == 0 ? "ALL PASS" : "FAILURES",

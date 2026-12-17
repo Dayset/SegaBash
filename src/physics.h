@@ -96,7 +96,9 @@ typedef struct {
     fx radius;         /* ground contact radius, also sphere draw size hint */
     fx inv_mass;       /* inverse mass, FX_ONE = light limb point */
     uint8_t pinned;    /* pinned points never move (tests, grab anchor) */
-    uint8_t contact;   /* set each step: touching ground */
+    uint8_t contact;   /* set each substep: touching ground */
+    fx ground_load;    /* max solver penetration this substep:
+                          normal-load approx for friction cap */
 } sb_point;
 
 typedef struct {

@@ -167,13 +167,18 @@ static const int16_t pose_milli[SB_POINT_COUNT][3] = {
     { 160,   50,  175 }  /* L_FOOT */
 };
 
-/* Inverse mass permille: torso heavy, limbs light. */
+/* Inverse mass permille, v12: torso and head heavy (pelvis
+ * mass 5.6x a hand, chest 4.5x), limbs light. Correction
+ * shares for bones and joint muscles are precomputed from
+ * this table at init, so a swinging arm moves the hand a lot
+ * and the chest a little: reaction is in the solve, not
+ * faked. V11 ratios (pelvis 300, hand 1000) were too mild. */
 static const int16_t inv_mass_permille[SB_POINT_COUNT] = {
-    500, 400, 350, 350, 300,
+    350, 300, 220, 220, 180,
     700, 1000, 1000, 1000,
     700, 1000, 1000, 1000,
-    600, 900, 800, 800,
-    600, 900, 800, 800
+    400, 800, 900, 900,
+    400, 800, 900, 900
 };
 
 static const int16_t radius_milli[SB_POINT_COUNT] = {
@@ -191,24 +196,24 @@ typedef struct { uint8_t a, b; int16_t stiffness_permille; } bone_def;
 
 static const bone_def bone_defs[] = {
     /* torso chain */
-    { SB_HEAD, SB_NECK, 900 },
-    { SB_NECK, SB_CHEST, 900 },
-    { SB_CHEST, SB_LUMBAR, 900 },
-    { SB_LUMBAR, SB_PELVIS, 900 },
+    { SB_HEAD, SB_NECK, 1000 },
+    { SB_NECK, SB_CHEST, 1000 },
+    { SB_CHEST, SB_LUMBAR, 1000 },
+    { SB_LUMBAR, SB_PELVIS, 1000 },
     /* arms */
-    { SB_R_SHOULDER, SB_R_ELBOW, 900 },
-    { SB_R_ELBOW, SB_R_WRIST, 900 },
-    { SB_R_WRIST, SB_R_HAND, 900 },
-    { SB_L_SHOULDER, SB_L_ELBOW, 900 },
-    { SB_L_ELBOW, SB_L_WRIST, 900 },
-    { SB_L_WRIST, SB_L_HAND, 900 },
+    { SB_R_SHOULDER, SB_R_ELBOW, 1000 },
+    { SB_R_ELBOW, SB_R_WRIST, 1000 },
+    { SB_R_WRIST, SB_R_HAND, 1000 },
+    { SB_L_SHOULDER, SB_L_ELBOW, 1000 },
+    { SB_L_ELBOW, SB_L_WRIST, 1000 },
+    { SB_L_WRIST, SB_L_HAND, 1000 },
     /* legs */
-    { SB_R_HIP, SB_R_KNEE, 900 },
-    { SB_R_KNEE, SB_R_ANKLE, 900 },
-    { SB_R_ANKLE, SB_R_FOOT, 900 },
-    { SB_L_HIP, SB_L_KNEE, 900 },
-    { SB_L_KNEE, SB_L_ANKLE, 900 },
-    { SB_L_ANKLE, SB_L_FOOT, 900 },
+    { SB_R_HIP, SB_R_KNEE, 1000 },
+    { SB_R_KNEE, SB_R_ANKLE, 1000 },
+    { SB_R_ANKLE, SB_R_FOOT, 1000 },
+    { SB_L_HIP, SB_L_KNEE, 1000 },
+    { SB_L_KNEE, SB_L_ANKLE, 1000 },
+    { SB_L_ANKLE, SB_L_FOOT, 1000 },
     /* torso braces */
     { SB_CHEST, SB_PELVIS, 950 },
     { SB_NECK, SB_LUMBAR, 800 },
@@ -331,22 +336,22 @@ static const joint_def joint_defs[SB_JOINT_COUNT] = {
       860, 1280,  900, 1200, 24, 500 },
     /* R hip: contract raises thigh forward (knee toward lumbar) */
     { SB_LUMBAR, SB_R_HIP, SB_R_KNEE, SB_AXIS_LAT, SB_J_R_GLUTE,
-      680, 1120,  760, 1080, 22, 550 },
+      680, 1120,  760, 1080, 28, 750 },
     /* R knee: contract folds shin back */
     { SB_R_HIP, SB_R_KNEE, SB_R_ANKLE, SB_AXIS_LAT, -1,
-      580, 1030,  640, 1010, 22, 550 },
+      580, 1030,  640, 1010, 28, 750 },
     /* R ankle: contract lifts toes */
     { SB_R_KNEE, SB_R_ANKLE, SB_R_FOOT, SB_AXIS_LAT, -1,
-      760, 1060,  840, 1030, 24, 400 },
+      760, 1060,  840, 1030, 24, 600 },
     /* L glute, L hip, L knee, L ankle: mirror of right */
     { SB_R_HIP, SB_L_HIP, SB_L_KNEE, SB_AXIS_FWD, SB_J_L_HIP,
       860, 1280,  900, 1200, 24, 500 },
     { SB_LUMBAR, SB_L_HIP, SB_L_KNEE, SB_AXIS_LAT, SB_J_L_GLUTE,
-      680, 1120,  760, 1080, 22, 550 },
+      680, 1120,  760, 1080, 28, 750 },
     { SB_L_HIP, SB_L_KNEE, SB_L_ANKLE, SB_AXIS_LAT, -1,
-      580, 1030,  640, 1010, 22, 550 },
+      580, 1030,  640, 1010, 28, 750 },
     { SB_L_KNEE, SB_L_ANKLE, SB_L_FOOT, SB_AXIS_LAT, -1,
-      760, 1060,  840, 1030, 24, 400 }
+      760, 1060,  840, 1030, 24, 600 }
 };
 
 /* ------------------------------------------------------------------ */
@@ -444,6 +449,7 @@ void sb_body_init(sb_body *body)
         p->inv_mass = permille_of(FX_ONE, inv_mass_permille[i]);
         p->pinned = 0;
         p->contact = 0;
+        p->ground_load = 0;
     }
 
     body->constraint_count = 0;
@@ -609,8 +615,15 @@ static __attribute__((always_inline)) inline int16_t rshift8_round(int32_t v)
     return (int16_t)((v >= 0) ? ((v + 128) >> 8) : -(((-v) + 128) >> 8));
 }
 
+/* max_corr8: motor force limit, cap on correction magnitude
+ * per pass in 8.8 units, 0 = unlimited (bones, self-collision).
+ * Joint muscles pass 2 for hold, 4 for contract/extend/relax
+ * limits, v12: a held joint resists with limited force and can
+ * be overpowered by momentum or a landing, a driven joint
+ * pushes harder but not infinitely. Caps rarely bind in normal
+ * motion, they bind exactly when the old solver yanked. */
 static void solve_distance(sb_body *body, int ia, int ib, fx target,
-                           fx stiffness, fx share_a)
+                           fx stiffness, fx share_a, int16_t max_corr8)
 {
     sb_point *a = &body->points[ia];
     sb_point *b = &body->points[ib];
@@ -647,6 +660,18 @@ static void solve_distance(sb_body *body, int ia, int ib, fx target,
     cx = rshift8_round(mul16(dx, diff));
     cy = rshift8_round(mul16(dy, diff));
     cz = rshift8_round(mul16(dz, diff));
+    if (max_corr8 > 0) {
+        int16_t m = cx < 0 ? (int16_t)-cx : cx;
+        int16_t my = cy < 0 ? (int16_t)-cy : cy;
+        int16_t mz = cz < 0 ? (int16_t)-cz : cz;
+        if (my > m) m = my;
+        if (mz > m) m = mz;
+        if (m > max_corr8) {
+            cx = (int16_t)div32_16(mul16(cx, max_corr8), m);
+            cy = (int16_t)div32_16(mul16(cy, max_corr8), m);
+            cz = (int16_t)div32_16(mul16(cz, max_corr8), m);
+        }
+    }
 
     if (!a->pinned && !b->pinned) {
         int16_t share_a8 = (int16_t)(share_a >> 8);
@@ -739,6 +764,8 @@ static void ground_clamp(sb_body *body)
     for (i = 0; i < SB_POINT_COUNT; i++) {
         sb_point *p = &body->points[i];
         if (p->y < p->radius) {
+            fx pen = p->radius - p->y;
+            if (pen > p->ground_load) p->ground_load = pen;
             p->y = p->radius;
             p->contact = 1;
         }
@@ -749,12 +776,17 @@ static void body_substep(sb_body *body, int sub)
 {
     int i, pass;
 
-    /* Verlet integrate, damping 255/256 per substep. The stronger
-     * damping also absorbs energy from 8.8 solve quantization. */
+    /* Verlet integrate, damping 31/32 per substep. Comment in
+     * v11 claimed 255/256, code shifted by 5. Reducing damping
+     * (63/64, 127/128, velocity-dependent) was measured in v12
+     * and reverted: solver correction energy then walks the
+     * standing body metres sideways. Feel gains came from
+     * mass, friction and motor caps instead. */
     for (i = 0; i < SB_POINT_COUNT; i++) {
         sb_point *p = &body->points[i];
         fx vx, vy, vz;
         p->contact = 0;
+        p->ground_load = 0;
         if (p->pinned) {
             p->px = p->x; p->py = p->y; p->pz = p->z;
             continue;
@@ -773,7 +805,7 @@ static void body_substep(sb_body *body, int sub)
         for (i = 0; i < body->constraint_count; i++) {
             const sb_constraint *c = &body->constraints[i];
             solve_distance(body, c->a, c->b, c->rest, c->stiffness,
-                               c->share_a);
+                               c->share_a, 0);
         }
         for (i = 0; i < SB_JOINT_COUNT; i++) {
             const sb_joint *jt = &body->joints[i];
@@ -781,16 +813,17 @@ static void body_substep(sb_body *body, int sub)
                 /* Angle actuator: distance muscle for bend amount.
                  * Bend plane is solve_hinge_plane below. */
                 solve_distance(body, jt->a, jt->b, jt->dist_target,
-                               jt->strength, jt->share_a);
+                               jt->strength, jt->share_a,
+                               jt->state == SB_HOLD ? 2 : 4);
             } else {
                 /* Relaxed: only enforce angle limits. */
                 fx d = sb_point_distance(body, jt->a, jt->b);
                 if (d < jt->dist_min)
                     solve_distance(body, jt->a, jt->b, jt->dist_min,
-                                   FX_ONE / 2, jt->share_a);
+                                   FX_ONE / 2, jt->share_a, 4);
                 else if (d > jt->dist_max)
                     solve_distance(body, jt->a, jt->b, jt->dist_max,
-                                   FX_ONE / 2, jt->share_a);
+                                   FX_ONE / 2, jt->share_a, 4);
             }
         }
         ground_clamp(body);
@@ -808,10 +841,13 @@ static void body_substep(sb_body *body, int sub)
         solve_hinge_plane(body, &body->joints[i]);
 
 
-    /* Posture assist, reduced in v4 from 1/64 to 1/128 per substep:
-     * hinge planes and torso braces now keep the figure coherent,
-     * this only counters slow balance drift while grounded. It is
-     * a balance nudge, not a direction constraint. */
+    /* Posture assist, v12 reduced to 1/512 per substep (was
+     * 1/128): a quarter of the old balance crutch. Full removal
+     * was measured and the hold-all body falls by 600 steps
+     * (head 0.34), it is an inverted pendulum with point feet
+     * and no ankle torque model. At 1/512 standing comes mostly
+     * from hold motors and planted-foot friction, this only
+     * counters slow balance drift while grounded. */
     if (body->points[SB_R_FOOT].contact || body->points[SB_L_FOOT].contact ||
         body->points[SB_R_ANKLE].contact || body->points[SB_L_ANKLE].contact) {
         static const uint8_t upper[3] = { SB_CHEST, SB_NECK, SB_HEAD };
@@ -819,8 +855,8 @@ static void body_substep(sb_body *body, int sub)
         for (u = 0; u < 3; u++) {
             sb_point *p = &body->points[upper[u]];
             if (p->pinned) continue;
-            p->x += (body->points[SB_PELVIS].x - p->x) >> 7;
-            p->z += (body->points[SB_PELVIS].z - p->z) >> 7;
+            p->x += (body->points[SB_PELVIS].x - p->x) >> 9;
+            p->z += (body->points[SB_PELVIS].z - p->z) >> 9;
         }
     }
 
@@ -846,19 +882,33 @@ static void body_substep(sb_body *body, int sub)
                 int32_t d2 = mul16(dx, dx) + mul16(dy, dy) + mul16(dz, dz);
                 if (d2 < mul16(md8, md8) && d2 > 0)
                     solve_distance(body, limb_pts[a], torso_pts[b2],
-                                   min_d, FX_ONE / 2, FX_ONE * 3 / 4);
+                                   min_d, FX_ONE / 2, FX_ONE * 3 / 4, 0);
             }
     }
 
-    /* Ground response: no bounce, friction kills 60 percent of
-     * tangential velocity per substep while in contact. Applied to
-     * previous position, so it shapes next step velocity. */
+    /* Ground response, v12 Coulomb-style friction. Old model
+     * killed 75 percent of tangential velocity per substep:
+     * glued sliding feet, ate jump takeoff, comment said 60.
+     * Now friction removes at most a capped amount per substep,
+     * cap proportional to normal load approximated by solver
+     * penetration depth this substep (ground_load), feet and
+     * ankles grip 2 mm/substep harder. Tangential speed under
+     * the cap stops dead (static friction, planted foot),
+     * above it keeps the excess (kinetic slide). No bounce:
+     * downward velocity cancelled. Applied to previous
+     * position, so it shapes next substep velocity. */
     for (i = 0; i < SB_POINT_COUNT; i++) {
         sb_point *p = &body->points[i];
         if (p->contact && !p->pinned) {
-            if (p->py > p->y) p->py = p->y; /* falling: stop */
-            p->px += (fx)(((p->x - p->px) * 3) / 4);
-            p->pz += (fx)(((p->z - p->pz) * 3) / 4);
+            if (p->py > p->y) p->py = p->y;
+            {
+                fx vx = p->x - p->px, vz = p->z - p->pz;
+                fx cap = FX_MILLI(2) + p->ground_load;
+                if (i==SB_R_FOOT||i==SB_L_FOOT||i==SB_R_ANKLE||i==SB_L_ANKLE) cap += FX_MILLI(2);
+                fx sp = fx_abs(vx) + fx_abs(vz);
+                if (sp <= cap) { p->px = p->x; p->pz = p->z; }
+                else { p->px += fx_div(fx_mul(vx,cap),sp); p->pz += fx_div(fx_mul(vz,cap),sp); }
+            }
         }
     }
 
