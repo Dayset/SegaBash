@@ -42,7 +42,7 @@ jobs:
       - name: Check BlastEm produces a nonblank frame
         run: |
           export PATH="/usr/bin:$PATH"
-          timeout 45s sh tools/screenshot.sh boot.png
+          WAIT=25 timeout 45s sh tools/screenshot.sh boot.png
           python3 - <<'PY'
           from PIL import Image
           frame = Image.open("boot.png").convert("RGB")
