@@ -10,6 +10,13 @@ each joint (contract, extend, hold, relax), then a fixed number of
 frames plays out under physics. Single-fighter sandbox for now:
 plan a move, watch it play out, plan the next.
 
+![SegaBash attract mode rendering, 5 seconds](docs/render-5s.gif)
+
+Attract mode orbit with basic moves, 5 second capture from
+BlastEm. Higher quality version: [docs/render-5s.mp4](docs/render-5s.mp4)
+(640x448, 30 fps). The gif embeds inline on GitHub, relative
+mp4 does not reliably, so both are kept.
+
 Status: v11 merge of v10 with Claude PR #3 (issue #1 camera
 pass) plus attract basic moves and straighter guard pose.
 Measured merged, BlastEm: planning rotation 30 fps (PR alone

@@ -1208,3 +1208,77 @@ sizes drive the count. Named, not hidden.
 Screenshots: docs/merge11-plan.png, docs/merge11-title.png,
 docs/attract-clap.png, docs/attract-kick.png,
 docs/guard-side.png, docs/guard-angled.png.
+
+## V11 visual rig: drawn balls decoupled from physics
+
+Dayset idea: balls aligned nice visually, physics calculated
+assuming the ball is wherever physics put it, so physics stays
+stable and working. Implemented as a rendering layer in
+src/main.c only. Physics core untouched: host test hashes
+identical to v11 merge (drop 661f14a6, stand cb05739c,
+determinism 892cd267, demo 1f0e4af2, performance 0f5b421d),
+samples unchanged, check_sizes PASS.
+
+How it works: interpolated physics positions go into rig_raw
+(8.8 world units). Alignment rules produce rig_tgt, temporal
+smoothing produces rig_sm, projection reads rig_sm. Balls,
+skeleton lines, detail overlays and selection ring all use
+the projected rig positions, so nothing floats or lags behind
+its ball. Strength is one constant, RIG_ALIGN 160/256
+(62.5 percent toward aligned target), smoothing
+RIG_SMOOTH 160/256 per draw with snap when close, so a static
+planning pose settles exactly, or far, so resets do not drag.
+
+Rules:
+- Knee and elbow projected toward the hip-ankle and
+  shoulder-wrist line, keeping only the bend offset along
+  body facing, knee forward, elbow back. Lateral deviation
+  off the segment line, the part that reads bent and strange,
+  is blended out, natural bend stays.
+- Hand along the forearm line from the wrist. Foot flat at
+  70 mm contact height pointing along body facing when near
+  the ground, along the shin line in the air.
+- Spine: lumbar, chest and neck pulled toward a smooth curve
+  through pelvis and head (96/256). Hips levelled symmetric
+  around pelvis centre in body frame (96/256), shoulders
+  likewise around chest (64/256), blended so real twist
+  still shows at reduced amplitude.
+
+Deviation measured on host poses (guard init, attract kick
+end), drawn vs physics distance from segment line:
+- Guard knees already on the line: total 4.0 cm, lateral
+  0.0 cm, unchanged. Guard elbows: total 17.9 to 8.7 cm,
+  lateral 4.5 to 1.7 cm.
+- Kick right knee: total 6.7 to 3.9 cm, lateral 2.6 to
+  1.0 cm. Left knee: total 6.3 to 2.4 cm, lateral 5.9 to
+  2.2 cm. Elbows: lateral about 4.4 to 1.7 cm.
+
+Cost, honest: alignment runs inside compute_proj, so
+projection bench pj336-342 falls to pj126-128, draw bench
+dr56 to dr44, line bench ln66-68 stays ln68-76, physics p9
+unchanged. Planning rotation still fps30, attract fps24-25,
+same as merged v11, because those were frame-cadence bound,
+not projection bound. Sprite count still 74 of 80.
+Scanline worst at boot guard worsens, side 20 to 23, angled
+21 to 24, front 24 to 30, back 20 to 23 of 20: aligned
+balls stack on the same rows, levelled hips and shoulders,
+flat feet, knees on segment lines where fill balls already
+sit. More balls can drop on the worst row, front view
+especially. That is the price of the cleaner figure at 74
+sprites, named not hidden. First cut had a projection
+parameter bug (t scaled 256x, knees snapped to ankles),
+caught in screenshot, fixed.
+
+Screenshots: docs/rig11-angled.png (planning), docs/
+rig11-side.png (side, temporary boot-state build),
+docs/rig11-kick.png (attract kick, temporary boot-state
+build starting at kick phase), final ROM rebuilt clean
+from real source, MD5 4d06eb208ca2f090eb7132f9e9c6e358,
+262144 bytes.
+
+Rendering video for README: docs/render-5s.mp4 (640x448,
+30 fps, 5.0 s, about 142 KB) and docs/render-5s.gif
+(480x336, 12 fps, 5.0 s, about 464 KB), attract orbit
+captured from BlastEm under Xvfb with ffmpeg x11grab,
+mouse hidden. README embeds the gif inline, GitHub markdown
+does not reliably embed relative mp4, and links the mp4.
