@@ -1536,3 +1536,44 @@ Host ALL PASS, check_sizes PASS, demo hash 33a09e27,
 determinism 46f4915b. ROM 262144 bytes, MD5
 ae87642c9558590e04279d91c71a36d6, clean rebuild from empty
 out/ identical.
+
+
+## V15 sphere figure, joint list, title menu (2026-12-17)
+
+Dayset: warrior looked bad, joint navigation hard to follow, stats
+should be an option.
+
+Look. `tools/gen_sphere.py` renders every ball with Lambert plus
+ambient plus Blinn specular: index 1 a 1 px dark rim so
+overlapping balls separate, 2..6 a lit ramp with 2x2 ordered
+dither only mid-step, 7 the highlight. Headband head tiles dropped
+(eyes show facing), belt is a shaded gold band. Palettes re-ramped
+(crimson, indigo, gold, dark far-side ramps without the bright
+cyan index 14). `draw_defs` rebuilt: each limb segment is joint
+plus three fill balls at 1/4, 1/2, 3/4 tapering joint to joint,
+torso is chest, lumbar, pelvis, two fills, pecs, traps, glutes.
+Colour per region from a `pal` field, not per index. Abs,
+obliques, pelvis sides, head volume and hand/foot cuff rings
+removed. Plain depth sort, the +96 joint bias is gone.
+
+Measured in BlastEm, planning, rotating, stats HUD on:
+
+| | v14 | v15 |
+|---|---|---|
+| balls / sprites | 67 / 75 | 51 / 55 |
+| scanline worst side/angled/front/back (limit 20) | 24/25/29/24 | 21/21/23/21 |
+| draw phase, worst scanlines per frame | 414 | 345 |
+| draw builds/s (boot bench) | 40 | 48 |
+| loop fps while rotating | 30 | 30 |
+| sphere VRAM tiles | 1144 | 704 |
+
+UI. Planning shows the 18 joints as a numbered list on rows 4..21
+(`draw_joint_row`, only the changed rows are rewritten), the
+fighter is framed right of it (VIEW_CX 226, fit width 180). Row 0
+turn, mode, view; row 1 selected joint and state. Title menu on
+rows 22..24 replaces PRESS START: START GAME, STATS (the old Y
+debug HUD), BONES (skeleton lines, off by default, so no line
+work at all unless enabled). Y no longer toggles debug in game.
+
+Screens: docs/v14-before.png, docs/v15-after.png,
+docs/v15-planning.png, docs/v15-title-menu.png.

@@ -49,11 +49,11 @@
  * 1440, 7 tiles free (v12: 86 free, floor tiles removed). */
 #define LINE_Y0     3               /* first tile row of line layer */
 #define LINE_ROWS   22              /* rows 3..24, above floor row 25 */
-#define DRAW_COUNT  67
+#define DRAW_COUNT  51
 /* Single fighter: 67 balls + 6 detail overlays + selection ring
  * + contact shadow = 75 of 80 sprites (93.8 percent). Eyes hide
  * facing away, so the back view is 74. */
-#define NUM_SPRITES (DRAW_COUNT + 8)
+#define NUM_SPRITES (DRAW_COUNT + 4)
 #define TURN_STEPS  5   /* Dayset 2026-12-17: 4x shorter turns */
 #define FRAMES_PER_STEP 2   /* interp frames per physics step, v9: one body, faster steps */
 
@@ -78,76 +78,65 @@
 typedef struct {
     u8 a, b, dia, kind;
     s8 off_fwd, off_up, off_lat;
-    u8 frac8;
+    u8 frac8, pal;
 } draw_def;
+/* V15 sphere figure (Dayset: v14 warrior looked bad). Ballz style:
+ * every limb is one smooth chain, joint ball plus three evenly
+ * spaced fill balls per segment tapering joint to joint, so a limb
+ * reads as one rounded volume instead of a lumpy column. Colour by
+ * region, not per ball: U crimson top (head, torso, arms), L indigo
+ * pants (pelvis, glutes, legs), G gold gloves and boots. Abs,
+ * obliques, pelvis sides and head volume balls are gone: they made
+ * the lumps and cost 16 sprites. 51 balls, was 67. */
+#define U PAL1
+#define L PAL2
+#define G PAL3
+#define J(p, d, c)           { p, 0, d, 0, 0, 0, 0, 0, c }
+#define F(a, b, f, d, c)     { a, b, d, 6, 0, 0, 0, f, c }
+#define O(p, d, fw, up, lt, c) { p, 0, d, 5, fw, up, lt, 0, c }
 static const draw_def draw_defs[DRAW_COUNT] = {
-    /* V14 Toribash diameters: dia half-px proportional to world
-     * diameter at scale 0.625. Head and shoulder joints equal
-     * (Toribash radius 0.19 both), hip 40, knee 34, pec 38,
-     * neck 22, wrist 20. V13 head 64 with shoulder 38 made a
-     * big-head skinny-limb dude, the funky look. */
-    { SB_HEAD, 0, 44, 2 },
-    { SB_NECK, 0, 22, 0 },
-    { SB_CHEST, 0, 36, 0 },
-    { SB_LUMBAR, 0, 30, 0 }, { SB_PELVIS, 0, 42, 0 },
-    { SB_R_SHOULDER, 0, 42, 0 }, { SB_R_ELBOW, 0, 30, 0 },
-    { SB_R_HAND, 0, 30, 0 },
-    { SB_L_SHOULDER, 0, 42, 0 }, { SB_L_ELBOW, 0, 30, 0 },
-    { SB_L_HAND, 0, 30, 0 },
-    { SB_R_HIP, 0, 40, 0 }, { SB_R_KNEE, 0, 34, 0 },
-    { SB_R_ANKLE, 0, 24, 0 }, { SB_R_FOOT, 0, 26, 0 },
-    { SB_L_HIP, 0, 40, 0 }, { SB_L_KNEE, 0, 34, 0 },
-    { SB_L_ANKLE, 0, 24, 0 }, { SB_L_FOOT, 0, 26, 0 },
-    /* Segment volume at Toribash thickness: upper arm 24,
-     * forearm 18, thigh 30, shin 28. */
-    { SB_R_SHOULDER, SB_R_ELBOW, 24, 1 },
-    { SB_R_ELBOW, SB_R_WRIST, 24, 1 },
-    { SB_L_SHOULDER, SB_L_ELBOW, 24, 1 },
-    { SB_L_ELBOW, SB_L_WRIST, 24, 1 },
-    { SB_R_HIP, SB_R_KNEE, 30, 1 },
-    { SB_R_KNEE, SB_R_ANKLE, 28, 1 },
-    { SB_L_HIP, SB_L_KNEE, 30, 1 },
-    { SB_L_KNEE, SB_L_ANKLE, 28, 1 },
-    { SB_R_SHOULDER, SB_R_ELBOW, 22, 3 }, { SB_R_SHOULDER, SB_R_ELBOW, 22, 4 },
-    { SB_R_ELBOW, SB_R_WRIST, 22, 3 }, { SB_R_ELBOW, SB_R_WRIST, 22, 4 },
-    { SB_L_SHOULDER, SB_L_ELBOW, 22, 3 }, { SB_L_SHOULDER, SB_L_ELBOW, 22, 4 },
-    { SB_L_ELBOW, SB_L_WRIST, 22, 3 }, { SB_L_ELBOW, SB_L_WRIST, 22, 4 },
-    { SB_R_HIP, SB_R_KNEE, 28, 3 }, { SB_R_HIP, SB_R_KNEE, 28, 4 },
-    { SB_R_KNEE, SB_R_ANKLE, 26, 3 }, { SB_R_KNEE, SB_R_ANKLE, 26, 4 },
-    { SB_L_HIP, SB_L_KNEE, 28, 3 }, { SB_L_HIP, SB_L_KNEE, 28, 4 },
-    { SB_L_KNEE, SB_L_ANKLE, 26, 3 }, { SB_L_KNEE, SB_L_ANKLE, 26, 4 },
-    /* torso fill, block width 0.40 Toribash units */
-    { SB_CHEST, SB_LUMBAR, 38, 1 }, { SB_LUMBAR, SB_PELVIS, 38, 1 },
-    /* Split pecs at Toribash pec body centres: lateral 15 cm,
-     * same height and depth as breast centre. */
-    { SB_CHEST, 0, 38, 5, 0, -1, -15, 0 },
-    { SB_CHEST, 0, 38, 5, 0, -1, 15, 0 },
-    /* Torso surface: abs, obliques, pelvis sides, traps, glutes
-     * at Toribash glute joint lateral 6 cm, back offset. */
-    { SB_LUMBAR, 0, 24, 5, 7, 4, -6, 0 },
-    { SB_LUMBAR, 0, 24, 5, 7, 4, 6, 0 },
-    { SB_LUMBAR, 0, 24, 5, -4, -4, -6, 0 },
-    { SB_LUMBAR, 0, 24, 5, -4, -4, 6, 0 },
-    { SB_PELVIS, 0, 28, 5, 2, 0, -11, 0 },
-    { SB_PELVIS, 0, 28, 5, 2, 0, 11, 0 },
-    { SB_NECK, 0, 24, 5, -1, -2, -11, 0 },
-    { SB_NECK, 0, 24, 5, -1, -2, 11, 0 },
-    { SB_PELVIS, 0, 34, 5, -8, 2, -6, 0 },
-    { SB_PELVIS, 0, 34, 5, -8, 2, 6, 0 },
-    /* Muscle bellies, small offsets on the segment axis so the
-     * chain reads straight, not crooked. */
-    { SB_R_SHOULDER, SB_R_ELBOW, 26, 6, 3, 0, 0, 3 },
-    { SB_R_ELBOW, SB_R_WRIST, 20, 6, 2, 0, 0, 3 },
-    { SB_L_SHOULDER, SB_L_ELBOW, 26, 6, 3, 0, 0, 3 },
-    { SB_L_ELBOW, SB_L_WRIST, 20, 6, 2, 0, 0, 3 },
-    { SB_R_HIP, SB_R_KNEE, 32, 6, 3, 0, 0, 3 },
-    { SB_R_KNEE, SB_R_ANKLE, 28, 6, -3, 0, 0, 2 },
-    { SB_L_HIP, SB_L_KNEE, 32, 6, 3, 0, 0, 3 },
-    { SB_L_KNEE, SB_L_ANKLE, 28, 6, -3, 0, 0, 2 },
-    /* Head volume, small offsets inside the head sphere. */
-    { SB_HEAD, 0, 18, 5, 5, -5, 0, 0 },
-    { SB_HEAD, 0, 22, 5, -5, 2, 0, 0 }
+    J(SB_HEAD, 46, U), J(SB_NECK, 24, U), J(SB_CHEST, 44, U),
+    J(SB_LUMBAR, 34, U), J(SB_PELVIS, 40, L),
+    J(SB_R_SHOULDER, 38, U), J(SB_R_ELBOW, 28, U), J(SB_R_HAND, 30, G),
+    J(SB_L_SHOULDER, 38, U), J(SB_L_ELBOW, 28, U), J(SB_L_HAND, 30, G),
+    J(SB_R_HIP, 34, L), J(SB_R_KNEE, 28, L),
+    J(SB_R_ANKLE, 22, L), J(SB_R_FOOT, 28, G),
+    J(SB_L_HIP, 34, L), J(SB_L_KNEE, 28, L),
+    J(SB_L_ANKLE, 22, L), J(SB_L_FOOT, 28, G),
+    /* torso fill, pecs, traps, glutes */
+    F(SB_CHEST, SB_LUMBAR, 4, 40, U), F(SB_LUMBAR, SB_PELVIS, 4, 36, L),
+    O(SB_CHEST, 34, 2, -1, -13, U), O(SB_CHEST, 34, 2, -1, 13, U),
+    O(SB_NECK, 26, -1, -3, -10, U), O(SB_NECK, 26, -1, -3, 10, U),
+    O(SB_PELVIS, 32, -7, 1, -7, L), O(SB_PELVIS, 32, -7, 1, 7, L),
+    /* arms: upper 32/30/28 biceps taper, forearm 26/24/22 */
+    F(SB_R_SHOULDER, SB_R_ELBOW, 2, 32, U),
+    F(SB_R_SHOULDER, SB_R_ELBOW, 4, 30, U),
+    F(SB_R_SHOULDER, SB_R_ELBOW, 6, 28, U),
+    F(SB_R_ELBOW, SB_R_WRIST, 2, 26, U),
+    F(SB_R_ELBOW, SB_R_WRIST, 4, 24, U),
+    F(SB_R_ELBOW, SB_R_WRIST, 6, 22, U),
+    F(SB_L_SHOULDER, SB_L_ELBOW, 2, 32, U),
+    F(SB_L_SHOULDER, SB_L_ELBOW, 4, 30, U),
+    F(SB_L_SHOULDER, SB_L_ELBOW, 6, 28, U),
+    F(SB_L_ELBOW, SB_L_WRIST, 2, 26, U),
+    F(SB_L_ELBOW, SB_L_WRIST, 4, 24, U),
+    F(SB_L_ELBOW, SB_L_WRIST, 6, 22, U),
+    /* legs: thigh 34/32/30, shin 28/26/22 calf taper */
+    F(SB_R_HIP, SB_R_KNEE, 2, 34, L), F(SB_R_HIP, SB_R_KNEE, 4, 32, L),
+    F(SB_R_HIP, SB_R_KNEE, 6, 30, L),
+    F(SB_R_KNEE, SB_R_ANKLE, 2, 28, L), F(SB_R_KNEE, SB_R_ANKLE, 4, 26, L),
+    F(SB_R_KNEE, SB_R_ANKLE, 6, 22, L),
+    F(SB_L_HIP, SB_L_KNEE, 2, 34, L), F(SB_L_HIP, SB_L_KNEE, 4, 32, L),
+    F(SB_L_HIP, SB_L_KNEE, 6, 30, L),
+    F(SB_L_KNEE, SB_L_ANKLE, 2, 28, L), F(SB_L_KNEE, SB_L_ANKLE, 4, 26, L),
+    F(SB_L_KNEE, SB_L_ANKLE, 6, 22, L)
 };
+#undef U
+#undef L
+#undef G
+#undef J
+#undef F
+#undef O
 
 /* Skeleton segments drawn as thin lines under the balls. */
 static const u8 segments[][2] = {
@@ -182,11 +171,11 @@ static const u8 joint_ring_point[SB_JOINT_COUNT] = {
 /* Base diameter (half px, as draw_defs) of the ball each selection
  * ring sits on, so the ring can be sized to the ball. */
 static const u8 joint_ring_dia[SB_JOINT_COUNT] = {
-    44, 42,
-    42, 42, 30, 26,
-    42, 42, 30, 26,
-    40, 34, 34, 24,
-    40, 34, 34, 24
+    46, 40,
+    34, 36, 28, 30,
+    34, 36, 28, 30,
+    32, 34, 28, 22,
+    32, 34, 28, 22
 };
 static const char *state_name[4] = { "relax", "hold", "contract", "extend" };
 
@@ -199,38 +188,38 @@ static const char *state_name[4] = { "relax", "hold", "contract", "extend" };
  * hold uses PAL0 white). */
 static const u16 pal_red[16] = {
     0x0000,
-    RGB3_3_3_TO_VDPCOLOR(2,0,1), RGB3_3_3_TO_VDPCOLOR(3,0,1),
+    RGB3_3_3_TO_VDPCOLOR(1,0,0), RGB3_3_3_TO_VDPCOLOR(2,0,0),
+    RGB3_3_3_TO_VDPCOLOR(3,0,1), RGB3_3_3_TO_VDPCOLOR(5,0,1),
+    RGB3_3_3_TO_VDPCOLOR(6,1,1), RGB3_3_3_TO_VDPCOLOR(7,3,2),
+    RGB3_3_3_TO_VDPCOLOR(7,6,5),
+    RGB3_3_3_TO_VDPCOLOR(0,0,0), RGB3_3_3_TO_VDPCOLOR(1,0,0),
+    RGB3_3_3_TO_VDPCOLOR(2,0,0), RGB3_3_3_TO_VDPCOLOR(3,0,1),
     RGB3_3_3_TO_VDPCOLOR(4,0,1), RGB3_3_3_TO_VDPCOLOR(5,1,1),
-    RGB3_3_3_TO_VDPCOLOR(6,2,2), RGB3_3_3_TO_VDPCOLOR(7,4,3),
-    RGB3_3_3_TO_VDPCOLOR(7,7,7),
-    RGB3_3_3_TO_VDPCOLOR(1,0,0), RGB3_3_3_TO_VDPCOLOR(1,0,1),
-    RGB3_3_3_TO_VDPCOLOR(2,0,1), RGB3_3_3_TO_VDPCOLOR(3,0,1),
-    RGB3_3_3_TO_VDPCOLOR(4,1,1), RGB3_3_3_TO_VDPCOLOR(5,2,2),
-    RGB3_3_3_TO_VDPCOLOR(6,5,5),
+    RGB3_3_3_TO_VDPCOLOR(6,3,3),
     RGB3_3_3_TO_VDPCOLOR(7,7,0)
 };
 static const u16 pal_limb[16] = {
     0x0000,
-    RGB3_3_3_TO_VDPCOLOR(0,0,2), RGB3_3_3_TO_VDPCOLOR(0,1,3),
-    RGB3_3_3_TO_VDPCOLOR(1,1,4), RGB3_3_3_TO_VDPCOLOR(1,2,4),
+    RGB3_3_3_TO_VDPCOLOR(0,0,1), RGB3_3_3_TO_VDPCOLOR(0,1,2),
+    RGB3_3_3_TO_VDPCOLOR(1,1,3), RGB3_3_3_TO_VDPCOLOR(1,2,4),
     RGB3_3_3_TO_VDPCOLOR(2,3,5), RGB3_3_3_TO_VDPCOLOR(3,4,6),
-    RGB3_3_3_TO_VDPCOLOR(0,7,7),
-    RGB3_3_3_TO_VDPCOLOR(0,0,1), RGB3_3_3_TO_VDPCOLOR(0,0,2),
-    RGB3_3_3_TO_VDPCOLOR(0,1,2), RGB3_3_3_TO_VDPCOLOR(1,1,3),
-    RGB3_3_3_TO_VDPCOLOR(1,2,4), RGB3_3_3_TO_VDPCOLOR(2,3,5),
-    RGB3_3_3_TO_VDPCOLOR(3,5,6),
+    RGB3_3_3_TO_VDPCOLOR(6,7,7),
+    RGB3_3_3_TO_VDPCOLOR(0,0,0), RGB3_3_3_TO_VDPCOLOR(0,0,1),
+    RGB3_3_3_TO_VDPCOLOR(0,1,2), RGB3_3_3_TO_VDPCOLOR(1,1,2),
+    RGB3_3_3_TO_VDPCOLOR(1,2,3), RGB3_3_3_TO_VDPCOLOR(2,3,4),
+    RGB3_3_3_TO_VDPCOLOR(4,5,6),
     RGB3_3_3_TO_VDPCOLOR(0,7,7)
 };
 static const u16 pal_gold[16] = {
     0x0000,
-    RGB3_3_3_TO_VDPCOLOR(3,1,0), RGB3_3_3_TO_VDPCOLOR(4,2,0),
-    RGB3_3_3_TO_VDPCOLOR(5,3,0), RGB3_3_3_TO_VDPCOLOR(6,4,0),
-    RGB3_3_3_TO_VDPCOLOR(7,5,1), RGB3_3_3_TO_VDPCOLOR(7,6,2),
-    RGB3_3_3_TO_VDPCOLOR(7,7,0),
     RGB3_3_3_TO_VDPCOLOR(2,1,0), RGB3_3_3_TO_VDPCOLOR(3,1,0),
-    RGB3_3_3_TO_VDPCOLOR(3,2,0), RGB3_3_3_TO_VDPCOLOR(4,2,0),
-    RGB3_3_3_TO_VDPCOLOR(5,3,0), RGB3_3_3_TO_VDPCOLOR(6,4,1),
-    RGB3_3_3_TO_VDPCOLOR(7,6,3),
+    RGB3_3_3_TO_VDPCOLOR(4,2,0), RGB3_3_3_TO_VDPCOLOR(5,3,0),
+    RGB3_3_3_TO_VDPCOLOR(6,4,0), RGB3_3_3_TO_VDPCOLOR(7,6,1),
+    RGB3_3_3_TO_VDPCOLOR(7,7,4),
+    RGB3_3_3_TO_VDPCOLOR(1,0,0), RGB3_3_3_TO_VDPCOLOR(2,1,0),
+    RGB3_3_3_TO_VDPCOLOR(3,1,0), RGB3_3_3_TO_VDPCOLOR(3,2,0),
+    RGB3_3_3_TO_VDPCOLOR(4,2,0), RGB3_3_3_TO_VDPCOLOR(5,3,0),
+    RGB3_3_3_TO_VDPCOLOR(6,5,2),
     RGB3_3_3_TO_VDPCOLOR(4,4,4)
 };
 /* PAL0: backdrop, floor, skeleton lines, eyes, shadow, text.
@@ -249,18 +238,6 @@ static const u16 pal_bg[16] = {
     RGB3_3_3_TO_VDPCOLOR(0,0,2), RGB3_3_3_TO_VDPCOLOR(0,6,6),
     RGB3_3_3_TO_VDPCOLOR(7,7,7)
 };
-
-/* V13 body-part palette by draw_defs index: torso/head/hips/
- * shoulders crimson, limb chains and muscle bellies indigo,
- * hands and feet gold. Ranges follow the draw_defs table. */
-static u16 ball_palette(u16 d)
-{
-    if (d == 7 || d == 10 || d == 14 || d == 18) return PAL3;
-    if (d == 11 || d == 15) return PAL1;   /* hips are torso */
-    if ((d >= 6 && d <= 18) || (d >= 19 && d <= 42) ||
-        (d >= 57 && d <= 64)) return PAL2;
-    return PAL1;
-}
 
 static sb_body body;
 /* Previous step positions for interpolation, [point][xyz]. */
@@ -344,6 +321,12 @@ static s16 cam_cx = 160 << 4;
 static s16 cam_cy = 120 << 4;
 static bool view_moving;     /* yaw or framing changed this frame */
 static bool title = TRUE;    /* attract replay behind title */
+/* V15 options, set in the title menu: stats HUD (the old Y debug
+ * HUD) and skeleton lines, both off by default. */
+static bool show_bones;
+/* Planning frames the fighter right of the joint list. */
+#define VIEW_CX (title ? 160 : 226)
+#define VIEW_W  (title ? 304 : 180)
 /* sin over a quarter turn, Q14, 1/1024 turn steps. */
 static const s16 sin_q[257] = {
     0, 101, 201, 302, 402, 503, 603, 704, 804, 904, 1005, 1105,
@@ -721,7 +704,7 @@ static void compute_proj(u16 interp, bool update_framing)
     s16 yy = (s16)(-m16(y_scale, sc));
     s16 yx = (s16)(-((m16(sn, d_scale) * sc) >> 14));
     s16 yz = (s16)((m16(c, d_scale) * sc) >> 14);
-    s16 kx = (s16)(160 + (m16((160 << 4) - cam_cx, sc) >> 12));
+    s16 kx = (s16)(VIEW_CX + (m16((160 << 4) - cam_cx, sc) >> 12));
     s16 ky = (s16)(120 + (m16((196 << 4) - cam_cy, sc) >> 12));
     s16 t = (interp == POSE_PREV) ? 0 : (interp < FRAMES_PER_STEP) ?
         (s16)((interp + 1) * 256 / FRAMES_PER_STEP) : 256;
@@ -788,7 +771,7 @@ static void compute_proj(u16 interp, bool update_framing)
         s16 marg = (s16)((m16(sc, 14)) >> 8);
         if (max_y < ky) max_y = ky;          /* keep floor in frame */
         if (min_y > top) min_y = top;
-        target = (s16)divu(m16(304, sc), (u16)(max_x - min_x + marg));
+        target = (s16)divu(m16(VIEW_W, sc), (u16)(max_x - min_x + marg));
         /* Title fits shorter (164) so the head stays below the
          * subtitle and feet above PRESS START. Bench snap keeps
          * the planning fit, its scanline numbers are for play. */
@@ -797,7 +780,7 @@ static void compute_proj(u16 interp, bool update_framing)
         if (target_h < target) target = target_h;
         if (target > 340) target = 340;
         if (target < 128) target = 128;
-        mx = cam_cx + divs((s32)(((min_x + max_x) >> 1) - 160) << 12, sc);
+        mx = cam_cx + divs((s32)(((min_x + max_x) >> 1) - VIEW_CX) << 12, sc);
         my = cam_cy + divs((s32)(((min_y + max_y) >> 1) - 120) << 12, sc);
         if (snap_framing)
         {
@@ -958,7 +941,7 @@ static bool update_lines(bool may_hide)
     s16 *l = &last[0][0];
     u16 i, n = SB_POINT_COUNT;
     bool same = TRUE;
-    bool hide = may_hide && (view_moving || title);
+    bool hide = !show_bones || (may_hide && (view_moving || title));
     if (hide && !shown && !line_tiles_used)
         return FALSE;            /* already off, skip the compare */
     for (i = 0; i < n; i++)
@@ -1224,9 +1207,9 @@ static void compute_basis(void)
  * moves a frame). Each slot's sprite words are made once here and
  * copied in depth order; v9 looked tiles and offsets up again in
  * the write loop through a 12-byte stride. */
-#define NSLOT (DRAW_COUNT + 7)
+#define NSLOT (DRAW_COUNT + 3)
 #define SLOT_EYES DRAW_COUNT
-#define SLOT_SHADOW (DRAW_COUNT + 6)
+#define SLOT_SHADOW (DRAW_COUNT + 2)
 static VDPSprite slot_spr[NSLOT];
 static s16 slot_z[NSLOT];
 
@@ -1323,7 +1306,8 @@ static void draw_fighter(u16 interp, u16 sel_joint, bool ring_on)
                 z += dz - (dz >> 2);
             }
         }
-        if (def->kind >= 5)
+        if (def->kind >= 5 &&
+            (def->off_fwd | def->off_up | def->off_lat))
         {
             /* v10 surface ball: body-frame offset in cm through
              * the per-draw screen basis. Split pecs, abs, traps,
@@ -1339,36 +1323,28 @@ static void draw_fighter(u16 interp, u16 sel_joint, bool ring_on)
                           basis_dz[2] * def->off_lat);
         }
         dia = desired_dia(def->dia, z);
-        if (def->kind == 2)
-        {
-            if (dia < HEAD_DIA_MIN) dia = HEAD_DIA_MIN;
-            tile = (z < FAR_Z) ? head_tile_dark[dia - HEAD_DIA_MIN]
-                               : head_tile[dia - HEAD_DIA_MIN];
-        }
-        else
-            tile = (z < FAR_Z) ? sphere_tile_dark[dia - BALL_DIA_MIN]
+        tile = (z < FAR_Z) ? sphere_tile_dark[dia - BALL_DIA_MIN]
                                : sphere_tile[dia - BALL_DIA_MIN];
         /* Joint balls sort ahead of fill balls: on the T-pose arm
          * scanline the hardware 20 sprite limit otherwise drops
          * the far hand and forearm, fill is expendable, joints
          * are the figure. */
-        set_slot(d, x, y, (s16)(z + (d < 19 ? 96 : 0)),
+        /* V15: plain depth order, no joint bias: with 51 balls the
+         * scanline load is lower and a true painter's order is what
+         * makes the figure read as solid 3D. */
+        set_slot(d, x, y, z,
                  dia_off[dia - BALL_DIA_MIN],
                  dia_size[dia - BALL_DIA_MIN],
-                 TILE_ATTR_FULL(ball_palette(d), TRUE, FALSE, FALSE,
+                 TILE_ATTR_FULL(def->pal, TRUE, FALSE, FALSE,
                            BALL_TILE + tile));
     }
     /* Detail overlays, information first: eyes show facing, belt
      * marks pelvis, teal rings mark hands and feet. Eyes facing
      * away keep their slot and are skipped below. */
     eyes = eyes_variant();
-    add_detail(SLOT_EYES, SB_HEAD, 1, eyes == 255 ? 1 : eyes, 44);
+    add_detail(SLOT_EYES, SB_HEAD, 1, eyes == 255 ? 1 : eyes, 46);
     if (eyes == 255) slot_z[SLOT_EYES] = -32768;
-    add_detail(SLOT_EYES + 1, SB_PELVIS, 2, 0, 42);
-    add_detail(SLOT_EYES + 2, SB_R_HAND, 4, 0, 30);
-    add_detail(SLOT_EYES + 3, SB_L_HAND, 4, 0, 30);
-    add_detail(SLOT_EYES + 4, SB_R_FOOT, 4, 0, 26);
-    add_detail(SLOT_EYES + 5, SB_L_FOOT, 4, 0, 26);
+    add_detail(SLOT_EYES + 1, SB_PELVIS, 2, 0, 40);
     /* Contact shadow: one sprite, 32x16 at normal pelvis height,
      * 16x8 when airborne high (jump apex pelvis about 1.09 in
      * guard units, suplex crouch lower). Sorts behind every ball
@@ -1573,7 +1549,6 @@ static void draw_hud_line(u16 line, u16 sel_joint, u16 turn)
             p = put_s(p, in_playback ? "  PLAYING  " : "  PLAN  ");
             p = put_s(p, cam_preset < 5 ?
                       cam_presets[cam_preset].name : "custom");
-            p = put_time(put_s(p, "  "), plan_frames);
         }
         *p = 0;
         hud_text(0, buf);
@@ -1625,13 +1600,79 @@ static void draw_hud_line(u16 line, u16 sel_joint, u16 turn)
         else
         {
             VDP_setTextPalette(PAL0);
-            VDP_drawTextFill("UD JOINT  LR CAMERA  A/B/C STATE",
+            VDP_drawTextFill("UD JOINT A CONTRACT B EXTEND C HOLD",
                              1, 26, 38);
-            VDP_drawTextFill("START PLAY TURN  MODE VIEW  Y DEBUG",
+            VDP_drawTextFill("LR CAMERA  MODE VIEW  START PLAY",
                              1, 27, 38);
         }
         break;
     }
+}
+
+/* V15 numbered joint list (Dayset: joint navigation was hard to
+ * follow). Rows 4..21, one per joint, cols 1..16:
+ * cursor, number, name, state icon in the state colour. The
+ * selected row is white with a cursor, the rest gray. */
+#define LIST_ROW0 4
+static u16 list_row[16];
+static void draw_joint_row(u16 j, u16 sel_joint)
+{
+    char t[17];
+    u8 st = body.joints[j].state;
+    bool on = j == sel_joint;
+    u16 i, pal = on ? PAL0 : PAL3;
+    const char *n = joint_name[j];
+    t[0] = on ? '>' : ' ';
+    t[1] = (j + 1) >= 10 ? '1' : ' ';
+    t[2] = '0' + (j + 1) % 10;
+    t[3] = ' ';
+    for (i = 4; i < 14; i++)
+    {
+        char c = *n ? *n++ : ' ';
+        t[i] = (c >= 'a' && c <= 'z') ? c - 32 : c;
+    }
+    t[14] = ' ';
+    t[15] = state_icon[st][0];
+    for (i = 0; i < 16; i++)
+        list_row[i] = TILE_ATTR_FULL(i == 15 ? state_pal[st] : pal, TRUE,
+                                     FALSE, FALSE,
+                                     TILE_FONT_INDEX + (t[i] - 32));
+    /* Immediate: list rows are redrawn one or two at a time on a
+     * key press, the shared buffer must not be queued twice. */
+    VDP_setTileMapDataRow(BG_A, list_row, LIST_ROW0 + j, 1, 16, CPU);
+}
+static void draw_joint_list(u16 sel_joint)
+{
+    u16 j;
+    for (j = 0; j < SB_JOINT_COUNT; j++)
+        draw_joint_row(j, sel_joint);
+}
+
+/* V15 title menu, rows 22..24 right of the fighter: start, stats
+ * and bones toggles. Up/Down pick, A/B/C toggle, Start or A on
+ * START GAME begins. */
+#define MENU_ITEMS 3
+static u16 menu_sel;
+static void draw_menu(void)
+{
+    static const char *item[MENU_ITEMS] = { "START GAME", "STATS", "BONES" };
+    bool val[MENU_ITEMS] = { FALSE, debug_hud, show_bones };
+    char buf[16];
+    u16 i;
+    for (i = 0; i < MENU_ITEMS; i++)
+    {
+        char *p = put_s(buf, i == menu_sel ? ">" : " ");
+        p = put_s(p, item[i]);
+        if (i > 0)
+        {
+            while (p < buf + 8) *p++ = ' ';
+            p = put_s(p, val[i] ? "ON" : "OFF");
+        }
+        *p = 0;
+        VDP_setTextPalette(i == menu_sel ? PAL1 : PAL0);
+        VDP_drawTextFill(buf, 27, 22 + i, 12);
+    }
+    VDP_setTextPalette(PAL0);
 }
 
 static void draw_hud(u16 sel_joint, u16 turn)
@@ -1658,9 +1699,12 @@ static void draw_hud(u16 sel_joint, u16 turn)
         VDP_drawTextFill("", 1, 4, 38);
         VDP_drawTextFill("", 1, 26, 38);
         VDP_drawTextFill("", 1, 27, 38);
+        if (debug_hud) draw_hud_line(5, sel_joint, turn);
+        draw_menu();
         return;
     }
     VDP_drawTextFill("", 1, 3, 38);   /* title subtitle */
+    draw_joint_list(sel_joint);
     draw_hud_line(0, sel_joint, turn);
     draw_hud_line(1, sel_joint, turn);
     draw_hud_line(5, sel_joint, turn);
@@ -1816,11 +1860,18 @@ int main(bool hardReset)
          * to cycle presets; the turn then starts on Start release
          * only if Start was not used for the camera. The view eases
          * to every new target, presets included. */
-        if ((pressed & BUTTON_Y) && title)
+        if (title && (pressed & (BUTTON_UP | BUTTON_DOWN)))
         {
-            debug_hud = !debug_hud;
-            if (debug_hud) draw_hud_line(5, sel, turn);
-            else draw_hud(sel, turn);
+            menu_sel = (pressed & BUTTON_DOWN) ? (menu_sel + 1) % MENU_ITEMS
+                : (menu_sel + MENU_ITEMS - 1) % MENU_ITEMS;
+            draw_menu();
+        }
+        if (title && menu_sel > 0 &&
+            (pressed & (BUTTON_A | BUTTON_B | BUTTON_C)))
+        {
+            if (menu_sel == 1) debug_hud = !debug_hud;
+            else show_bones = !show_bones;
+            draw_hud(sel, turn);
         }
         if (pressed & (BUTTON_MODE | BUTTON_Z))
         {
@@ -1873,7 +1924,8 @@ int main(bool hardReset)
             start_used_for_cam = FALSE;
         }
 
-        if (title && (pressed & BUTTON_START))
+        if (title && ((pressed & BUTTON_START) ||
+                      (menu_sel == 0 && (pressed & BUTTON_A))))
         {
             title = FALSE;
             start_used_for_cam = TRUE; /* ignore this Start release */
@@ -1890,15 +1942,16 @@ int main(bool hardReset)
             cam_preset = 1;
             cam_yaw_t = cam_presets[1].yaw;
             cam_pitch = cam_presets[1].pitch;
-            VDP_drawTextFill("", 1, 24, 38);
-            VDP_drawTextFill("", 1, 25, 38);
-            VDP_drawTextFill("", 1, 26, 38);
+            for (play_phase = 22; play_phase < 27; play_phase++)
+                VDP_drawTextFill("", 1, play_phase, 38);
+            play_phase = 0;
             attract_move_shown = 255;
             draw_hud(sel, turn);
         }
         else if (!title && play_steps_left == 0 && pressed)
         {
             bool hud = TRUE;
+            u16 old_sel = sel;
             if (pressed & BUTTON_DOWN)
                 sel = (sel + 1) % SB_JOINT_COUNT;
             else if (pressed & BUTTON_UP)
@@ -1907,12 +1960,6 @@ int main(bool hardReset)
                 sb_body_set_joint_state(&body, sel, SB_CONTRACT);
             else if (pressed & BUTTON_B)
                 sb_body_set_joint_state(&body, sel, SB_EXTEND);
-            else if (pressed & BUTTON_Y)
-            {
-                debug_hud = !debug_hud;
-                draw_hud(sel, turn);
-                hud = FALSE;
-            }
             else if (pressed & BUTTON_X)
             {
                 /* Debug: shove fighter right, zoom/framing test. */
@@ -1927,7 +1974,12 @@ int main(bool hardReset)
             }
             else
                 hud = FALSE;
-            if (hud) draw_hud_line(2, sel, turn);
+            if (hud)
+            {
+                draw_hud_line(1, sel, turn);
+                if (old_sel != sel) draw_joint_row(old_sel, sel);
+                draw_joint_row(sel, sel);
+            }
         }
 
         /* Attract is paced at 30 Hz: an attract frame is close to a
@@ -2023,22 +2075,12 @@ int main(bool hardReset)
             frames_drawn = 0;
             memcpy(prof_show, prof_max, sizeof(prof_max));
             memset(prof_max, 0, sizeof(prof_max));
-            if (!title || debug_hud) draw_hud_line(0, sel, turn);
+            if (!title) draw_hud_line(0, sel, turn);   /* not over the logo */
         }
-        if (title)
-        {
-            /* Blink by state, not by frame number: attract skips
-             * every other loop. */
-            static bool blink;
-            if (blink != !(frame & 32))
-            {
-                blink = !(frame & 32);
-                VDP_drawTextFill(blink ? "PRESS START" : "", 14, 26, 12);
-            }
-        }
-        else if ((frame % 6) == 0)
+        /* V15: the title menu replaced the PRESS START blink. */
+        if (!title && debug_hud && (frame % 6) == 0)
             draw_hud_line(3, sel, turn);    /* clocks, staggered */
-        else if ((frame % 6) == 3)
+        else if (!title && debug_hud && (frame % 6) == 3)
             draw_hud_line(4, sel, turn);
         prof_mark(PH_HD, &t_mark);
         prof_mark(PH_ALL, &t_start);

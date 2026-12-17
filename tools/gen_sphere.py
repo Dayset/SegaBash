@@ -60,31 +60,45 @@ def container(size):
     return 32
 
 
+# V15 shading (Dayset: warrior looked bad). Index 1 is a dark
+# outline so overlapping balls separate, 2..6 a lit diffuse ramp
+# with 2x2 ordered dither between steps (hides banding, the
+# composite blur blends it), 7 a specular highlight. Lambert plus
+# ambient plus Blinn specular, light upper left toward viewer.
+HX, HY, HZ = LX, LY, LZ + 1.0
+_hn = math.sqrt(HX * HX + HY * HY + HZ * HZ)
+HX, HY, HZ = HX / _hn, HY / _hn, HZ / _hn
+BAYER = ((0.25, 0.75), (1.0, 0.5))
+
+
 def shade(x, y, size):
-    r = size / 2.0 - 0.5
+    r = size / 2.0
     c = (size - 1) / 2.0
     dx = (x - c) / r
     dy = (y - c) / r
     d2 = dx * dx + dy * dy
     if d2 > 1.0:
         return 0
+    # 1 px dark rim (0.7 px on tiny balls so they keep a lit core)
+    if math.sqrt(d2) > 1.0 - (1.0 if size >= 9 else 0.7) / r:
+        return 1
     dz = math.sqrt(1.0 - d2)
-    lum = dx * LX + dy * LY + dz * LZ
-    lum = max(0.0, min(1.0, lum))
-    if lum > 0.92:
+    diff = max(0.0, dx * LX + dy * LY + dz * LZ)
+    spec = max(0.0, dx * HX + dy * HY + dz * HZ) ** 40
+    if spec > 0.5:
         return 7
-    return 1 + int(lum * 5.99)
+    lum = 0.04 + 0.96 * diff
+    v = 1.6 + lum * 4.9             # 2..6 continuous, dark terminator
+    base = int(v)
+    # dither only the middle of each step, solid bands between
+    frac = min(1.0, max(0.0, (v - base - 0.5) * 2.2 + 0.5))
+    if frac >= BAYER[y & 1][x & 1]:
+        base += 1
+    return max(2, min(6, base))
 
 
 def sphere_px(size, headband=False):
-    px = [[shade(x, y, size) for x in range(size)] for y in range(size)]
-    if headband:
-        # White stripe across the upper third, following the sphere.
-        for y in range(size):
-            for x in range(size):
-                if px[y][x] and size * 0.30 <= y < size * 0.44:
-                    px[y][x] = 7
-    return px
+    return [[shade(x, y, size) for x in range(size)] for y in range(size)]
 
 
 def ring_px(size):
@@ -125,8 +139,9 @@ def belt_px(size):
     px = [[0] * size for _ in range(size)]
     for y in range(size):
         for x in range(size):
-            if shade(x, y, size) and size * 0.56 <= y < size * 0.72:
-                px[y][x] = 7
+            v = shade(x, y, size)
+            if v and size * 0.56 <= y < size * 0.72:
+                px[y][x] = v   # shaded gold band in PAL3
     return px
 
 
@@ -171,10 +186,6 @@ def main():
         counts["sphere" + suffix] = add_table(
             "sphere_tile" + suffix,
             [(s, tiles_for(sphere_px(s), s, dark)) for s in SIZES])
-        counts["head" + suffix] = add_table(
-            "head_tile" + suffix,
-            [(s, tiles_for(sphere_px(s, headband=True), s, dark))
-             for s in HEAD_SIZES])
     counts["ring"] = add_table(
         "ring_tile", [(s, tiles_for(ring_px(s), s, 0)) for s in RING_SIZES])
     for off, name in ((-1, "eyes_l_tile"), (0, "eyes_c_tile"),
