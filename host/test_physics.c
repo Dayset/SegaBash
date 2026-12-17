@@ -353,6 +353,139 @@ static void test_direction(void)
     CHECK(dev < 15.0, "shin in body sagittal plane (dev %.1f deg)", dev);
 }
 
+
+/* --- v6 lateral tests: pec and glute ------------------------------ */
+
+static void test_pec_glute(void)
+{
+    sb_body b;
+    int i;
+    double x0, z0, dx, dz, centre0, centre1;
+
+    printf("lateral test: pec/glute frontal hinges, zero gravity, "
+           "pinned torso\n");
+
+    /* Pec contract from guard: right elbow must travel toward the
+     * centreline (chest z), in its frontal plane (small forward
+     * travel), not swing forward or back. */
+    sb_body_init(&b); b.gravity_step = 0;
+    sb_body_set_all_joint_states(&b, SB_RELAX);
+    pin_torso(&b);
+    x0 = fx2d(b.points[SB_R_ELBOW].x); z0 = fx2d(b.points[SB_R_ELBOW].z);
+    centre0 = fabs(z0 - fx2d(b.points[SB_CHEST].z));
+    sb_body_set_joint_state(&b, SB_J_R_PEC, SB_CONTRACT);
+    for (i = 0; i < 90; i++) sb_body_step(&b);
+    dx = fx2d(b.points[SB_R_ELBOW].x) - x0;
+    dz = fx2d(b.points[SB_R_ELBOW].z) - z0;
+    centre1 = fabs(fx2d(b.points[SB_R_ELBOW].z) -
+                   fx2d(b.points[SB_CHEST].z));
+    printf("  pec contract: elbow dx %.3f dz %.3f, centre dist "
+           "%.3f -> %.3f\n", dx, dz, centre0, centre1);
+    CHECK(centre1 < centre0 - 0.10,
+          "elbow adducted toward centreline (%.3f -> %.3f)",
+          centre0, centre1);
+    CHECK(fabs(dx) < 0.5 * fabs(dz),
+          "frontal plane kept, forward travel small (dx %.3f vs dz %.3f)",
+          dx, dz);
+
+    /* Pec extend from guard: elbow abducts out to the side. */
+    sb_body_init(&b); b.gravity_step = 0;
+    sb_body_set_all_joint_states(&b, SB_RELAX);
+    pin_torso(&b);
+    z0 = fx2d(b.points[SB_R_ELBOW].z);
+    centre0 = fabs(z0 - fx2d(b.points[SB_CHEST].z));
+    sb_body_set_joint_state(&b, SB_J_R_PEC, SB_EXTEND);
+    for (i = 0; i < 90; i++) sb_body_step(&b);
+    dz = fx2d(b.points[SB_R_ELBOW].z) - z0;
+    centre1 = fabs(fx2d(b.points[SB_R_ELBOW].z) -
+                   fx2d(b.points[SB_CHEST].z));
+    printf("  pec extend: elbow dz %.3f, centre dist %.3f -> %.3f\n",
+           dz, centre0, centre1);
+    CHECK(centre1 > centre0 + 0.08,
+          "elbow abducted outward (%.3f -> %.3f)", centre0, centre1);
+
+    /* Pec contract while shoulder holds: the paired hold must not
+     * fight adduction. This is the actual gameplay case, default
+     * state is hold everywhere. */
+    sb_body_init(&b); b.gravity_step = 0;
+    sb_body_set_all_joint_states(&b, SB_HOLD);
+    pin_torso(&b);
+    centre0 = fabs(fx2d(b.points[SB_R_ELBOW].z) -
+                   fx2d(b.points[SB_CHEST].z));
+    sb_body_set_joint_state(&b, SB_J_R_PEC, SB_CONTRACT);
+    for (i = 0; i < 90; i++) sb_body_step(&b);
+    centre1 = fabs(fx2d(b.points[SB_R_ELBOW].z) -
+                   fx2d(b.points[SB_CHEST].z));
+    printf("  pec contract, shoulder hold: centre dist %.3f -> %.3f\n",
+           centre0, centre1);
+    CHECK(centre1 < centre0 - 0.08,
+          "adduction works against shoulder hold (%.3f -> %.3f)",
+          centre0, centre1);
+
+    /* Glute contract: right knee toward centreline (pelvis z). */
+    sb_body_init(&b); b.gravity_step = 0;
+    sb_body_set_all_joint_states(&b, SB_RELAX);
+    pin_torso(&b);
+    x0 = fx2d(b.points[SB_R_KNEE].x); z0 = fx2d(b.points[SB_R_KNEE].z);
+    centre0 = fabs(z0 - fx2d(b.points[SB_PELVIS].z));
+    sb_body_set_joint_state(&b, SB_J_R_GLUTE, SB_CONTRACT);
+    for (i = 0; i < 90; i++) sb_body_step(&b);
+    dx = fx2d(b.points[SB_R_KNEE].x) - x0;
+    dz = fx2d(b.points[SB_R_KNEE].z) - z0;
+    centre1 = fabs(fx2d(b.points[SB_R_KNEE].z) -
+                   fx2d(b.points[SB_PELVIS].z));
+    printf("  glute contract: knee dx %.3f dz %.3f, centre dist "
+           "%.3f -> %.3f\n", dx, dz, centre0, centre1);
+    CHECK(centre1 < centre0 - 0.05,
+          "knee adducted toward centreline (%.3f -> %.3f)",
+          centre0, centre1);
+    CHECK(fabs(dx) < 0.5 * fabs(dz),
+          "frontal plane kept, forward travel small (dx %.3f vs dz %.3f)",
+          dx, dz);
+
+    /* Glute extend: knee abducts out to the side. */
+    sb_body_init(&b); b.gravity_step = 0;
+    sb_body_set_all_joint_states(&b, SB_RELAX);
+    pin_torso(&b);
+    centre0 = fabs(fx2d(b.points[SB_R_KNEE].z) -
+                   fx2d(b.points[SB_PELVIS].z));
+    sb_body_set_joint_state(&b, SB_J_R_GLUTE, SB_EXTEND);
+    for (i = 0; i < 90; i++) sb_body_step(&b);
+    centre1 = fabs(fx2d(b.points[SB_R_KNEE].z) -
+                   fx2d(b.points[SB_PELVIS].z));
+    printf("  glute extend: centre dist %.3f -> %.3f\n", centre0, centre1);
+    CHECK(centre1 > centre0 + 0.08,
+          "knee abducted outward (%.3f -> %.3f)", centre0, centre1);
+
+    /* Rotated body, facing +Z: pec contract must still adduct
+     * relative to the body. Lateral is now world X, right elbow
+     * starts at x +0.300, centreline x is chest x. */
+    sb_body_init(&b); b.gravity_step = 0;
+    for (i = 0; i < SB_POINT_COUNT; i++) {
+        sb_point *pt = &b.points[i];
+        fx ox = pt->x, oz = pt->z;
+        pt->x = -oz; pt->z = ox; pt->px = pt->x; pt->pz = pt->z;
+    }
+    sb_body_set_all_joint_states(&b, SB_RELAX);
+    pin_torso(&b);
+    x0 = fx2d(b.points[SB_R_ELBOW].x); z0 = fx2d(b.points[SB_R_ELBOW].z);
+    centre0 = fabs(x0 - fx2d(b.points[SB_CHEST].x));
+    sb_body_set_joint_state(&b, SB_J_R_PEC, SB_CONTRACT);
+    for (i = 0; i < 90; i++) sb_body_step(&b);
+    dx = fx2d(b.points[SB_R_ELBOW].x) - x0;
+    dz = fx2d(b.points[SB_R_ELBOW].z) - z0;
+    centre1 = fabs(fx2d(b.points[SB_R_ELBOW].x) -
+                   fx2d(b.points[SB_CHEST].x));
+    printf("  rotated body pec contract: elbow dx %.3f dz %.3f, "
+           "centre dist %.3f -> %.3f\n", dx, dz, centre0, centre1);
+    CHECK(centre1 < centre0 - 0.10,
+          "elbow adducted vs body frame (%.3f -> %.3f)",
+          centre0, centre1);
+    CHECK(fabs(dz) < 0.5 * fabs(dx),
+          "forward travel small (dz %.3f vs dx %.3f)", dz, dx);
+    CHECK(all_finite_and_bounded(&b, 20.0), "all points finite and bounded");
+}
+
 static void test_demo_pose(void)
 {
     /* Mirror the ROM attract script and ROM solver config (2x1):
@@ -444,6 +577,7 @@ int main(void)
     test_contract();
     test_extend_shoulder();
     test_direction();
+    test_pec_glute();
     test_demo_pose();
     test_performance();
     printf("\n%s (%d failure%s)\n",

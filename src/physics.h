@@ -55,19 +55,30 @@ enum {
     SB_POINT_COUNT
 };
 
-/* Joints with a state. Every joint is a hinge whose axis is the
- * body lateral axis (see frame_lat below): knees, elbows, ankles and
- * wrists bend in the sagittal plane, hips and shoulders raise and
- * lower in the sagittal plane, neck and abs lean forward and back.
- * Lateral moves (Toribash pec and glute) are out of scope. */
+/* Joints with a state, 18 of Toribash's 20 (chest and lumbar
+ * torso rotation missing). Sagittal joints hinge on the body
+ * lateral axis: knees, elbows, ankles and wrists bend in the
+ * sagittal plane, hips and shoulders raise and lower in the
+ * sagittal plane, neck and abs lean forward and back. Pec and
+ * glute joints hinge on the body facing axis and move the limb
+ * in the frontal plane: pec contract adducts the arm across the
+ * chest, extend abducts it out to the side; glute does the same
+ * for the leg. Shoulder/pec and hip/glute are pairs sharing one
+ * child segment, two degrees of freedom at one ball joint. */
 enum {
     SB_J_NECK = 0,
     SB_J_ABS,
-    SB_J_R_SHOULDER, SB_J_R_ELBOW, SB_J_R_WRIST,
-    SB_J_L_SHOULDER, SB_J_L_ELBOW, SB_J_L_WRIST,
-    SB_J_R_HIP, SB_J_R_KNEE, SB_J_R_ANKLE,
-    SB_J_L_HIP, SB_J_L_KNEE, SB_J_L_ANKLE,
+    SB_J_R_PEC, SB_J_R_SHOULDER, SB_J_R_ELBOW, SB_J_R_WRIST,
+    SB_J_L_PEC, SB_J_L_SHOULDER, SB_J_L_ELBOW, SB_J_L_WRIST,
+    SB_J_R_GLUTE, SB_J_R_HIP, SB_J_R_KNEE, SB_J_R_ANKLE,
+    SB_J_L_GLUTE, SB_J_L_HIP, SB_J_L_KNEE, SB_J_L_ANKLE,
     SB_JOINT_COUNT
+};
+
+/* Hinge axis choice per joint, table-driven in physics.c. */
+enum {
+    SB_AXIS_LAT = 0,   /* body lateral: sagittal bend plane */
+    SB_AXIS_FWD = 1    /* body facing: frontal bend plane */
 };
 
 enum {
@@ -109,14 +120,24 @@ typedef struct {
     fx seg_a_len;      /* rest length a..j, for angle target */
     fx seg_b_len;      /* rest length j..b */
     fx strength;       /* stiffness of the muscle constraint */
+    fx share_a;        /* precomputed inverse-mass share for point a:
+                          torso-anchored muscles (pec, shoulder) must
+                          not yank the chest/pelvis with a half share */
     int16_t plane_offset8; /* rest (b-j) component along hinge axis,
-                          8.8: the sagittal plane this joint bends
-                          in, offset from the joint point, body
-                          frame. Stored as int16, not fx: reading
+                          8.8: the plane this joint bends in, offset
+                          from the joint point, body frame. For
+                          sagittal joints this is the lateral offset
+                          of the limb's own sagittal plane; for pec
+                          and glute it is the forward offset of the
+                          frontal plane, so the limb adducts at its
+                          rest depth and is not pulled through the
+                          torso. Stored as int16, not fx: reading
                           fx>>8 lets the compiler emit a word load
                           at an odd address, which traps on 68000
                           (measured ADDRESS ERROR in v4 ROM). */
-    int16_t plane_pad;
+    uint8_t axis;      /* SB_AXIS_LAT or SB_AXIS_FWD */
+    int8_t pair;       /* paired joint sharing this child segment
+                          (shoulder<->pec, hip<->glute), or -1 */
 } sb_joint;
 
 typedef struct {
@@ -127,8 +148,9 @@ typedef struct {
     /* Body frame, recomputed each substep from torso points:
      * up = pelvis->chest, lat = right shoulder->left shoulder
      * orthogonalised against up, fwd = up x lat. Hinge axes are
-     * frame_lat, so bend direction follows the body when it
-     * rotates or falls, not the world. Unit vectors, fx. */
+     * frame_lat for sagittal joints, frame_fwd for pec/glute, so
+     * bend direction follows the body when it rotates or falls,
+     * not the world. Unit vectors, fx. */
     fx frame_fwd[3];
     fx frame_up[3];
     fx frame_lat[3];

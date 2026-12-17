@@ -15,7 +15,7 @@ is sandbox plus scripted opponent unless that scope changes.
   tools/setup-toolchain.sh. Details and traps: docs/toolchain.md.
 - Hello ROM: sphere sprites on screen in BlastEm, reproducible build,
   MD5 recorded in chat and commit history.
-- Physics core: fixed-point Verlet ragdoll, 21 points, 14 joints,
+- Physics core: fixed-point Verlet ragdoll, 21 points, 18 joints,
   deterministic, host tests pass. host/README.md.
 
 ## In progress
@@ -77,9 +77,9 @@ is sandbox plus scripted opponent unless that scope changes.
 ## Replay storage
 
 A replay is inputs, not video. Deterministic sim means storing joint
-states per turn replays the match exactly: 14 joints x 2 bits = 4
-bytes per fighter per turn, 8 bytes both fighters, a 100-turn match
-is about 800 bytes plus a small header (mode, seed, version).
+states per turn replays the match exactly: 18 joints x 2 bits = 5
+bytes per fighter per turn, 10 bytes both fighters, a 100-turn match
+is about 1000 bytes plus a small header (mode, seed, version).
 
 Storage tiers, in order:
 1. Work RAM: last match replay during the session, free.

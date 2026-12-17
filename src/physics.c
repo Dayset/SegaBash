@@ -14,7 +14,7 @@ typedef __UINT64_TYPE__ uint64_t;
 
 /* 16-bit multiply: emits muls.w on the 68000. A 32-bit multiply
  * is a library call measured at about 1500 cycles in the spike. */
-static int32_t mul16(int16_t a, int16_t b)
+static __attribute__((always_inline)) inline int32_t mul16(int16_t a, int16_t b)
 {
     return (int32_t)a * b;
 }
@@ -230,19 +230,32 @@ static const bone_def bone_defs[] = {
  *    target captured when hold was set; relax applies no muscle,
  *    only the min/max angle limits. Distances are permille of the
  *    neutral pose distance a..b, measured at init.
- * 2. Bend plane: the child segment is kept in the sagittal plane
- *    through the joint point, perpendicular to the hinge axis.
- *    The axis is the body lateral axis (frame_lat, recomputed each
- *    substep from the torso), and each joint keeps its rest lateral
- *    offset along that axis, so a knee bends backward relative to
- *    the body even when the body has rotated or fallen. Firm plane
- *    for hold/contract/extend, soft plane for relax.
+ * 2. Bend plane: the child segment is kept in the plane through
+ *    the joint point perpendicular to the hinge axis. Sagittal
+ *    joints hinge on the body lateral axis and keep their rest
+ *    lateral offset, so a knee bends backward relative to the body
+ *    even when the body has rotated or fallen. Pec and glute
+ *    joints hinge on the body facing axis and keep their rest
+ *    forward offset, so the limb adducts and abducts in its
+ *    frontal plane at rest depth, not through the torso. Firm
+ *    plane for hold/contract/extend, soft plane for relax.
  *
- * Axis table, all joints: axis = body lateral. Neck and abs lean
- * forward/back, shoulders and hips raise/lower forward, elbows and
- * knees fold in plane, wrists and ankles flex in plane. Lateral
- * pec/glute motion is out of scope, shoulder and hip are hinges
- * here, not ball joints.
+ * Axis table: neck, abs, shoulder, elbow, wrist, hip, knee, ankle
+ * axis = body lateral (sagittal). Pec and glute axis = body facing
+ * (frontal). Shoulder raises and lowers the arm, pec adducts it
+ * across the chest and abducts it back out, exactly the Toribash
+ * split; hip and glute do the same for the leg. Chest and lumbar
+ * torso rotation are the two Toribash joints still missing.
+ *
+ * Paired joints: shoulder/pec and hip/glute share one child
+ * segment, two degrees of freedom at one ball joint. Two firm
+ * planes would intersect in a vertical line and lock the limb, and
+ * each distance muscle changes the other's measured distance, so
+ * while one of a pair is driven (contract/extend) the partner's
+ * plane offset and, if held, its distance target track the current
+ * position instead of fighting (see sb_body_step). Hold therefore
+ * means hold your own angle while your partner moves, which is
+ * what Toribash players expect.
  *
  * The distance muscle alone (v3 and earlier) controlled bend
  * amount but not bend plane: direction was emergent from gravity
@@ -250,6 +263,8 @@ static const bone_def bone_defs[] = {
  * constraint is what makes direction principled and deterministic. */
 typedef struct {
     uint8_t a, j, b;
+    uint8_t axis;               /* SB_AXIS_LAT or SB_AXIS_FWD */
+    int8_t pair;                /* paired joint index, or -1 */
     int16_t min_permille, max_permille;
     int16_t contract_permille, extend_permille;
     int16_t rate_permille;      /* target travel per step */
@@ -258,27 +273,60 @@ typedef struct {
 
 static const joint_def joint_defs[SB_JOINT_COUNT] = {
     /* neck: contract tucks head forward/down */
-    { SB_CHEST, SB_NECK, SB_HEAD,        800, 1030,  880, 1000, 10, 450 },
+    { SB_CHEST, SB_NECK, SB_HEAD, SB_AXIS_LAT, -1,
+      800, 1030,  880, 1000, 10, 450 },
     /* abs: contract leans torso forward */
-    { SB_CHEST, SB_LUMBAR, SB_PELVIS,    800, 1030,  860, 1010, 10, 550 },
-    /* shoulders: contract raises arm forward (elbow away from pelvis) */
-    { SB_PELVIS, SB_R_SHOULDER, SB_R_ELBOW, 850, 1650, 1500, 950, 16, 500 },
-    /* elbows: contract folds forearm */
-    { SB_R_SHOULDER, SB_R_ELBOW, SB_R_WRIST, 580, 1030, 620, 1010, 12, 650 },
-    /* wrists */
-    { SB_R_ELBOW, SB_R_WRIST, SB_R_HAND, 720, 1010,  800, 1000, 12, 350 },
-    { SB_PELVIS, SB_L_SHOULDER, SB_L_ELBOW, 850, 1650, 1500, 950, 16, 500 },
-    { SB_L_SHOULDER, SB_L_ELBOW, SB_L_WRIST, 580, 1030, 620, 1010, 12, 650 },
-    { SB_L_ELBOW, SB_L_WRIST, SB_L_HAND, 720, 1010,  800, 1000, 12, 350 },
-    /* hips: contract raises thigh forward (knee toward lumbar) */
-    { SB_LUMBAR, SB_R_HIP, SB_R_KNEE,    680, 1060,  760, 1030, 10, 550 },
-    /* knees: contract folds shin back */
-    { SB_R_HIP, SB_R_KNEE, SB_R_ANKLE,   580, 1030,  640, 1010, 12, 550 },
-    /* ankles: contract lifts toes */
-    { SB_R_KNEE, SB_R_ANKLE, SB_R_FOOT,  760, 1060,  840, 1030, 12, 400 },
-    { SB_LUMBAR, SB_L_HIP, SB_L_KNEE,    680, 1060,  760, 1030, 10, 550 },
-    { SB_L_HIP, SB_L_KNEE, SB_L_ANKLE,   580, 1030,  640, 1010, 12, 550 },
-    { SB_L_KNEE, SB_L_ANKLE, SB_L_FOOT,  760, 1060,  840, 1030, 12, 400 }
+    { SB_CHEST, SB_LUMBAR, SB_PELVIS, SB_AXIS_LAT, -1,
+      800, 1030,  860, 1010, 10, 550 },
+    /* R pec: contract adducts elbow across chest (chest-elbow
+     * distance shrinks), extend abducts out to the side. Limits
+     * stop the arm crossing the centreline far or hyperextending
+     * behind the back; self-collision keeps elbow out of chest. */
+    { SB_CHEST, SB_R_SHOULDER, SB_R_ELBOW, SB_AXIS_FWD, SB_J_R_SHOULDER,
+      580, 1350,  620, 1250, 14, 500 },
+    /* R shoulder: contract raises arm forward (elbow away from pelvis) */
+    { SB_PELVIS, SB_R_SHOULDER, SB_R_ELBOW, SB_AXIS_LAT, SB_J_R_PEC,
+      850, 1650, 1500,  950, 16, 500 },
+    /* R elbow: contract folds forearm */
+    { SB_R_SHOULDER, SB_R_ELBOW, SB_R_WRIST, SB_AXIS_LAT, -1,
+      580, 1030,  640, 1010, 12, 650 },
+    /* R wrist */
+    { SB_R_ELBOW, SB_R_WRIST, SB_R_HAND, SB_AXIS_LAT, -1,
+      720, 1010,  800, 1000, 12, 350 },
+    /* L pec, L shoulder, L elbow, L wrist: mirror of right */
+    { SB_CHEST, SB_L_SHOULDER, SB_L_ELBOW, SB_AXIS_FWD, SB_J_L_SHOULDER,
+      580, 1350,  620, 1250, 14, 500 },
+    { SB_PELVIS, SB_L_SHOULDER, SB_L_ELBOW, SB_AXIS_LAT, SB_J_L_PEC,
+      850, 1650, 1500,  950, 16, 500 },
+    { SB_L_SHOULDER, SB_L_ELBOW, SB_L_WRIST, SB_AXIS_LAT, -1,
+      580, 1030,  640, 1010, 12, 650 },
+    { SB_L_ELBOW, SB_L_WRIST, SB_L_HAND, SB_AXIS_LAT, -1,
+      720, 1010,  800, 1000, 12, 350 },
+    /* R glute: contract adducts knee toward centreline, extend
+     * abducts out to the side. Actuator measured from the opposite
+     * hip: pelvis-to-knee distance barely changes under adduction
+     * (thigh points down), opposite-hip distance changes about
+     * three times as much per unit of lateral travel. */
+    { SB_L_HIP, SB_R_HIP, SB_R_KNEE, SB_AXIS_FWD, SB_J_R_HIP,
+      860, 1280,  900, 1200, 12, 500 },
+    /* R hip: contract raises thigh forward (knee toward lumbar) */
+    { SB_LUMBAR, SB_R_HIP, SB_R_KNEE, SB_AXIS_LAT, SB_J_R_GLUTE,
+      680, 1060,  760, 1030, 10, 550 },
+    /* R knee: contract folds shin back */
+    { SB_R_HIP, SB_R_KNEE, SB_R_ANKLE, SB_AXIS_LAT, -1,
+      580, 1030,  640, 1010, 12, 550 },
+    /* R ankle: contract lifts toes */
+    { SB_R_KNEE, SB_R_ANKLE, SB_R_FOOT, SB_AXIS_LAT, -1,
+      760, 1060,  840, 1030, 12, 400 },
+    /* L glute, L hip, L knee, L ankle: mirror of right */
+    { SB_R_HIP, SB_L_HIP, SB_L_KNEE, SB_AXIS_FWD, SB_J_L_HIP,
+      860, 1280,  900, 1200, 12, 500 },
+    { SB_LUMBAR, SB_L_HIP, SB_L_KNEE, SB_AXIS_LAT, SB_J_L_GLUTE,
+      680, 1060,  760, 1030, 10, 550 },
+    { SB_L_HIP, SB_L_KNEE, SB_L_ANKLE, SB_AXIS_LAT, -1,
+      580, 1030,  640, 1010, 12, 550 },
+    { SB_L_KNEE, SB_L_ANKLE, SB_L_FOOT, SB_AXIS_LAT, -1,
+      760, 1060,  840, 1030, 12, 400 }
 };
 
 /* ------------------------------------------------------------------ */
@@ -290,13 +338,15 @@ static const joint_def joint_defs[SB_JOINT_COUNT] = {
  * leaving out unchanged, so a collapsed torso keeps the last
  * sane frame instead of snapping to garbage. */
 static int32_t isqrt32(uint32_t n);
+static int16_t isqrt16(uint16_t n);
 static int normalize3(fx dx, fx dy, fx dz, fx out[3])
 {
     int16_t x = (int16_t)(dx >> 8);
     int16_t y = (int16_t)(dy >> 8);
     int16_t z = (int16_t)(dz >> 8);
     int32_t len2 = mul16(x, x) + mul16(y, y) + mul16(z, z);
-    int16_t len = (int16_t)isqrt32((uint32_t)len2);
+    int16_t len = (len2 < 65536) ? isqrt16((uint16_t)len2)
+                                 : (int16_t)isqrt32((uint32_t)len2);
     if (len < 16) return 0; /* under 1/16 unit: no direction */
     out[0] = (fx)(div32_16((int32_t)x << 8, len) << 8);
     out[1] = (fx)(div32_16((int32_t)y << 8, len) << 8);
@@ -403,12 +453,19 @@ void sb_body_init(sb_body *body)
         jt->seg_a_len = sb_point_distance(body, d->a, d->j);
         jt->seg_b_len = sb_point_distance(body, d->j, d->b);
         jt->strength = permille_of(FX_ONE, d->strength_permille);
+        jt->axis = d->axis;
+        jt->pair = d->pair;
+        jt->share_a = fx_div(body->points[d->a].inv_mass,
+                             body->points[d->a].inv_mass +
+                             body->points[d->b].inv_mass);
     }
 
     /* Body frame at rest, then each joint's bend-plane offset:
-     * the child segment's rest component along the hinge axis.
+     * the child segment's rest component along its hinge axis.
      * Keeping this offset (instead of forcing zero) preserves the
-     * limb's own sagittal plane, offset from the torso centre. */
+     * limb's own bend plane: sagittal plane offset laterally from
+     * the torso centre, frontal plane offset forward at rest
+     * depth for pec and glute. */
     body->frame_fwd[0] = FX_ONE; body->frame_fwd[1] = 0; body->frame_fwd[2] = 0;
     body->frame_up[0] = 0; body->frame_up[1] = FX_ONE; body->frame_up[2] = 0;
     body->frame_lat[0] = 0; body->frame_lat[1] = 0; body->frame_lat[2] = FX_ONE;
@@ -417,9 +474,10 @@ void sb_body_init(sb_body *body)
         sb_joint *jt = &body->joints[i];
         const sb_point *j = &body->points[jt->j];
         const sb_point *b = &body->points[jt->b];
-        jt->plane_offset8 = (int16_t)(dot3(body->frame_lat,
+        const fx *axis = (jt->axis == SB_AXIS_FWD) ? body->frame_fwd
+                                                   : body->frame_lat;
+        jt->plane_offset8 = (int16_t)(dot3(axis,
                                 b->x - j->x, b->y - j->y, b->z - j->z) >> 8);
-        jt->plane_pad = 0;
     }
 
     /* g = 9.8 units/s^2, dt = 1/60 s: g*dt*dt = 0.002722 units. */
@@ -445,8 +503,17 @@ void sb_body_set_joint_state(sb_body *body, int joint, int state)
     if (joint < 0 || joint >= SB_JOINT_COUNT) return;
     jt = &body->joints[joint];
     if (state == SB_HOLD) {
-        /* Hold captures the current bend as the target. */
+        /* Hold captures the current bend as the target, distance
+         * and bend plane alike, so holding after a pec adduction
+         * holds the arm across the chest instead of snapping the
+         * plane back to its rest offset. Frame is last step's. */
+        const fx *axis = (jt->axis == SB_AXIS_FWD) ? body->frame_fwd
+                                                   : body->frame_lat;
+        const sb_point *j = &body->points[jt->j];
+        const sb_point *b = &body->points[jt->b];
         jt->dist_target = sb_point_distance(body, jt->a, jt->b);
+        jt->plane_offset8 = (int16_t)(dot3(axis,
+                                b->x - j->x, b->y - j->y, b->z - j->z) >> 8);
     }
     jt->state = (uint8_t)state;
 }
@@ -478,6 +545,28 @@ void sb_body_set_pinned(sb_body *body, int point, int pinned)
  * 1500 and 4500 cycles; muls.w and divs.w are single instructions.
  * This was the difference between 3 and a playable number of
  * physics steps per second in the ROM spike. */
+/* Exact floor sqrt, 16-bit fast path: most constraint distances
+ * are under 1 unit, dist2 under 65536 in 8.8, and the 32-bit loop
+ * is 16 iterations of 32-bit ops on the 68000. Same result as
+ * isqrt32, dynamics unchanged. Added in v6 after pec/glute joints
+ * dropped ROM physics from 8 to 6 pair-steps/s. */
+static __attribute__((always_inline)) inline int16_t isqrt16(uint16_t n)
+{
+    uint16_t root = 0;
+    uint16_t bit = (uint16_t)1 << 14;
+    while (bit > n) bit >>= 2;
+    while (bit != 0) {
+        if (n >= root + bit) {
+            n = (uint16_t)(n - (root + bit));
+            root = (uint16_t)((root >> 1) + bit);
+        } else {
+            root >>= 1;
+        }
+        bit >>= 2;
+    }
+    return (int16_t)root;
+}
+
 static int32_t isqrt32(uint32_t n)
 {
     uint32_t root = 0;
@@ -495,7 +584,7 @@ static int32_t isqrt32(uint32_t n)
     return (int32_t)root;
 }
 
-static int16_t rshift8_round(int32_t v)
+static __attribute__((always_inline)) inline int16_t rshift8_round(int32_t v)
 {
     return (int16_t)((v >= 0) ? ((v + 128) >> 8) : -(((-v) + 128) >> 8));
 }
@@ -513,14 +602,24 @@ static void solve_distance(sb_body *body, int ia, int ib, fx target,
     dy = (int16_t)((b->y - a->y) >> 8);
     dz = (int16_t)((b->z - a->z) >> 8);
     dist2 = mul16(dx, dx) + mul16(dy, dy) + mul16(dz, dz);
-    dist = (int16_t)isqrt32((uint32_t)dist2);
-    if (dist == 0) return;
-    /* Skip tiny errors: most braces are already satisfied most
-     * passes, and the division below is the expensive part. */
+    /* Skip tiny errors before isqrt: most braces and held muscles
+     * are already satisfied most passes. Bounds are exactly
+     * equivalent to the old post-isqrt skip |dist-target8| <= 1,
+     * i.e. floor(sqrt(dist2)) in [target8-1, target8+1] means
+     * dist2 in [(target8-1)^2, (target8+2)^2), so dynamics are
+     * bit-identical. Approximate tolerances were tried in v6 and
+     * wrecked plane deviation or drift; solver is sensitive. */
     {
-        int16_t err8 = (int16_t)(dist - (target >> 8));
-        if (err8 >= -1 && err8 <= 1) return;
+        int16_t target8 = (int16_t)(target >> 8);
+        int32_t lo = (target8 > 0) ?
+            mul16((int16_t)(target8 - 1), (int16_t)(target8 - 1)) : 0;
+        int32_t hi = mul16((int16_t)(target8 + 2),
+                           (int16_t)(target8 + 2));
+        if (dist2 >= lo && dist2 < hi) return;
     }
+    dist = (dist2 < 65536) ? isqrt16((uint16_t)dist2)
+                           : (int16_t)isqrt32((uint32_t)dist2);
+    if (dist == 0) return;
 
     /* diff = (dist - target) / dist * stiffness, all 8.8. */
     diff = (int16_t)div32_16(((int32_t)dist - (target >> 8)) << 8, dist);
@@ -546,12 +645,13 @@ static void solve_distance(sb_body *body, int ia, int ib, fx target,
 }
 
 /* Hinge bend-plane constraint. The child point b is pulled toward
- * the sagittal plane through joint point j: its component along
- * the hinge axis (body lateral) must equal the joint's rest
- * offset. Correction is along the axis only, split between b and
- * j by fixed shares, pinned points do not move. This is the
- * constraint that gives joints a direction: the distance muscle
- * decides how much bend, this decides which way. */
+ * the bend plane through joint point j: its component along the
+ * hinge axis (body lateral for sagittal joints, body facing for
+ * pec and glute) must equal the joint's plane offset. Correction
+ * is along the axis only, split between b and j by fixed shares,
+ * pinned points do not move. This is the constraint that gives
+ * joints a direction: the distance muscle decides how much bend,
+ * this decides which way. */
 static void solve_hinge_plane(sb_body *body, const sb_joint *jt)
 {
     sb_point *j = &body->points[jt->j];
@@ -562,9 +662,13 @@ static void solve_hinge_plane(sb_body *body, const sb_joint *jt)
     /* 8.8 arithmetic, 16-bit operands: the fx form measured
      * physics 8 to 6 pair-steps/s in ROM. Axis and delta in 8.8,
      * err in 8.8 units, correction back to fx at apply time. */
-    ax = (int16_t)(body->frame_lat[0] >> 8);
-    ay = (int16_t)(body->frame_lat[1] >> 8);
-    az = (int16_t)(body->frame_lat[2] >> 8);
+    {
+        const fx *axis = (jt->axis == SB_AXIS_FWD) ? body->frame_fwd
+                                                   : body->frame_lat;
+        ax = (int16_t)(axis[0] >> 8);
+        ay = (int16_t)(axis[1] >> 8);
+        az = (int16_t)(axis[2] >> 8);
+    }
     dx = (int16_t)((b->x - j->x) >> 8);
     dy = (int16_t)((b->y - j->y) >> 8);
     dz = (int16_t)((b->z - j->z) >> 8);
@@ -621,7 +725,7 @@ static void ground_clamp(sb_body *body)
     }
 }
 
-static void body_substep(sb_body *body)
+static void body_substep(sb_body *body, int sub)
 {
     int i, pass;
 
@@ -657,23 +761,29 @@ static void body_substep(sb_body *body)
                 /* Angle actuator: distance muscle for bend amount.
                  * Bend plane is solve_hinge_plane below. */
                 solve_distance(body, jt->a, jt->b, jt->dist_target,
-                               jt->strength, FX_ONE / 2);
+                               jt->strength, jt->share_a);
             } else {
                 /* Relaxed: only enforce angle limits. */
                 fx d = sb_point_distance(body, jt->a, jt->b);
                 if (d < jt->dist_min)
                     solve_distance(body, jt->a, jt->b, jt->dist_min,
-                                   FX_ONE / 2, FX_ONE / 2);
+                                   FX_ONE / 2, jt->share_a);
                 else if (d > jt->dist_max)
                     solve_distance(body, jt->a, jt->b, jt->dist_max,
-                                   FX_ONE / 2, FX_ONE / 2);
+                                   FX_ONE / 2, jt->share_a);
             }
         }
         ground_clamp(body);
     }
 
     /* Bend planes once per substep, after distance relaxation:
-     * direction projection, not another relaxation fighter. */
+     * direction projection, not another relaxation fighter.
+     * Alternate-substep planes were tried in v6 to recover ROM
+     * physics rate and failed direction tests (elbow plane
+     * deviation 15 to 17 deg, glute forward travel), so planes
+     * stay every substep and the rate is recovered in
+     * solve_distance instead. */
+    (void)sub;
     for (i = 0; i < SB_JOINT_COUNT; i++)
         solve_hinge_plane(body, &body->joints[i]);
 
@@ -769,8 +879,33 @@ void sb_body_step(sb_body *body)
      * in ROM; torso orientation changes little within one step,
      * and direction tests are unchanged at this rate. */
     compute_frame(body);
+    /* Paired joints (shoulder/pec, hip/glute): while one is driven,
+     * the partner must not fight it. The partner's plane offset
+     * tracks the current child position, and a held partner's
+     * distance target tracks too, so hold keeps its own angle
+     * while the partner moves the limb in the other plane. Without
+     * this, two firm planes intersect in a vertical line and lock
+     * the limb, and each muscle undoes the other's travel. */
+    for (i = 0; i < SB_JOINT_COUNT; i++) {
+        const sb_joint *jt = &body->joints[i];
+        sb_joint *partner;
+        const fx *axis;
+        const sb_point *j, *b;
+        if (jt->pair < 0) continue;
+        if (jt->state != SB_CONTRACT && jt->state != SB_EXTEND) continue;
+        partner = &body->joints[(int)jt->pair];
+        axis = (partner->axis == SB_AXIS_FWD) ? body->frame_fwd
+                                              : body->frame_lat;
+        j = &body->points[partner->j];
+        b = &body->points[partner->b];
+        partner->plane_offset8 = (int16_t)(dot3(axis,
+                                b->x - j->x, b->y - j->y, b->z - j->z) >> 8);
+        if (partner->state == SB_HOLD)
+            partner->dist_target = sb_point_distance(body, partner->a,
+                                                     partner->b);
+    }
     for (sub = 0; sub < body->substeps; sub++)
-        body_substep(body);
+        body_substep(body, sub);
     body->step_count++;
 }
 

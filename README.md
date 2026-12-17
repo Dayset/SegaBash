@@ -10,13 +10,15 @@ each joint (contract, extend, hold, relax), then a fixed number of
 frames plays out under physics. Win by damage, dismemberment, or
 knocking your opponent onto the ground wrong.
 
-Status: v3 fix pass playable in emulator. Title screen with
-orbiting attract replay, guard pose, 27 balls per fighter plus
-skeleton lines, camera presets with free yaw rotation and
-auto-framing zoom, HUD sim counters, timers and profile rates.
-Turns are 5 physics steps. Physics 8 pair-steps/s, line builds
-20/s, ball draw 32/s, projection 78/s measured in BlastEm.
-See [docs/spike.md](docs/spike.md) for what was built, controls,
+Status: v6 playable in emulator. Title screen with orbiting
+attract replay, guard pose, 27 balls per fighter plus skeleton
+lines, camera presets with free yaw rotation and auto-framing
+zoom, HUD sim counters, timers and profile rates. 18 stateful
+joints including Toribash pec and glute lateral joints, hinge
+bend planes relative to the body frame. Turns are 5 physics
+steps. Physics 7 pair-steps/s, line builds 20/s, ball draw 30/s,
+projection 76/s measured in BlastEm. See
+[docs/spike.md](docs/spike.md) for what was built, controls,
 measured numbers and known issues, and
 [docs/research.md](docs/research.md) for the design research.
 
@@ -29,7 +31,9 @@ Controls (pad 1): Start leaves the title screen and starts a
 5-step turn (on release). Up/Down select joint, Left/Right rotate
 camera, Mode/Z cycles camera presets (3-button fallback: hold
 Start, tap Left/Right), A contract, B extend, C hold/relax,
-X debug shove. See docs/spike.md for the full v3 notes.
+X debug shove. Joint cycle: neck, abs, pec, shoulder, elbow,
+wrist per side, glute, hip, knee, ankle per side. See
+docs/spike.md for the full v6 notes.
 
 This is an unofficial fan project, not affiliated with Sega or with
 Toribash / Nabi Studios.

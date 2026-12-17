@@ -34,33 +34,39 @@
 
 /* Drawn balls per fighter. kind 0: physics point a. kind 1: midpoint
  * of points a and b (mid-limb fill). kind 2: head variant of point a.
- * dia is the base diameter in px at zoom 1.0 and neutral depth.
+ * dia is the base diameter in half px at zoom 1.0 and neutral depth
+ * (32 = 16 px), so proportion tweaks under 1 px are expressible.
  * V5: actual diameter is continuous, base times zoom times a depth
  * factor, rounded to the nearest of the 1 px sprite sizes 5..32.
  * The old 5-size set (8/12/16/24/32) jumped 33 to 50 percent when
- * rotation or zoom crossed a threshold. */
+ * rotation or zoom crossed a threshold.
+ * V6 proportions (Dayset): shoulders +20% (16 to 19 px), elbows
+ * -10% (16 to 14.5), hands/fists +5% (16 to 17), knees -10%
+ * (16 to 14.5), feet/toes -10% (16 to 14.5). Mid-limb fill balls
+ * unchanged at 12 px: they are filler, not joint balls, and
+ * shrinking them with the endpoints would thin the limb chain. */
 typedef struct { u8 a, b, dia, kind; } draw_def;
 static const draw_def draw_defs[DRAW_COUNT] = {
-    { SB_HEAD, 0, 32, 2 },
-    { SB_NECK, 0, 12, 0 }, { SB_CHEST, 0, 24, 0 },
-    { SB_LUMBAR, 0, 12, 0 }, { SB_PELVIS, 0, 24, 0 },
-    { SB_R_SHOULDER, 0, 16, 0 }, { SB_R_ELBOW, 0, 16, 0 },
-    { SB_R_HAND, 0, 16, 0 },
-    { SB_L_SHOULDER, 0, 16, 0 }, { SB_L_ELBOW, 0, 16, 0 },
-    { SB_L_HAND, 0, 16, 0 },
-    { SB_R_HIP, 0, 16, 0 }, { SB_R_KNEE, 0, 16, 0 },
-    { SB_R_ANKLE, 0, 12, 0 }, { SB_R_FOOT, 0, 16, 0 },
-    { SB_L_HIP, 0, 16, 0 }, { SB_L_KNEE, 0, 16, 0 },
-    { SB_L_ANKLE, 0, 12, 0 }, { SB_L_FOOT, 0, 16, 0 },
+    { SB_HEAD, 0, 64, 2 },
+    { SB_NECK, 0, 24, 0 }, { SB_CHEST, 0, 48, 0 },
+    { SB_LUMBAR, 0, 24, 0 }, { SB_PELVIS, 0, 48, 0 },
+    { SB_R_SHOULDER, 0, 38, 0 }, { SB_R_ELBOW, 0, 29, 0 },
+    { SB_R_HAND, 0, 34, 0 },
+    { SB_L_SHOULDER, 0, 38, 0 }, { SB_L_ELBOW, 0, 29, 0 },
+    { SB_L_HAND, 0, 34, 0 },
+    { SB_R_HIP, 0, 32, 0 }, { SB_R_KNEE, 0, 29, 0 },
+    { SB_R_ANKLE, 0, 24, 0 }, { SB_R_FOOT, 0, 29, 0 },
+    { SB_L_HIP, 0, 32, 0 }, { SB_L_KNEE, 0, 29, 0 },
+    { SB_L_ANKLE, 0, 24, 0 }, { SB_L_FOOT, 0, 29, 0 },
     /* mid-limb balls: upper arm, forearm, thigh, shin, both sides */
-    { SB_R_SHOULDER, SB_R_ELBOW, 12, 1 },
-    { SB_R_ELBOW, SB_R_WRIST, 12, 1 },
-    { SB_L_SHOULDER, SB_L_ELBOW, 12, 1 },
-    { SB_L_ELBOW, SB_L_WRIST, 12, 1 },
-    { SB_R_HIP, SB_R_KNEE, 12, 1 },
-    { SB_R_KNEE, SB_R_ANKLE, 12, 1 },
-    { SB_L_HIP, SB_L_KNEE, 12, 1 },
-    { SB_L_KNEE, SB_L_ANKLE, 12, 1 }
+    { SB_R_SHOULDER, SB_R_ELBOW, 24, 1 },
+    { SB_R_ELBOW, SB_R_WRIST, 24, 1 },
+    { SB_L_SHOULDER, SB_L_ELBOW, 24, 1 },
+    { SB_L_ELBOW, SB_L_WRIST, 24, 1 },
+    { SB_R_HIP, SB_R_KNEE, 24, 1 },
+    { SB_R_KNEE, SB_R_ANKLE, 24, 1 },
+    { SB_L_HIP, SB_L_KNEE, 24, 1 },
+    { SB_L_KNEE, SB_L_ANKLE, 24, 1 }
 };
 
 /* Skeleton segments drawn as thin lines under the balls. */
@@ -81,26 +87,26 @@ static const u8 segments[][2] = {
 /* Joint names and the point the selection ring sits on. */
 static const char *joint_name[SB_JOINT_COUNT] = {
     "neck", "abs",
-    "R shoulder", "R elbow", "R wrist",
-    "L shoulder", "L elbow", "L wrist",
-    "R hip", "R knee", "R ankle",
-    "L hip", "L knee", "L ankle"
+    "R pec", "R shoulder", "R elbow", "R wrist",
+    "L pec", "L shoulder", "L elbow", "L wrist",
+    "R glute", "R hip", "R knee", "R ankle",
+    "L glute", "L hip", "L knee", "L ankle"
 };
 static const u8 joint_ring_point[SB_JOINT_COUNT] = {
     SB_HEAD, SB_PELVIS,
-    SB_R_SHOULDER, SB_R_ELBOW, SB_R_HAND,
-    SB_L_SHOULDER, SB_L_ELBOW, SB_L_HAND,
-    SB_R_KNEE, SB_R_KNEE, SB_R_ANKLE,
-    SB_L_KNEE, SB_L_KNEE, SB_L_ANKLE
+    SB_R_SHOULDER, SB_R_SHOULDER, SB_R_ELBOW, SB_R_HAND,
+    SB_L_SHOULDER, SB_L_SHOULDER, SB_L_ELBOW, SB_L_HAND,
+    SB_R_HIP, SB_R_KNEE, SB_R_KNEE, SB_R_ANKLE,
+    SB_L_HIP, SB_L_KNEE, SB_L_KNEE, SB_L_ANKLE
 };
-/* Base diameter of the ball each selection ring sits on, so the
- * ring can be sized to the ball (even diameters 10..32). */
+/* Base diameter (half px, as draw_defs) of the ball each selection
+ * ring sits on, so the ring can be sized to the ball. */
 static const u8 joint_ring_dia[SB_JOINT_COUNT] = {
-    32, 24,
-    16, 16, 16,
-    16, 16, 16,
-    16, 16, 12,
-    16, 16, 12
+    64, 48,
+    38, 38, 29, 34,
+    38, 38, 29, 34,
+    32, 29, 29, 24,
+    32, 29, 29, 24
 };
 static const char *state_name[4] = { "relax", "hold", "contract", "extend" };
 
@@ -500,8 +506,12 @@ static void run_benchmarks(void)
     bench[1] = bodies[1];
     SYS_setVIntCallback(vint_cb);
     SYS_doVBlankProcess();
+    /* Physics bench over 60 frames, not 30: at about 7 pair-steps/s
+     * the 30-frame window quantises to 6 or 8 and hides real
+     * changes (v6 pec/glute cost read as 8 to 6). 60 frames gives
+     * 1/s resolution for half a second more boot time. */
     start = vint_count;
-    while ((u16)(vint_count - start) < 30)
+    while ((u16)(vint_count - start) < 60)
     {
         sb_body_step(&bench[0]);
         sb_body_step(&bench[1]);
@@ -512,7 +522,7 @@ static void run_benchmarks(void)
             bench[1] = bodies[1];
         }
     }
-    bench_pair_steps = steps * 2; /* per 30 frames, doubled */
+    bench_pair_steps = steps; /* pair-steps per 60 frames = per s */
 
     /* Line raster cost: full skeleton build, no DMA queued. */
     steps = 0;
@@ -568,20 +578,22 @@ typedef struct {
  * or minus 10 percent at the extremes, clamped 230..282 in 8.8 so
  * rotation grows and shrinks balls smoothly through the 1 px size
  * set instead of one coarse step at a far-side threshold. Rounded
- * to nearest px, clamped to the generated 5..32 range. Desired
- * ranges: base 12 wants 5..17, base 16 wants 7..22, base 24 wants
- * 11..32, head base 32 wants 14..32. */
+ * to nearest px, clamped to the generated 5..32 range. Base is in
+ * half px. Desired ranges: 12 px wants 5..17, 14.5 wants 7..20,
+ * 16 wants 7..22, 17 wants 8..23, shoulder 19 wants 9..26 (no
+ * clipping at the 32 cap even at max zoom and depth), torso 24
+ * wants 11..32, head 32 wants 14..32. */
 static u8 desired_dia(u8 base, fx z)
 {
     s16 factor = (s16)(256 + ((z >> 8) >> 3));
     s32 dia;
     if (factor < 230) factor = 230;
     if (factor > 282) factor = 282;
-    /* 16-bit operands only: base*zoom fits 16 bits (max 32*320),
-     * shifted down 4, times factor is one muls.w. The direct
-     * 32-bit form is a library call on 68000 and cost draw rate.
-     * Truncation error is under 0.1 px before rounding. */
-    dia = (((s32)(s16)(((s16)base * cam_scale) >> 4) * factor)
+    /* 16-bit operands only: base*zoom fits 16 bits (max 64*320),
+     * shifted down 5 (base is half px), times factor is one
+     * muls.w. The direct 32-bit form is a library call on 68000
+     * and cost draw rate. Truncation error under 0.1 px. */
+    dia = (((s32)(s16)(((s16)base * cam_scale) >> 5) * factor)
            + 2048) >> 12;
     if (dia < BALL_DIA_MIN) dia = BALL_DIA_MIN;
     if (dia > BALL_DIA_MAX) dia = BALL_DIA_MAX;

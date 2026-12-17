@@ -11,12 +11,18 @@ tile budget from the container rounding rule.
 import sys
 
 OLD = [8, 12, 16, 24, 32]
-BASES = {"small (neck, ankle, mid)": 12, "limb joint": 16,
-         "torso (chest, pelvis)": 24, "head": 32}
+# Base diameters in half px, mirroring draw_defs in src/main.c.
+# V6 proportions: shoulder 19 px (+20%), elbow/knee/foot 14.5 px
+# (-10%), hand 17 px (+5%), mid-limb fill unchanged at 12 px.
+BASES = {"small (neck, ankle, mid)": 24,
+         "elbow/knee/foot 14.5px": 29, "limb joint (hip)": 32,
+         "hand 17px": 34, "shoulder 19px": 38,
+         "torso (chest, pelvis)": 48, "head": 64}
 
 
 def desired(base, scale, factor):
-    dia = (((base * scale) >> 4) * factor + 2048) >> 12
+    # base in half px, mirrors desired_dia in src/main.c
+    dia = (((base * scale) >> 5) * factor + 2048) >> 12
     return max(5, min(32, dia))
 
 

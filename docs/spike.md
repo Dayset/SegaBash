@@ -567,3 +567,107 @@ Remaining size pop sources, honest list: dark far-side shading is
 still a binary switch at one depth threshold, ball positions are
 whole pixels, and diameter caps at 32 px for head and torso at
 high zoom. Rotation cadence stutter is issue #1, separate pass.
+
+## V6: pec and glute lateral joints, proportions (2026-12-17)
+
+Dayset remembered Toribash correctly: shoulder contract raises the
+arm, but bringing it back across the body is a separate joint, the
+pec. Same at the hip with the glute. V6 adds L/R pec and L/R glute,
+18 stateful joints total. Toribash joint map:
+
+| Toribash joint | SegaBash | Axis |
+|---|---|---|
+| neck | neck | lateral, lean fwd/back |
+| chest | missing | torso rotation, not yet |
+| lumbar | missing | torso rotation, not yet |
+| abs | abs | lateral, lean fwd/back |
+| pec x2 | pec x2 | facing, adduct/abduct arm |
+| shoulder x2 | shoulder x2 | lateral, raise/lower arm |
+| elbow x2 | elbow x2 | lateral, fold forearm |
+| wrist x2 | wrist x2 | lateral, flex hand |
+| glute x2 | glute x2 | facing, adduct/abduct leg |
+| hip x2 | hip x2 | lateral, raise/lower thigh |
+| knee x2 | knee x2 | lateral, fold shin |
+| ankle x2 | ankle x2 | lateral, flex foot |
+| grab hands x2 | missing | grab not yet |
+
+Pec contract adducts the elbow across the chest, extend abducts it
+out to the side. Glute does the same for the knee. The hinge plane
+solver is now table-driven per joint axis: lateral axis gives the
+sagittal bend plane, facing axis gives the frontal bend plane, and
+the plane offset for pec/glute is the limb's rest forward offset,
+so it adducts at rest depth and is not pulled through the torso.
+Actuators: pec is chest-to-elbow distance (contract 620 permille
+of neutral, extend 1250, limits 580..1350, so the arm cannot cross
+the centreline far or hyperextend behind the back, and
+self-collision keeps the elbow out of the chest sphere). Glute is
+opposite-hip-to-knee distance (contract 900, extend 1200, limits
+860..1280): pelvis-to-knee distance barely changes under
+adduction because the thigh points down, opposite-hip distance
+changes about three times as much per unit of lateral travel.
+
+Paired joints are the subtle part. Shoulder/pec and hip/glute
+share one child segment, two degrees of freedom at one ball joint.
+Two firm bend planes would intersect in a vertical line and lock
+the limb, and each distance muscle changes the other's measured
+distance. So while one of a pair is driven, the partner's plane
+offset tracks the current child position and a held partner's
+distance target tracks too: hold means hold your own angle while
+your partner moves the limb in the other plane. Hold also captures
+the bend plane offset, so holding after an adduction holds the arm
+across the chest. Joint muscle shares are now inverse-mass based
+instead of a fixed half: four new torso-anchored muscles yanking
+the chest and hips with a half share dropped standing head height
+to 1.264 at 60 steps, inverse-mass shares restored it to 1.607
+and hold-all still stands at 600 steps, head 1.632, drift 2.492.
+
+Lateral tests, host, zero gravity, pinned torso, 90 steps, all
+pass: pec contract elbow centreline distance 0.300 to 0.056 with
+forward travel 0.032 against lateral 0.244; pec extend 0.300 to
+0.425; pec contract against shoulder hold 0.300 to 0.089; glute
+contract knee centreline 0.160 to 0.043, forward travel 0.019
+against lateral 0.117; glute extend 0.160 to 0.397; rotated body
+facing +Z pec contract 0.300 to 0.095, forward travel 0.019.
+Existing tests pass: stand head 1.607 at 60 steps, 1.632 at 600,
+demo 3 loops end head 1.493, min head-pelvis 0.613, min elbow
+36.1 deg. Hashes: drop 1c0441d1, stand 1ffaa048, determinism
+528130f2, demo 78a2d8c8, performance 569fd5ed at about 69,000
+steps/s host. Elbow contract target eased 620 to 640 permille
+because demo min elbow angle slipped to 34.9 deg, now 36.1.
+
+Controls: joint cycle order is neck, abs, then per side pec,
+shoulder, elbow, wrist, then per side glute, hip, knee, ankle.
+HUD names R pec, L glute and so on, ring on the shoulder or hip
+ball. Demo and attract unchanged, new joints hold. Replay format:
+18 joints x 2 bits = 5 bytes per fighter per turn, 10 bytes both,
+about 1000 bytes for a 100-turn match, see docs/plan.md.
+
+Proportions (Dayset): base ball diameters now per point in half
+px. Shoulders +20 percent (16 to 19 px), elbows -10 percent (16
+to 14.5), hands/fists +5 percent (16 to 17), knees -10 percent
+(16 to 14.5), feet/toes -10 percent (16 to 14.5). Half-px
+granularity makes the actual steps +18.8, -9.4, +6.3 percent.
+Mid-limb fill balls unchanged at 12 px: filler, not joint balls,
+shrinking them with the endpoints would thin the limb chain.
+check_sizes.py mirrors the new bases: shoulder desired range
+9..26 px over full zoom and depth, so no clipping at the 32 px
+cap; elbow/knee/foot 7..20, hand 8..23. Max size step still
++16.7 percent, VRAM unchanged at 1028 tiles.
+
+Cost: 4 more joints dropped ROM physics from 8 to 6 pair-steps/s.
+The physics bench now runs 60 frames instead of 30 for 1/s
+resolution, since the old window quantised to 6 or 8 and hid the
+real number. Recovered to 7 pair-steps/s with exact
+optimisations only: a squared-distance pre-check whose bounds are
+exactly equivalent to the old post-isqrt tiny-error skip, a 16-bit
+isqrt fast path, and inlined helpers. Hashes bit-identical before
+and after. Rejected after measurement: alternate-substep bend
+planes (elbow plane deviation 15 to 17 deg, glute forward travel)
+and approximate skip tolerances (deviation or drift wrecked).
+Profile HUD planning: p7 ln20 dr30 pj76/s scan16 z100. ROM
+262144 bytes, MD5 52d731a687118460e3d70007f952e373, clean rebuild
+identical. Screenshots: docs/spike6.png planning with R pec
+selected, docs/spike6-turn.png after 55 steps of R pec contract
+(arm pulled in toward centreline), docs/title6.png attract.
+Planning and turn shots from temporary boot-state builds, same
+code otherwise, final ROM rebuilt clean from real source, as v5.
