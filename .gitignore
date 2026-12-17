@@ -1,0 +1,11 @@
+# SGDK build output
+out/
+*.bin
+*.gen
+*.md
+!README.md
+!docs/*.md
+build/
+# editor / OS
+*~
+.DS_Store
