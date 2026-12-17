@@ -36,7 +36,11 @@ is sandbox plus scripted opponent unless that scope changes.
    DQ on/off, dojo size as data).
 5. Single player: sandbox, scripted opponent sequences, replays
    (joint states per turn, deterministic sim replays them).
-6. Sound: YM2612 impacts, PSG UI. Title screen, custom ROM header.
+6. Sound: YM2612 impacts, PSG UI. Custom ROM header.
+   Title screen with attract replay in background: requested by
+   Dayset 2026-12-17, pulled forward into visual pass v2. Boot to
+   title, PRESS START, scripted joint-state replay loop behind it,
+   which doubles as the replay format proof.
 7. Polish: pose presets and joint groups for fast input, tutorial
    moves, balance tuning from playtests.
 

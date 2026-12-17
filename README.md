@@ -10,9 +10,11 @@ each joint (contract, extend, hold, relax), then a fixed number of
 frames plays out under physics. Win by damage, dismemberment, or
 knocking your opponent onto the ground wrong.
 
-Status: ROM spike playable in emulator. Two ball-men, pad joint
-selection, turn advance with interpolated playback, attract demo,
-boot physics benchmark (12 pair-steps/s measured in BlastEm).
+Status: v2 visual pass playable in emulator. Title screen with
+orbiting attract replay, guard pose, 27 balls per fighter plus
+skeleton lines, camera presets with free yaw rotation and
+auto-framing zoom, HUD sim counters and timers. Physics
+12 pair-steps/s measured in BlastEm.
 See [docs/spike.md](docs/spike.md) for what was built, controls,
 measured numbers and known issues, and
 [docs/research.md](docs/research.md) for the design research.
@@ -22,8 +24,11 @@ between ROM and host tests (`src/physics.c`, `make -C host test`),
 BlastEm for verification. Build with `tools/build.sh`, screenshot
 with `tools/screenshot.sh docs/spike.png`.
 
-Controls (pad 1): D-pad select joint, A contract, B extend,
-C hold/relax, Start advance one turn. Any press leaves demo mode.
+Controls (pad 1): Start leaves the title screen and starts a
+turn (on release). Up/Down select joint, Left/Right rotate
+camera, Mode/Z cycles camera presets (3-button fallback: hold
+Start, tap Left/Right), A contract, B extend, C hold/relax,
+X debug shove. See docs/spike.md for the full v2 notes.
 
 This is an unofficial fan project, not affiliated with Sega or with
 Toribash / Nabi Studios.

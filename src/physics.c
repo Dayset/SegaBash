@@ -132,29 +132,31 @@ fx fx_sqrt(fx a)
 /* Body definition tables                                             */
 /* ------------------------------------------------------------------ */
 
-/* Initial standing pose, milli-units. Facing +X, feet on ground. */
+/* Initial guard pose, milli-units. Facing +X, hands up forward,
+ * legs staggered front/back, slight crouch. Limbs start clear of
+ * the torso so the silhouette reads at spawn (spike v2). */
 static const int16_t pose_milli[SB_POINT_COUNT][3] = {
-    {   0, 1680,    0 }, /* HEAD */
-    {   0, 1500,    0 }, /* NECK */
-    {   0, 1350,    0 }, /* CHEST */
-    {   0, 1160,    0 }, /* LUMBAR */
-    {   0, 1000,    0 }, /* PELVIS */
-    {   0, 1450, -230 }, /* R_SHOULDER */
-    {  10, 1160, -290 }, /* R_ELBOW */
-    {  20,  890, -310 }, /* R_WRIST */
-    {  30,  780, -320 }, /* R_HAND */
-    {   0, 1450,  230 }, /* L_SHOULDER */
-    {  10, 1160,  290 }, /* L_ELBOW */
-    {  20,  890,  310 }, /* L_WRIST */
-    {  30,  780,  320 }, /* L_HAND */
-    {   0,  950, -110 }, /* R_HIP */
-    {  10,  500, -120 }, /* R_KNEE */
-    { -30,   70, -130 }, /* R_ANKLE */
-    { 130,   50, -130 }, /* R_FOOT */
-    {   0,  950,  110 }, /* L_HIP */
-    {  10,  500,  120 }, /* L_KNEE */
-    { -30,   70,  130 }, /* L_ANKLE */
-    { 130,   50,  130 }  /* L_FOOT */
+    {  60, 1620,    0 }, /* HEAD, slightly forward */
+    {  30, 1460,    0 }, /* NECK */
+    {   0, 1320,    0 }, /* CHEST */
+    { -20, 1140,    0 }, /* LUMBAR */
+    { -30,  980,    0 }, /* PELVIS */
+    {  20, 1420, -230 }, /* R_SHOULDER */
+    { 180, 1180, -300 }, /* R_ELBOW, guard: elbow forward */
+    { 300, 1320, -260 }, /* R_WRIST, hand up in front */
+    { 360, 1400, -240 }, /* R_HAND */
+    {  20, 1420,  230 }, /* L_SHOULDER */
+    { 140, 1140,  310 }, /* L_ELBOW */
+    { 240, 1260,  280 }, /* L_WRIST */
+    { 300, 1340,  260 }, /* L_HAND */
+    { -30,  930, -120 }, /* R_HIP, front leg */
+    { 170,  540, -160 }, /* R_KNEE */
+    {  90,   80, -180 }, /* R_ANKLE */
+    { 240,   50, -180 }, /* R_FOOT */
+    { -30,  930,  120 }, /* L_HIP, back leg */
+    { -140,  520,  170 }, /* L_KNEE */
+    { -260,   80,  200 }, /* L_ANKLE */
+    { -120,   50,  200 }  /* L_FOOT */
 };
 
 /* Inverse mass permille: torso heavy, limbs light. */
@@ -247,20 +249,20 @@ static const joint_def joint_defs[SB_JOINT_COUNT] = {
     /* shoulders: contract raises arm forward (elbow away from pelvis) */
     { SB_PELVIS, SB_R_SHOULDER, SB_R_ELBOW, 800, 1900, 1700, 900, 20, 450 },
     /* elbows: contract folds forearm */
-    { SB_R_SHOULDER, SB_R_ELBOW, SB_R_WRIST, 350, 1000, 380, 1000, 14, 400 },
+    { SB_R_SHOULDER, SB_R_ELBOW, SB_R_WRIST, 550, 1050, 620, 1020, 14, 400 },
     /* wrists */
     { SB_R_ELBOW, SB_R_WRIST, SB_R_HAND, 600, 1020,  700, 1000, 14, 250 },
     { SB_PELVIS, SB_L_SHOULDER, SB_L_ELBOW, 800, 1900, 1700, 900, 20, 450 },
-    { SB_L_SHOULDER, SB_L_ELBOW, SB_L_WRIST, 350, 1000, 380, 1000, 14, 400 },
+    { SB_L_SHOULDER, SB_L_ELBOW, SB_L_WRIST, 550, 1050, 620, 1020, 14, 400 },
     { SB_L_ELBOW, SB_L_WRIST, SB_L_HAND, 600, 1020,  700, 1000, 14, 250 },
     /* hips: contract raises thigh forward (knee toward lumbar) */
     { SB_LUMBAR, SB_R_HIP, SB_R_KNEE,    600, 1100,  700, 1050, 12, 450 },
     /* knees: contract folds shin back */
-    { SB_R_HIP, SB_R_KNEE, SB_R_ANKLE,   350, 1000,  400, 1000, 14, 450 },
+    { SB_R_HIP, SB_R_KNEE, SB_R_ANKLE,   500, 1050,  580, 1020, 14, 450 },
     /* ankles: contract lifts toes */
     { SB_R_KNEE, SB_R_ANKLE, SB_R_FOOT,  650, 1100,  750, 1050, 14, 300 },
     { SB_LUMBAR, SB_L_HIP, SB_L_KNEE,    600, 1100,  700, 1050, 12, 450 },
-    { SB_L_HIP, SB_L_KNEE, SB_L_ANKLE,   350, 1000,  400, 1000, 14, 450 },
+    { SB_L_HIP, SB_L_KNEE, SB_L_ANKLE,   500, 1050,  580, 1020, 14, 450 },
     { SB_L_KNEE, SB_L_ANKLE, SB_L_FOOT,  650, 1100,  750, 1050, 14, 300 }
 };
 

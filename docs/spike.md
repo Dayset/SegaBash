@@ -116,3 +116,138 @@ direction works and the scanline budget is comfortable.
 - Floor is a flat band. Line-scroll skewed dojo floor next for
   arena depth, per research section 9.
 - ROM header still says SAMPLE PROGRAM. Custom header later.
+
+## V2 visual readability pass (2026-12-17)
+
+Dayset playtest verdict on v1: head and some limbs identifiable,
+overall a mess, and in the demo the red body folded into an
+unreadable leaning column with a detached-looking yellow ball.
+V2 answers that directly. Screenshots: `docs/title.png` and
+`docs/title2.png` (title attract at two orbit angles),
+`docs/spike2.png` (planning, guard pose), `docs/spike2-turn.png`
+(mid-playback, punch extending, counters at f 10, tf 10/20),
+`docs/view-side.png`, `docs/view-front.png`, `docs/zoom.png`
+(auto-framing after shoving blue 2 units right).
+
+### What changed
+
+- Guard pose: slight crouch, head forward, elbows forward with
+  hands up in front, legs staggered apart, both fighters mirrored.
+  Elbow and knee joint limits tightened (elbows 550..1050,
+  knees 500..1050 permille) so limbs cannot overfold into the
+  v1 column.
+- 27 balls per fighter (was 15): head, neck, chest, lumbar,
+  pelvis, shoulders, elbows, hands, hips, knees, ankles, feet,
+  plus interpolated mid-balls on upper arm, forearm, thigh and
+  shin, both sides. 54 balls plus selection ring = 55 sprites.
+  Worst scanline seen 17 of 20 in side view at 112 percent zoom,
+  14 of 20 in angled and front views. Grappling will push this;
+  headroom is real but thinner than v1.
+- Head: 32 px ball with a white headband stripe, largest ball on
+  the body. Head and facing read instantly in every screenshot.
+- Selected joint: blinking yellow ring sprite over the ball. The
+  ball keeps its color and shading; no more plain yellow ball
+  breaking the silhouette.
+- Elongated capsule sprites judged and rejected: Genesis sprites
+  cannot rotate, so capsules need angle variants times length
+  variants times sizes, a tile and VRAM blowup. Mid-balls plus
+  skeleton lines give the same continuity cheaper.
+
+### Skeleton lines: technique and cost
+
+Thin dotted lines under the balls, 20 segments per fighter
+(torso chain, both arms, both legs). Route chosen: software
+Bresenham raster into a dynamic tile pool on BG_B. Touched
+8x8 cells get pool tiles (192 tile pool), tilemap rows are built
+in RAM, tile data plus changed tilemap rows are queued as DMA
+for VBlank. Near side light gray, far side dim blue-gray, one
+palette. Dot sprites were rejected: they would eat the sprite
+and scanline budget the balls need.
+
+Measured: worst 111 line tiles in side view, about 95 in angled
+view. DMA per redraw is roughly 3.0 KB tile data plus 1.4 KB
+tilemap rows, queued for VBlank. Line build rate measured at
+boot: 16 builds/s, so one build is about 62 ms of CPU. That is
+the honest cost: planning is paused so redraws there are free,
+but during playback the line build, not physics, sets the pace.
+Playback still advances and stays readable (see spike2-turn),
+but it is slower than v1. Next optimisation if needed: rebuild
+lines every other interpolated frame, or once per physics step.
+
+### Title screen and attract orbit
+
+Boot goes to a title screen: SEGABASH, subtitle, blinking
+PRESS START, and behind it both fighters replay a scripted move
+sequence (right punch, back to guard, front knee lift, foot
+down, left punch, back to guard, reset). The script is a stored
+joint-state sequence, which is exactly the planned replay
+format. No abs contract, nothing folds. The camera orbits
+continuously, one yaw step every 8 frames, full 360 in about
+8.5 s, title text static. Title and title2 show two orbit
+angles. Start resets bodies and counters and enters planning.
+
+### HUD counters
+
+- `f`: total physics steps simulated this match.
+- `tf`: frame within current turn, 0..20.
+- `time`: match elapsed time, mm:ss.t.
+- `plan`: planning time for the current turn, mm:ss.t, reset
+  when a turn ends.
+- Bottom line: physics pair-steps/s, worst scanline count,
+  camera zoom percent, line tiles and line builds/s.
+
+### Camera: presets, rotation, auto-framing zoom
+
+Yaw rotation around Y before projection, 64 steps of 5.625
+degrees, sin/cos table in 8.8 fixed point, 16-bit multiplies.
+Depth sort and far-side darkening follow rotated depth. Cost is
+small: 42 points projected per frame. Presets: side, angled
+(default), front, opposite angled, high. Controls: Up/Down
+select joint, Left/Right rotate camera (hold repeats), Mode or
+Z cycles presets on a 6-button pad, 3-button fallback is hold
+Start and tap Left/Right to snap presets. Start starts the turn
+on release, so the fallback does not fire turns by accident.
+A contract, B extend, C hold/relax as before. X is a debug key:
+shoves blue 0.5 units right, for zoom testing.
+
+Auto-framing: bounding box of both fighters in projected space
+each frame, target scale fits 288 px wide and 172 px tall,
+clamped to 50..125 percent, center on the box midpoint. Scale
+and center lerp 1/8 per frame, so no jumping. Ball sizes step
+down below 75 percent zoom and up above 112 percent. Beyond
+the clamp range the midpoint stays centered and edges clip;
+that limit is about 4.5 units of separation at side view.
+Zoom screenshot: blue shoved 2 units right, zoom 87 percent,
+both fighters fully on screen. Normal play sits at 94..112
+percent depending on view.
+
+### Measured numbers v2
+
+- ROM: 131072 bytes, MD5 `c5aada4dd5dda0c79c30e9ebda2e18f2`,
+  clean rebuild identical (twice).
+- Physics: 12 pair-steps/s in ROM, unchanged. Line builds
+  16/s are the new playback bottleneck, see above.
+- Sprites 55 of 80, worst scanline 17 of 20 (side, zoomed).
+- Host tests all pass: drop hash `78806016`, stand `2be6bc97`
+  (head 1.620 to 1.489 at 60 steps, falls by 600, known
+  limitation), determinism `35f152f6`, performance `a9d9c6bc`
+  at about 47,000 steps/s. Contract test: knee 143.0 to 66.5
+  degrees, elbow 72.1 to 39.0. Shoulder test passes.
+- Sphere tiles: 116 (sizes 8/12/16/24/32, normal and dark,
+  headband head, selection ring), generated by
+  `tools/gen_sphere.py`.
+
+### Honest visual assessment v2
+
+Against the failure screenshot: fixed. The figure reads at a
+glance in every view: headband head on top, guard arms forward,
+staggered legs with lines and mid-balls, feet on the floor,
+facing obvious. The demo punches and knee-lifts and returns to
+guard instead of folding. Remaining mess: torso and arms still
+cluster around chest and pelvis in the angled view, the far arm
+can hide behind the torso, and chest, lumbar and pelvis balls
+overlap into one mass. Side view is the cleanest, front view
+hides blue behind red. Next visual step: separate torso balls
+(smaller lumbar, wider shoulder spacing in the pose) and widen
+the guard so hands clear the torso silhouette. After that,
+ghost preview is still the highest-value gameplay feature.
