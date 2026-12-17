@@ -272,3 +272,23 @@ far-side limbs smaller and darker, skewed perspective floor, shadow
 blobs under fighters. That keeps most of the Ballz look with 2D
 controls. The look difference between 2D and 3D simulation is then
 mostly in the moves, not the rendering.
+
+## 10. Decision 2026-12-16: simplified joints, fewer bigger balls
+
+Dayset: skip exact hinge representation as long as it serves a purpose
+and looks smoother, with fewer details on screen to draw.
+
+Consequences, accepted as design direction:
+
+- Ball joints stay. Bend amount is controlled, bend plane is whatever
+  physics gives. No hinge-plane constraint work, no pec/chest/lumbar/
+  glute exactness. The 14 stateful joints in the physics core are the
+  moveset until playtesting says otherwise.
+- Draw fewer, bigger balls. Physics keeps 21 points, rendering draws a
+  subset (head, torso, pelvis, elbows, hands, knees, feet, plus
+  shoulder and hip balls merged into torso width), about 13 to 16
+  sprites per fighter instead of 25. That frees scanline budget,
+  allows larger sphere sizes, and reads smoother at 320x224.
+- Smoothness over detail: interpolate sprite positions between physics
+  steps, depth picks ball size from a small pre-rendered set, far-side
+  limbs darker. A clean readable silhouette beats anatomical detail.

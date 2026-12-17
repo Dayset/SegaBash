@@ -1,6 +1,7 @@
 #!/bin/sh
 # Boot out/rom.bin in BlastEm under Xvfb and save a screenshot.
 # Usage: tools/screenshot.sh [output.png]   (default docs/hello.png)
+# WAIT=seconds sets delay before capture (default 5).
 # Needs host packages: xvfb, scrot, xdotool (apt, ephemeral).
 set -e
 cd "$(dirname "$0")/.."
@@ -25,7 +26,8 @@ XV=$!
 sleep 1
 LD_PRELOAD=/tmp/segabash-shim.so "$BLASTEM" out/rom.bin 640 480 &
 BP=$!
-sleep 5
+sleep "${WAIT:-5}"
+rm -f /tmp/segabash-shot.png
 scrot /tmp/segabash-shot.png
 kill $BP $XV 2>/dev/null || true
 python3 -c "

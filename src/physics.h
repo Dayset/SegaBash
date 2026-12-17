@@ -1,0 +1,144 @@
+/*
+ * SegaBash physics core.
+ *
+ * Platform-clean fixed-point Verlet ragdoll. No floats, no malloc, no
+ * platform headers beyond stdint (SGDK types.h in ROM builds),
+ * so this file should compile unchanged
+ * on the host (gcc -std=c99) and under SGDK m68k gcc later.
+ *
+ * Number format: fx is signed 16.16 fixed point in int32_t.
+ *   Range about +-32767 units, resolution 1/65536 unit.
+ *   1 unit is roughly 1 metre; a fighter stands about 1.8 units tall.
+ * Why 16.16 and not 8.8: gravity displacement per 1/60 s step is
+ * g*dt*dt = 0.0027 units, which is 0.7 of an 8.8 quantum and would
+ * quantise badly. In 16.16 it is about 178 quanta. The cost is 64-bit
+ * intermediates inside fx_mul/fx_div/fx_sqrt only; on the 68000 those
+ * are library calls, acceptable for turn precompute, and the first
+ * optimisation target if profiling says otherwise (see host/README.md).
+ *
+ * Axes: X forward (toward opponent), Y up, Z lateral (fighter's left).
+ * Ground plane is y = 0. Fixed step: 1/60 s, baked into constants.
+ */
+#ifndef SEGABASH_PHYSICS_H
+#define SEGABASH_PHYSICS_H
+
+#ifdef SGDK_GCC
+#include "types.h"   /* SGDK types; stdint.h is not usable in that build */
+#else
+#include <stdint.h>
+#endif
+
+typedef int32_t fx;
+#define FX_ONE      ((fx)65536)
+#define FX_FROM_INT(i) ((fx)((i) << 16))
+/* Compile-time fx from a decimal given as thousandths: FX_MILLI(1500) = 1.5 */
+#define FX_MILLI(m) ((fx)(((m) * 65536) / 1000))
+
+fx fx_mul(fx a, fx b);
+fx fx_div(fx a, fx b);          /* b == 0 returns 0 */
+fx fx_sqrt(fx a);               /* a <= 0 returns 0 */
+fx fx_abs(fx a);
+
+/* ------------------------------------------------------------------ */
+/* Body layout: 21 points.                                            */
+/* ------------------------------------------------------------------ */
+enum {
+    SB_HEAD = 0,
+    SB_NECK,
+    SB_CHEST,
+    SB_LUMBAR,
+    SB_PELVIS,
+    SB_R_SHOULDER, SB_R_ELBOW, SB_R_WRIST, SB_R_HAND,
+    SB_L_SHOULDER, SB_L_ELBOW, SB_L_WRIST, SB_L_HAND,
+    SB_R_HIP, SB_R_KNEE, SB_R_ANKLE, SB_R_FOOT,
+    SB_L_HIP, SB_L_KNEE, SB_L_ANKLE, SB_L_FOOT,
+    SB_POINT_COUNT
+};
+
+/* Joints with a state. Chest twist, lumbar lateral and glutes are
+ * stubbed for now: they need pec/glute points or hinge-axis handling
+ * that this prototype does not have yet. See host/README.md. */
+enum {
+    SB_J_NECK = 0,
+    SB_J_ABS,
+    SB_J_R_SHOULDER, SB_J_R_ELBOW, SB_J_R_WRIST,
+    SB_J_L_SHOULDER, SB_J_L_ELBOW, SB_J_L_WRIST,
+    SB_J_R_HIP, SB_J_R_KNEE, SB_J_R_ANKLE,
+    SB_J_L_HIP, SB_J_L_KNEE, SB_J_L_ANKLE,
+    SB_JOINT_COUNT
+};
+
+enum {
+    SB_RELAX = 0,
+    SB_HOLD,
+    SB_CONTRACT,
+    SB_EXTEND
+};
+
+#define SB_MAX_CONSTRAINTS 64
+
+typedef struct {
+    fx x, y, z;        /* current position */
+    fx px, py, pz;     /* previous position; velocity is x-px etc. */
+    fx radius;         /* ground contact radius, also sphere draw size hint */
+    fx inv_mass;       /* inverse mass, FX_ONE = light limb point */
+    uint8_t pinned;    /* pinned points never move (tests, grab anchor) */
+    uint8_t contact;   /* set each step: touching ground */
+} sb_point;
+
+typedef struct {
+    uint8_t a, b;
+    fx rest;           /* rest length */
+    fx stiffness;      /* 0..FX_ONE, fraction of error corrected per pass */
+    fx share_a;        /* precomputed inverse-mass share for point a */
+} sb_constraint;
+
+typedef struct {
+    uint8_t a;         /* point on parent segment */
+    uint8_t j;         /* joint point (informational, for UI/selection) */
+    uint8_t b;         /* point on child segment */
+    uint8_t state;     /* SB_RELAX / SB_HOLD / SB_CONTRACT / SB_EXTEND */
+    fx dist_min;       /* angle limits as min/max distance a..b */
+    fx dist_max;
+    fx dist_contract;  /* target a..b distance when fully contracted */
+    fx dist_extend;    /* target a..b distance when fully extended */
+    fx dist_target;    /* current muscle target, moves at rate per step */
+    fx rate;           /* target movement per step */
+    fx seg_a_len;      /* rest length a..j, for angle target */
+    fx seg_b_len;      /* rest length j..b */
+    fx strength;       /* stiffness of the muscle constraint */
+} sb_joint;
+
+typedef struct {
+    sb_point points[SB_POINT_COUNT];
+    sb_constraint constraints[SB_MAX_CONSTRAINTS];
+    int constraint_count;
+    sb_joint joints[SB_JOINT_COUNT];
+    fx gravity_step;   /* gravity displacement per step^2, negative = down */
+    int iterations;    /* constraint relaxation passes per substep */
+    int substeps;      /* physics substeps per 1/60 s step */
+    uint32_t step_count;
+} sb_body;
+
+/* Standing pose at origin, facing +X, feet on ground, all joints HOLD. */
+void sb_body_init(sb_body *body);
+
+/* Shift whole body (position and previous position) by a delta. */
+void sb_body_translate(sb_body *body, fx dx, fx dy, fx dz);
+
+void sb_body_set_joint_state(sb_body *body, int joint, int state);
+void sb_body_set_all_joint_states(sb_body *body, int state);
+void sb_body_set_pinned(sb_body *body, int point, int pinned);
+
+/* One fixed 1/60 s step: integrate, relax constraints, ground. */
+void sb_body_step(sb_body *body);
+
+/* Distance between two points, fx. */
+fx sb_point_distance(const sb_body *body, int a, int b);
+
+/* FNV-1a hash over all point positions and previous positions.
+ * Same inputs give the same hash on any platform: bytes are fed by
+ * shifting, not by memory layout. */
+uint32_t sb_body_hash(const sb_body *body);
+
+#endif /* SEGABASH_PHYSICS_H */

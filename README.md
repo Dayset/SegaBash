@@ -10,12 +10,20 @@ each joint (contract, extend, hold, relax), then a fixed number of
 frames plays out under physics. Win by damage, dismemberment, or
 knocking your opponent onto the ground wrong.
 
-Status: research phase, no code yet. See [docs/research.md](docs/research.md)
-for the hardware budget, physics approach, control design, and the
-open 3D vs 2D decision.
+Status: ROM spike playable in emulator. Two ball-men, pad joint
+selection, turn advance with interpolated playback, attract demo,
+boot physics benchmark (12 pair-steps/s measured in BlastEm).
+See [docs/spike.md](docs/spike.md) for what was built, controls,
+measured numbers and known issues, and
+[docs/research.md](docs/research.md) for the design research.
 
-Planned stack: SGDK (C, m68k), fixed-point Verlet physics core that
-also compiles on host for tests, BlastEm for verification.
+Stack: SGDK (C, m68k), fixed-point Verlet physics core shared
+between ROM and host tests (`src/physics.c`, `make -C host test`),
+BlastEm for verification. Build with `tools/build.sh`, screenshot
+with `tools/screenshot.sh docs/spike.png`.
+
+Controls (pad 1): D-pad select joint, A contract, B extend,
+C hold/relax, Start advance one turn. Any press leaves demo mode.
 
 This is an unofficial fan project, not affiliated with Sega or with
 Toribash / Nabi Studios.

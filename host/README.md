@@ -1,23 +1,24 @@
 # SegaBash host physics prototype
 
 Platform-clean fixed-point Verlet ragdoll core, built and tested on
-the host first. The same `physics.c` / `physics.h` should compile
-unchanged under SGDK m68k gcc: integer math only, no floats, no
-malloc, no headers beyond `stdint.h`. It lives in `host/` for now so
-it does not collide with the SGDK hello ROM work in `src/`; moving it
-to `src/physics.c` later is a file move plus a Makefile line.
+the host first. The core lives in `../src/physics.c` and
+`../src/physics.h`, shared single source with the ROM; this
+directory holds only the host test harness. Integer math only, no
+floats, no malloc. Under SGDK it includes `types.h` instead of
+`stdint.h` and uses a divs.w inline for 32/16 division.
 
 ## Build and run
 
 ```sh
 cd host
-make            # or: gcc -std=c99 -Wall -Wextra -O2 -o test_physics physics.c test_physics.c -lm
+make test       # builds ../src/physics.c with the test harness
 ./test_physics
 ```
 
 Floats appear only in `test_physics.c`, for printing and angle
 checks. The core has none; verify with
-`grep -nE 'float|double' physics.c physics.h` (only comments match).
+`grep -nE 'float|double' ../src/physics.c ../src/physics.h`
+(only comments match).
 
 ## Design choices
 
@@ -40,10 +41,14 @@ checks. The core has none; verify with
 - Joints: contract / extend / hold / relax. The muscle target is a
   target distance between the points either side of the joint,
   travelling at a per-joint rate; hold captures the current bend.
-  The solve itself is a PBD hinge-angle constraint (gradient of
-  cos(angle)), because a plain distance constraint acts as a
-  slanted strut and pushes the torso sideways when standing.
-  Relaxed joints enforce only min/max angle limits, as distances.
+  The solve is a plain distance constraint. An earlier PBD
+  angle-gradient solve was replaced: exact hinge behaviour is not
+  required by design, and the angle solve measured as the dominant
+  ROM cost. Distance muscles drift sideways over seconds when
+  holding still; the player is the balance loop.
+- Distance solve runs in 8.8 fixed point with 16-bit operands so
+  the 68000 uses muls.w and divs.w. Positions stay 16.16. This
+  took the ROM from under 1 to 12 pair-steps/s. See docs/spike.md.
 - Solver: Verlet integration, 4 substeps per 1/60 s step, 3
   relaxation passes per substep, inverse-mass weighting (heavy
   torso, light limbs), ground plane with per-point radius, no
@@ -57,23 +62,21 @@ checks. The core has none; verify with
 
 - Drop: relax all, drop 2 units, 300 steps. Head 3.680 to 0.110,
   min ground clearance 0.0000, all points bounded. Pass.
-- Stand: hold all, 600 steps. Head 1.680 to 1.444 at 60 steps
-  (upright, pass), but 0.110 at 600 steps: long-run hold-all falls
-  forward. Known limitation, see below.
+  Hash `46bc7737`.
+- Stand: hold all, 600 steps. Head 1.680 to 1.666 at 60 steps
+  (upright, pass), but 0.110 at 600 steps with 7.6 units drift:
+  long-run hold-all falls and walks sideways. Known limitation.
 - Determinism: scripted joint changes over 240 steps, run twice,
-  identical hash `dbe69874`. Pass.
+  identical hash `6ca31d3a`. Pass.
 - Contract: zero gravity, pinned torso, contract right knee and
-  elbow for 90 steps. Knee 173.4 to 47.0 degrees, elbow 172.6 to
-  44.3 degrees. Pass.
-- Shoulder: contract left shoulder, elbow rises 0.136 units and
-  pelvis-elbow distance opens 0.331 to 0.563. Pass, with the
-  hinge-plane caveat below.
-- Performance: about 18,300 steps/s on host, about 55 us/step, one body,
-  552 constraint solves per step (46 constraints x 3 passes x
-  4 substeps). Host number only; the 68000 will be far slower.
-  The budget that matters is turn precompute: a 20-step turn for
-  two bodies is 40 body-steps, which can spread over the planning
-  and lock-in time instead of one frame.
+  elbow for 90 steps. Knee 173.4 to 47.4 degrees, elbow 172.6 to
+  42.9 degrees. Pass.
+- Shoulder: contract left shoulder, elbow rises 0.133 units and
+  pelvis-elbow distance opens 0.328 to 0.559. Pass.
+- Performance: about 45,000 steps/s on host, about 22 us/step, one
+  body, 552 constraint solves per step at host defaults
+  (46 constraints x 3 passes x 4 substeps). ROM measured rate is
+  12 pair-steps/s at 2 substeps x 1 iteration, see docs/spike.md.
 
 ## Honest limitations and stubs
 
@@ -83,14 +86,11 @@ checks. The core has none; verify with
   player is the balance loop, as in Toribash. If that feels bad in
   the spike, options are a wider stance, stronger ankle hold, or
   a small balance assist in hold state. Not decided.
-- Muscles are ball joints, not hinges. They control bend amount,
-  not bend plane. Measured: contracting a shoulder raises the arm
-  sideways as much as forward. Hinge-plane constraints (axis per
-  joint, derived from torso orientation) are the next physics step
-  and are required before pec/chest/lumbar/glute joints make sense.
-- Stubbed joints: chest twist, lumbar lateral, glutes, pecs. They
-  need extra points or hinge axes. The 14 implemented joints cover
-  neck, abs, shoulder, elbow, wrist, hip, knee, ankle per side.
+- Muscles are ball joints, not hinges, by design decision
+  (research section 10). They control bend amount, not bend plane.
+- Stubbed joints: chest twist, lumbar lateral, glutes, pecs. The
+  14 implemented joints cover neck, abs, shoulder, elbow, wrist,
+  hip, knee, ankle per side.
 - No fighter-vs-fighter collision, grab, damage, or dismemberment
   yet. Sphere-vs-sphere between body parts is the planned route
   (research section 4); point radii already exist for it.
@@ -98,20 +98,11 @@ checks. The core has none; verify with
 - Ground is an infinite plane. Dojo ring and DQ checks are game
   logic on top of point contact flags, not physics.
 
-## Wiring into the ROM (next steps)
+## Wiring into the ROM
 
-1. Move `physics.c` / `physics.h` to `src/`, add to the SGDK build.
-   No code changes expected; watch for 64-bit helper cost in
-   `fx_mul` / `fx_div` / `fx_sqrt` and profile on BlastEm.
-2. Projection: fixed camera at a slight angle. Screen x from world
-   X and Z, screen y from world Y and Z, ball sprite size and draw
-   order from depth. Point radius gives the base ball size per
-   body part; depth picks the pre-rendered size frame.
-3. One sprite per point (21 per fighter, 42 total) to start; add
-   mid-limb fill balls only if the scanline budget allows.
-4. Turn loop: planning with ghost (copy body struct, simulate
-   ahead, draw ghost balls in a third palette or dithered), lock
-   in, simulate the turn recording point positions per step, play
-   back at 60 fps.
-5. Joint selection UI on top of the joint table: cursor moves to
-   nearest joint in D-pad direction, selected ball flashes.
+Done in the ROM spike, see docs/spike.md. The core is in `src/`,
+the ROM draws 15 balls per fighter with depth sorting, pad joint
+selection, turn playback with interpolation, and a boot benchmark.
+Next physics work: ghost preview, fighter collision, and solver
+cost cuts (constraint count, tiny-error skip) before collision
+adds sphere pair checks.
