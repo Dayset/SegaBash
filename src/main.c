@@ -34,38 +34,33 @@
 
 /* Drawn balls per fighter. kind 0: physics point a. kind 1: midpoint
  * of points a and b (mid-limb fill). kind 2: head variant of point a.
- * size index: 0=8px 1=12px 2=16px 3=24px 4=32px. */
-typedef struct { u8 a, b, size, kind; } draw_def;
+ * dia is the base diameter in px at zoom 1.0 and neutral depth.
+ * V5: actual diameter is continuous, base times zoom times a depth
+ * factor, rounded to the nearest of the 1 px sprite sizes 5..32.
+ * The old 5-size set (8/12/16/24/32) jumped 33 to 50 percent when
+ * rotation or zoom crossed a threshold. */
+typedef struct { u8 a, b, dia, kind; } draw_def;
 static const draw_def draw_defs[DRAW_COUNT] = {
-    { SB_HEAD, 0, 4, 2 },
-    { SB_NECK, 0, 1, 0 }, { SB_CHEST, 0, 3, 0 },
-    { SB_LUMBAR, 0, 1, 0 }, { SB_PELVIS, 0, 3, 0 },
-    { SB_R_SHOULDER, 0, 2, 0 }, { SB_R_ELBOW, 0, 2, 0 },
-    { SB_R_HAND, 0, 2, 0 },
-    { SB_L_SHOULDER, 0, 2, 0 }, { SB_L_ELBOW, 0, 2, 0 },
-    { SB_L_HAND, 0, 2, 0 },
-    { SB_R_HIP, 0, 2, 0 }, { SB_R_KNEE, 0, 2, 0 },
-    { SB_R_ANKLE, 0, 1, 0 }, { SB_R_FOOT, 0, 2, 0 },
-    { SB_L_HIP, 0, 2, 0 }, { SB_L_KNEE, 0, 2, 0 },
-    { SB_L_ANKLE, 0, 1, 0 }, { SB_L_FOOT, 0, 2, 0 },
+    { SB_HEAD, 0, 32, 2 },
+    { SB_NECK, 0, 12, 0 }, { SB_CHEST, 0, 24, 0 },
+    { SB_LUMBAR, 0, 12, 0 }, { SB_PELVIS, 0, 24, 0 },
+    { SB_R_SHOULDER, 0, 16, 0 }, { SB_R_ELBOW, 0, 16, 0 },
+    { SB_R_HAND, 0, 16, 0 },
+    { SB_L_SHOULDER, 0, 16, 0 }, { SB_L_ELBOW, 0, 16, 0 },
+    { SB_L_HAND, 0, 16, 0 },
+    { SB_R_HIP, 0, 16, 0 }, { SB_R_KNEE, 0, 16, 0 },
+    { SB_R_ANKLE, 0, 12, 0 }, { SB_R_FOOT, 0, 16, 0 },
+    { SB_L_HIP, 0, 16, 0 }, { SB_L_KNEE, 0, 16, 0 },
+    { SB_L_ANKLE, 0, 12, 0 }, { SB_L_FOOT, 0, 16, 0 },
     /* mid-limb balls: upper arm, forearm, thigh, shin, both sides */
-    { SB_R_SHOULDER, SB_R_ELBOW, 1, 1 },
-    { SB_R_ELBOW, SB_R_WRIST, 1, 1 },
-    { SB_L_SHOULDER, SB_L_ELBOW, 1, 1 },
-    { SB_L_ELBOW, SB_L_WRIST, 1, 1 },
-    { SB_R_HIP, SB_R_KNEE, 1, 1 },
-    { SB_R_KNEE, SB_R_ANKLE, 1, 1 },
-    { SB_L_HIP, SB_L_KNEE, 1, 1 },
-    { SB_L_KNEE, SB_L_ANKLE, 1, 1 }
-};
-static const u8 size_sprite_px[5] = { 8, 16, 16, 24, 32 };
-static const u16 size_tile[5] = {
-    SPHERE8_TILE, SPHERE12_TILE, SPHERE16_TILE,
-    SPHERE24_TILE, SPHERE32_TILE
-};
-static const u16 size_tile_dark[5] = {
-    SPHERE8_DARK_TILE, SPHERE12_DARK_TILE, SPHERE16_DARK_TILE,
-    SPHERE24_DARK_TILE, SPHERE32_DARK_TILE
+    { SB_R_SHOULDER, SB_R_ELBOW, 12, 1 },
+    { SB_R_ELBOW, SB_R_WRIST, 12, 1 },
+    { SB_L_SHOULDER, SB_L_ELBOW, 12, 1 },
+    { SB_L_ELBOW, SB_L_WRIST, 12, 1 },
+    { SB_R_HIP, SB_R_KNEE, 12, 1 },
+    { SB_R_KNEE, SB_R_ANKLE, 12, 1 },
+    { SB_L_HIP, SB_L_KNEE, 12, 1 },
+    { SB_L_KNEE, SB_L_ANKLE, 12, 1 }
 };
 
 /* Skeleton segments drawn as thin lines under the balls. */
@@ -97,6 +92,15 @@ static const u8 joint_ring_point[SB_JOINT_COUNT] = {
     SB_L_SHOULDER, SB_L_ELBOW, SB_L_HAND,
     SB_R_KNEE, SB_R_KNEE, SB_R_ANKLE,
     SB_L_KNEE, SB_L_KNEE, SB_L_ANKLE
+};
+/* Base diameter of the ball each selection ring sits on, so the
+ * ring can be sized to the ball (even diameters 10..32). */
+static const u8 joint_ring_dia[SB_JOINT_COUNT] = {
+    32, 24,
+    16, 16, 16,
+    16, 16, 16,
+    16, 16, 12,
+    16, 16, 12
 };
 static const char *state_name[4] = { "relax", "hold", "contract", "extend" };
 
@@ -552,11 +556,37 @@ static void run_benchmarks(void)
 typedef struct {
     s16 x, y;       /* center */
     fx z;
-    u8 size;        /* size index */
+    u8 dia;         /* diameter px, 5..32 */
     u8 pal;
     u8 dark;
     u8 head;
 } draw_ball;
+
+/* Continuous desired diameter: base px times camera zoom (8.8,
+ * clamped 0.50..1.25 by framing) times a depth factor. Depth z is
+ * rotated depth, positive near. Factor is 1.0 at z 0, about plus
+ * or minus 10 percent at the extremes, clamped 230..282 in 8.8 so
+ * rotation grows and shrinks balls smoothly through the 1 px size
+ * set instead of one coarse step at a far-side threshold. Rounded
+ * to nearest px, clamped to the generated 5..32 range. Desired
+ * ranges: base 12 wants 5..17, base 16 wants 7..22, base 24 wants
+ * 11..32, head base 32 wants 14..32. */
+static u8 desired_dia(u8 base, fx z)
+{
+    s16 factor = (s16)(256 + ((z >> 8) >> 3));
+    s32 dia;
+    if (factor < 230) factor = 230;
+    if (factor > 282) factor = 282;
+    /* 16-bit operands only: base*zoom fits 16 bits (max 32*320),
+     * shifted down 4, times factor is one muls.w. The direct
+     * 32-bit form is a library call on 68000 and cost draw rate.
+     * Truncation error is under 0.1 px before rounding. */
+    dia = (((s32)(s16)(((s16)base * cam_scale) >> 4) * factor)
+           + 2048) >> 12;
+    if (dia < BALL_DIA_MIN) dia = BALL_DIA_MIN;
+    if (dia > BALL_DIA_MAX) dia = BALL_DIA_MAX;
+    return (u8)dia;
+}
 
 static void draw_bodies(u16 interp, u16 sel_joint, bool ring_on)
 {
@@ -583,18 +613,13 @@ static void draw_bodies(u16 interp, u16 sel_joint, bool ring_on)
                 z = (z + proj_z[b][def->b]) / 2;
             }
             ball->z = z;
-            ball->size = def->size;
             ball->head = (def->kind == 2) ? 1 : 0;
-            ball->dark = 0;
-            /* Far side: smaller and darker. Head keeps its size. */
-            if (z < FX_MILLI(-140))
-            {
-                ball->dark = 1;
-                if (ball->size > 0 && !ball->head) ball->size--;
-            }
-            if (cam_scale < 192 && ball->size > 0) ball->size--;
-            else if (cam_scale > 288 && ball->size < 4 && !ball->head)
-                ball->size++;
+            /* Far side darker. Size is continuous in depth and
+             * zoom, see desired_dia. */
+            ball->dark = (z < FX_MILLI(-140)) ? 1 : 0;
+            ball->dia = desired_dia(def->dia, z);
+            if (ball->head && ball->dia < HEAD_DIA_MIN)
+                ball->dia = HEAD_DIA_MIN;
             ball->pal = (b == 0) ? PAL1 : PAL2;
         }
     }
@@ -624,22 +649,38 @@ static void draw_bodies(u16 interp, u16 sel_joint, bool ring_on)
 
     /* Selection ring over the ball, ball stays readable under it. */
     {
+        /* Ring sized to the selected ball: its continuous diameter
+         * plus about 6 px, rounded to an even generated ring size,
+         * clamped 10..32. Positioned like the balls below so it
+         * stays centered as sizes step by 1 px. */
         s16 rx = -32, ry = -32;
-        fx rz;
-        (void)rz;
+        u8 ring_dia = 32;
+        u16 ring_px = 32;
         if (ring_on)
         {
-            rx = proj_x[0][joint_ring_point[sel_joint]] - 16;
-            ry = proj_y[0][joint_ring_point[sel_joint]] - 16;
+            u16 pt = joint_ring_point[sel_joint];
+            u8 dia = desired_dia(joint_ring_dia[sel_joint],
+                                 proj_z[0][pt]);
+            ring_dia = (u8)((dia + 7) & ~1);
+            if (ring_dia < RING_DIA_MIN) ring_dia = RING_DIA_MIN;
+            if (ring_dia > 32) ring_dia = 32;
+            ring_px = ball_container_px[ring_dia - BALL_DIA_MIN];
+            rx = proj_x[0][pt] - (ring_dia >> 1) -
+                 ((ring_px - ring_dia) >> 1);
+            ry = proj_y[0][pt] - (ring_dia >> 1) -
+                 ((ring_px - ring_dia) >> 1);
         }
-        VDP_setSpriteFull(0, rx, ry, SPRITE_SIZE(4, 4),
+        VDP_setSpriteFull(0, rx, ry,
+                          SPRITE_SIZE(ring_px >> 3, ring_px >> 3),
                           TILE_ATTR_FULL(PAL3, TRUE, FALSE, FALSE,
-                                         BALL_TILE + RING32_TILE),
+                                         BALL_TILE +
+                                         ring_tile[(ring_dia -
+                                                    RING_DIA_MIN) >> 1]),
                           1);
         if (ring_on && count_scan)
         {
             s16 ly;
-            for (ly = ry; ly < ry + 32; ly++)
+            for (ly = ry; ly < ry + (s16)ring_px; ly++)
                 if (ly >= 0 && ly < 224) line_count[ly]++;
         }
     }
@@ -647,17 +688,24 @@ static void draw_bodies(u16 interp, u16 sel_joint, bool ring_on)
     for (i = 0; i < n; i++)
     {
         draw_ball *ball = &balls[i];
-        u16 px = size_sprite_px[ball->size];
-        s16 sx = ball->x - (px >> 1);
-        s16 sy = ball->y - (px >> 1);
+        u16 px = ball_container_px[ball->dia - BALL_DIA_MIN];
+        /* Center the ball, not the container: sprite origin is
+         * center minus half diameter minus container pad. As the
+         * diameter steps by 1 px, growth alternates sides and the
+         * center stays put within half a pixel, no position jump
+         * when the container rounds up at 9, 17 or 25 px. */
+        s16 sx = ball->x - (ball->dia >> 1) - ((px - ball->dia) >> 1);
+        s16 sy = ball->y - (ball->dia >> 1) - ((px - ball->dia) >> 1);
         u16 tile;
         s16 ly;
         if (ball->head)
-            tile = BALL_TILE + (ball->dark ? HEAD32_DARK_TILE
-                                           : HEAD32_TILE);
+            tile = BALL_TILE + (ball->dark ?
+                head_tile_dark[ball->dia - HEAD_DIA_MIN] :
+                head_tile[ball->dia - HEAD_DIA_MIN]);
         else
-            tile = BALL_TILE + (ball->dark ? size_tile_dark[ball->size]
-                                           : size_tile[ball->size]);
+            tile = BALL_TILE + (ball->dark ?
+                sphere_tile_dark[ball->dia - BALL_DIA_MIN] :
+                sphere_tile[ball->dia - BALL_DIA_MIN]);
         VDP_setSpriteFull(i + 1, sx, sy,
                           SPRITE_SIZE(px >> 3, px >> 3),
                           TILE_ATTR_FULL(ball->pal, TRUE, FALSE, FALSE,

@@ -1,29 +1,57 @@
 #!/usr/bin/env python3
-"""Generate shaded sphere sprite tiles, head variant, and marker ring.
+"""Generate shaded sphere sprite tiles, head variant, and marker rings.
 
-Sizes 8/12/16/24/32 px, normal and dark. Output: src/sphere_tiles.h,
-one tile blob plus tile-offset defines. Palette indices 1..7 dark to
-bright; dark variant uses 8..14, which each fighter palette fills
-with a dimmer ramp of the same hue, so far side balls read darker
-without spending another palette. One tile set serves every ball
-color via palette.
+V5 fine sizes: balls at every 1 px diameter step, 5..32 px, normal
+and dark. The old set (8/12/16/24/32) jumped 33 to 50 percent when
+rotation or zoom crossed a threshold. 1 px steps cap the jump at
+20 percent for the smallest 5 px ball, 12.5 percent at 8 px, and
+about 3 percent at 31 px.
 
-12 px balls live in a 16x16 sprite, centered. Sprite pixel size is
-in the main.c size table, not here.
+Range justification, from desired diameter in main.c (base diameter
+times zoom 0.50..1.25 times depth factor 0.90..1.10): small balls
+(base 12) want 5..17 px, limb balls (base 16) 7..22, torso (base
+24) 11..32, head (base 32) 14..32. So spheres cover 5..32 and the
+headband head covers 12..32 with margin. Rings are even diameters
+10..32, selected ball diameter plus about 6 px, clamped.
 
-HEAD32 is a 32 px sphere with a white headband stripe (index 7,
-dark variant index 14) so the head reads instantly. RING32 is a
-transparent 32x32 sprite with a 2 px ring outline, used as the
-selected-joint marker over the ball instead of recoloring it.
+Output: src/sphere_tiles.h, one tile blob plus lookup arrays indexed
+by diameter. Palette indices 1..7 dark to bright; dark variant uses
+8..14, which each fighter palette fills with a dimmer ramp of the
+same hue, so far side balls read darker without spending another
+palette. One tile set serves every ball color via palette. Dark
+needs separate tiles because the palette index offset is baked into
+the tile data; there is no spare palette for a dark red and a dark
+blue, palettes are background, red, blue, ring.
+
+Hardware sprite containers round up to 8 px: diameter 5..8 in an
+8x8 sprite (1 tile), 9..16 in 16x16 (4 tiles), 17..24 in 24x24
+(9 tiles), 25..32 in 32x32 (16 tiles). The ball is centered in its
+container with pad = (container - diameter) // 2, and main.c
+positions the sprite so growth alternates sides by 1 px instead of
+jumping. VRAM cost is printed by this script and recorded in
+docs/spike.md.
 """
 import math
 import pathlib
 
-SIZES = [8, 12, 16, 24, 32]
+SIZES = list(range(5, 33))        # ball diameters, 1 px steps
+HEAD_SIZES = list(range(12, 33))  # headband head diameters
+RING_SIZES = list(range(10, 33, 2))  # selection ring diameters
 # light direction, upper left, toward viewer
 LX, LY, LZ = -0.45, -0.55, 0.70
 _norm = math.sqrt(LX * LX + LY * LY + LZ * LZ)
 LX, LY, LZ = LX / _norm, LY / _norm, LZ / _norm
+
+
+def container(size):
+    """Hardware sprite container edge for a ball diameter."""
+    if size <= 8:
+        return 8
+    if size <= 16:
+        return 16
+    if size <= 24:
+        return 24
+    return 32
 
 
 def shade(x, y, size):
@@ -53,20 +81,22 @@ def sphere_px(size, headband=False):
     return px
 
 
-def ring_px(size=32):
+def ring_px(size):
+    """Transparent sprite, 2 px ring outline at the edge."""
     px = [[0] * size for _ in range(size)]
     c = (size - 1) / 2.0
+    outer = size / 2.0 - 0.5
     for y in range(size):
         for x in range(size):
             d = math.hypot(x - c, y - c)
-            if 13.5 <= d <= 15.5:
+            if outer - 2.0 < d <= outer:
                 px[y][x] = 7
     return px
 
 
-def tiles_for(px, size, index_offset, sprite_size=None):
-    """Tile words for a size x size image in a sprite_size sprite."""
-    sprite_size = sprite_size or size
+def tiles_for(px, size, index_offset):
+    """Tile words for a size x size image centered in its container."""
+    sprite_size = container(size)
     pad = (sprite_size - size) // 2
     words = []
     n = sprite_size // 8
@@ -88,40 +118,63 @@ def tiles_for(px, size, index_offset, sprite_size=None):
 
 def main():
     blob = []
-    defines = []
+    tables = {}
 
-    def add(name, words):
-        defines.append((name, len(blob) // 8))
-        blob.extend(words)
+    def add_table(name, entries):
+        """entries: list of (diameter, words). Records tile offsets."""
+        offsets = []
+        for _dia, words in entries:
+            offsets.append(len(blob) // 8)
+            blob.extend(words)
+        tables[name] = offsets
+        return sum(len(w) // 8 for _d, w in entries)
 
+    counts = {}
     for dark in (0, 7):
-        for size in SIZES:
-            name = f"SPHERE{size}" + ("_DARK" if dark else "")
-            sprite = 16 if size == 12 else size
-            add(name, tiles_for(sphere_px(size), size, dark, sprite))
-    for dark in (0, 7):
-        name = "HEAD32" + ("_DARK" if dark else "")
-        add(name, tiles_for(sphere_px(32, headband=True), 32, dark))
-    add("RING32", tiles_for(ring_px(), 32, 0))
+        suffix = "_dark" if dark else ""
+        counts["sphere" + suffix] = add_table(
+            "sphere_tile" + suffix,
+            [(s, tiles_for(sphere_px(s), s, dark)) for s in SIZES])
+        counts["head" + suffix] = add_table(
+            "head_tile" + suffix,
+            [(s, tiles_for(sphere_px(s, headband=True), s, dark))
+             for s in HEAD_SIZES])
+    counts["ring"] = add_table(
+        "ring_tile", [(s, tiles_for(ring_px(s), s, 0)) for s in RING_SIZES])
 
     total_tiles = len(blob) // 8
     out = pathlib.Path(__file__).resolve().parent.parent / "src" / "sphere_tiles.h"
     lines = [
         "// Generated by tools/gen_sphere.py, do not edit by hand.",
-        "// Spheres 8/12/16/24/32 px, head with headband, marker ring.",
-        "// Normal indices 1..7, dark variants 8..14.",
-        "// Defines are tile offsets into sphere_tiles_all.",
+        "// V5 fine sizes: balls 5..32 px in 1 px steps, headband head",
+        "// 12..32 px, rings even 10..32 px. Normal indices 1..7, dark",
+        "// variants 8..14. Lookup arrays hold tile offsets into",
+        "// sphere_tiles_all, indexed by diameter minus the minimum.",
+        f"#define BALL_DIA_MIN {SIZES[0]}",
+        f"#define BALL_DIA_MAX {SIZES[-1]}",
+        f"#define HEAD_DIA_MIN {HEAD_SIZES[0]}",
+        f"#define RING_DIA_MIN {RING_SIZES[0]}",
+        f"#define SPHERE_TILE_COUNT {total_tiles}",
     ]
-    for name, off in defines:
-        lines.append(f"#define {name}_TILE {off}")
-    lines.append(f"#define SPHERE_TILE_COUNT {total_tiles}")
+    for name, offsets in tables.items():
+        lines.append(f"static const u16 {name}[{len(offsets)}] = {{")
+        for i in range(0, len(offsets), 8):
+            lines.append("    " + ", ".join(str(o) for o in offsets[i:i + 8]) + ",")
+        lines.append("};")
+    lines.append(f"static const u8 ball_container_px[{len(SIZES)}] = {{")
+    cont = [container(s) for s in SIZES]
+    for i in range(0, len(cont), 8):
+        lines.append("    " + ", ".join(str(c) for c in cont[i:i + 8]) + ",")
+    lines.append("};")
     lines.append(f"static const u32 sphere_tiles_all[{len(blob)}] = {{")
     for i in range(0, len(blob), 4):
         lines.append("    " + ", ".join(f"0x{w:08X}" for w in blob[i:i + 4]) + ",")
     lines.append("};")
     lines.append("")
     out.write_text("\n".join(lines))
-    print(f"wrote {out} ({total_tiles} tiles)")
+    for name, n in counts.items():
+        print(f"  {name}: {n} tiles ({n * 32} bytes)")
+    print(f"wrote {out} ({total_tiles} tiles, {total_tiles * 32} bytes)")
 
 
 if __name__ == "__main__":

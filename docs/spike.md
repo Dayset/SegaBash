@@ -475,3 +475,95 @@ clean rebuild identical.
 Remaining: torso and arm cluster in angled view, standing drift
 2.8 units over 10 s, no collision, grab, damage, DQ or ghost
 yet. Ghost next.
+
+## V5: fine ball sizes (2026-12-17)
+
+Dayset: ROM can store almost any number of sprites, but the limited
+size set makes ball size jump when rotating. Correct, and the step
+was large: sizes were 8, 12, 16, 24, 32 px, so crossing a threshold
+grew a ball by 50, 33, 50 or 33 percent in one frame. Far side and
+zoom each moved one whole step too.
+
+### New size set and selection
+
+Balls are now generated at every 1 px diameter step, 5..32 px,
+light and dark. Headband head 12..32 px in 1 px steps. Selection
+ring even diameters 10..32 px, sized to the selected ball plus
+about 6 px instead of a fixed 32 px ring around a 16 px elbow.
+
+Diameter is continuous: base diameter (head 32, torso 24, limb
+joint 16, small and mid balls 12) times camera zoom (0.50..1.25)
+times a depth factor (about 0.90 far to 1.10 near, from rotated
+depth), rounded to the nearest generated size. Desired ranges over
+all zoom and depth: small 5..17 px, limb 7..22, torso 11..32, head
+14..32, which is what sets the generated ranges. The sprite origin
+centers the ball, not its hardware container, so as diameter steps
+by 1 px growth alternates sides and the center stays within half a
+pixel. No hysteresis needed at 1 px steps.
+
+Smoothness, verified by tools/check_sizes.py, which mirrors the ROM
+integer math and sweeps zoom and depth per ball role:
+
+| Step | Old | New |
+|---|---|---|
+| 8 to 12 px | +50% | 8 to 9 px, +12.5% |
+| 12 to 16 px | +33% | 12 to 13 px, +8.3% |
+| 16 to 24 px | +50% | 16 to 17 px, +6.2% |
+| 24 to 32 px | +33% | 24 to 25 px, +4.2% |
+| smallest | 8 px floor | 5 to 6 px, +20%, extreme zoom-out only |
+| largest | 32 px cap | 31 to 32 px, +3.2% |
+
+Max step in any zoom or depth sweep is +16.7 percent (a 6 px small
+ball at low zoom), against +50 percent before. Typical limb and
+torso balls step 4 to 8 percent. That is the roughly ten times
+smoother Dayset asked for where balls actually live on screen.
+
+### VRAM and ROM cost
+
+Hardware containers round up to 8 px: diameter 5..8 uses 1 tile,
+9..16 uses 4, 17..24 uses 9, 25..32 uses 16. Dark variants need
+their own tiles because the palette index offset is baked into the
+tile data, and no palette is spare (background, red, blue, ring).
+
+| Set | Sizes | Tiles | Bytes |
+|---|---|---|---|
+| Sphere light | 5..32 | 236 | 7552 |
+| Sphere dark | 5..32 | 236 | 7552 |
+| Head light | 12..32 | 220 | 7040 |
+| Head dark | 12..32 | 220 | 7040 |
+| Rings | even 10..32 | 116 | 3712 |
+| Total | | 1028 | 32896 (32.1 KB) |
+
+VRAM layout: system 16 tiles, balls 1028, floor 2, skeleton line
+pool 192, ending at tile 1238. Font tiles start at 1440, tile space
+ends at plane B (0xC000), so 202 tiles (6.3 KB) stay free before
+the font, inside 64 KB VRAM with plane maps above. Old set was 116
+tiles, so this spends 912 more tiles, 28.5 KB. ROM tile data grows
+by that amount and the padded ROM goes 131072 to 262144 bytes.
+Genesis ROM space is not the constraint here, VRAM is, and it fits.
+
+### Cost and verification
+
+Profile HUD, planning angled view: physics 8 pair-steps/s, lines
+20/s, draw 30/s, projection 78/s, worst scanline 15 of 20, zoom
+100 percent. Rotated view scanline 14, side view 16 (was 17 in v2
+side view), sprites still 55 of 80. Larger containers did not push
+scanline count up in these views. One trap: the first diameter
+formula used a 32-bit multiply, a library call on 68000, and draw
+rate fell to 28/s. Split into 16-bit operands, one muls.w, back to
+30/s, inside benchmark variance of the old 32/s.
+
+Host tests all pass, physics untouched, hashes unchanged: drop
+4fb10687, stand e5f63f87, determinism 8982f226, demo 56d39716,
+performance dc880324. ROM 262144 bytes, MD5
+5825b2fc493574e75f7603ee7a977f39, clean rebuild identical.
+Screenshots: docs/spike5.png planning, docs/rotate5.png rotated
+view, docs/title5.png attract. Planning and rotated shots were
+captured from temporary boot-state builds (title off, initial yaw
+set) because synthetic keys do not reach BlastEm under Xvfb; same
+code otherwise, final ROM rebuilt clean from real source.
+
+Remaining size pop sources, honest list: dark far-side shading is
+still a binary switch at one depth threshold, ball positions are
+whole pixels, and diameter caps at 32 px for head and torso at
+high zoom. Rotation cadence stutter is issue #1, separate pass.
