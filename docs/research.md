@@ -225,3 +225,50 @@ Genesis pad: D-pad, A/B/C, Start (6-button adds X/Y/Z, Mode).
   64 KB VRAM); SGDK docs/skills (fix16/fix32, no floats, DMA budget).
 - Physics: Jakobsen 2001 Verlet ragdoll, via mysimulator.uk and
   gamedevksa summaries.
+
+## 9. Addendum: Batman & Robin sphere arm, from Coding Secrets transcript
+
+Dayset supplied a transcript of Jon Burton (Coding Secrets) breaking
+down The Adventures of Batman & Robin on Genesis. The sphere effect,
+timestamp about 02:57:
+
+- About 20 spheres form the arm. Spheres need no rotation shown.
+- Roughly 4 sizes of orange sphere and 2 of black, probably about 16
+  size frames per sphere stored in memory, drawn as sprites.
+- Possibly one sphere size animation shared across colors via two
+  palettes, with palette values updated live each frame to darken the
+  arm as it swings into the background and lighten it coming forward.
+- The rest is maths for the arm movement. Same effect seen years
+  earlier in an Amiga demo, slower there for lack of sprite hardware.
+
+Other tricks in the same video, relevant to our arena:
+
+- Perspective floor and buildings: one background image, per-scanline
+  horizontal scroll via H-interrupts, pre-skewed repeating texture so
+  the skew wraps seamlessly. Cheap, no polygons.
+- Rotation illusion: per-line H scroll plus V scroll in 16 px strips.
+- Squash and stretch: H-interrupts skipping or doubling lines.
+
+### What this changes for SegaBash
+
+Rendering was never "full 3D". There are three separate choices:
+
+1. Simulation: 3D points or 2D plane. Still open, spike decides.
+2. Rendering: sphere sprites at pre-rendered sizes, depth picks size
+   and draw order. Settled, this is the Ballz and Batman technique.
+   Polygon rendering is not on the table at any point.
+3. Arena presentation: raster tricks. A line-scroll skewed dojo floor
+   sells depth for almost no CPU, whichever simulation wins.
+
+Palette caution: live palette darkening works when one arm owns a
+palette. We have 4 palettes total and two fighters plus background
+plus UI. Depth shading should be baked into tile variants (far balls
+use darker color indices in the same palette), not live palette
+updates, unless the arena and UI share one palette and each fighter
+gets near and far palettes.
+
+Even in the 2D simulation fallback, presentation can stay 2.5D:
+far-side limbs smaller and darker, skewed perspective floor, shadow
+blobs under fighters. That keeps most of the Ballz look with 2D
+controls. The look difference between 2D and 3D simulation is then
+mostly in the moves, not the rendering.
