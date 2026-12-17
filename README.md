@@ -63,6 +63,12 @@ B extend, C hold/relax, Left/Right rotate camera, Mode/Z camera
 presets (3-button: hold Start, tap Left/Right), Start (on release)
 plays the 5-step turn, X debug shove.
 
+V16 physics: Toribash-style joints. Limb joints are hinges with
+hard angle ranges (no backward bending), contract/extend drive to
+the range end like Toribash, pec swings the arm horizontally and
+shoulder raises it, hip raises the leg and glute spreads it. See
+the v16 section of docs/spike.md.
+
 V15 look: shaded sphere sprites (dark rim, lit dithered ramp,
 specular), limbs as tapered ball chains, crimson top, indigo
 pants, gold gloves and boots, 51 balls. See the v15 section of

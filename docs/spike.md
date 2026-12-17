@@ -1577,3 +1577,69 @@ work at all unless enabled). Y no longer toggles debug in game.
 
 Screens: docs/v14-before.png, docs/v15-after.png,
 docs/v15-planning.png, docs/v15-title-menu.png.
+
+## V16 Toribash joints: hinge angles, limits, motors (2026-12-17)
+
+Dayset: joints and muscles should work like 3D Toribash, no
+backward bending; first make proper moves, damage later.
+
+What changed in `src/physics.c`:
+
+- Limb joints are angle joints now (neck and abs keep the v4
+  distance muscle). Pec then shoulder is a gimbal on the chest
+  frame (pec swings the arm forward/back about chest up, shoulder
+  raises/lowers it about the pec-turned forward axis), exactly the
+  Toribash split. Legs are hip then glute on the pelvis frame, so
+  the gimbal pole sits at 90 deg sideways splits, out of range.
+  Elbow, wrist, knee and ankle are hinges with a stored axis
+  carried by the parent segment and re-read from the bent limb
+  only on its allowed side: bent backward, the axis is kept, the
+  angle reads negative and the limit pushes back.
+- Ranges are degrees from the T-pose (table `ang_defs`): elbow
+  0..145, knee 0..150, wrist -60..70, ankle -40..+35 around its
+  45 deg rest, pec -50..110, shoulder -80..85, hip -40..120,
+  glute -30..75. Limits are hard in every state (held joints get
+  a 2 deg band so standing noise does not trip them).
+- Contract/extend: the motor target travels to the range end at
+  the joint's rate (Toribash: push until the limit), a damped
+  servo with a torque cap per substep. Corrections are rotations
+  of the child chain about the joint with the reaction on the
+  parent body, split by rotational inertia, momentum conserving;
+  with the foot planted the body above takes it (jumps work).
+- Hold is the v15 strut plus v4 plane (proven standing). Angle
+  holds were tried at length and form feedback loops through the
+  torso braces and planted feet; logged in the code comments.
+- `sb_joint.stress` counts limit hits over 3 deg, saturating: the
+  hook for the damage model.
+
+Measured (host tests, all pass, 32-bit build identical hashes):
+
+| | v15 | v16 |
+|---|---|---|
+| knee shove, hold-all, world-frame hyperextension | 26.7 deg | 9.9 deg (joint angle 6.3) |
+| elbow shoved backward, relaxed | no limit | 0.2 deg |
+| ragdoll drop, worst limit overshoot | n/a | 3.0 deg |
+| T-pose noobclap (pecs contract), hand gap | n/a | 0.047 |
+| T-pose elbow contract | n/a | forearm forward, 145.7 deg |
+| guard hold 600 steps, head / drift | 1.635 / 0.20 | 1.629 / 0.43 |
+| jump from crouch, pelvis rise | 0.07 | 0.27, lands standing |
+| ROM physics, single body steps/s | 8 | 4 |
+
+Attract moves reworked for Toribash semantics from guard:
+noobclap opens the elbows as the pecs close, the kick no longer
+extends the standing hip, the shovel drops abs/ankle/hip extension
+(they topple a lone fighter with no opponent to hold).
+
+Known limits, next steps:
+
+- ROM physics rate halved (8 to 4 steps/s). `SB_LIMB_SKIP` (solve
+  held limbs once per step) measures 2x faster on host but
+  changes the shovel demo; profiling the angle solve on the 68000
+  is the next optimisation.
+- Shoulder raise stops at 85 deg: going over the top crosses the
+  arm's gimbal pole (arm vertical), where upper-arm twist is not
+  representable with points. Lowering stops at -80 for the same
+  reason.
+- 68000 traps found and fixed on the way: `SB_DEG` overflowed a
+  32-bit long, GCC emitted `__mulsi3` for 16-bit products (forced
+  `muls.w`), and an odd-address word load in `solve_hinge_plane`.

@@ -2,7 +2,7 @@ CC = gcc
 CFLAGS = -std=c99 -Wall -Wextra -O2 -I../src
 
 # Physics core is shared with the ROM: single source in ../src.
-test_physics: ../src/physics.c ../src/physics.h test_physics.c
+test_physics: ../src/physics.c ../src/physics.h ../src/attract.h test_physics.c
 	$(CC) $(CFLAGS) -o test_physics ../src/physics.c test_physics.c -lm
 
 # Toribash replay runner: host-only research tool, see
