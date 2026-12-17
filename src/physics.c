@@ -845,6 +845,8 @@ static void body_substep(sb_body *body, int sub)
 }
 
 
+void (*sb_substep_hook)(void);
+
 void sb_body_step(sb_body *body)
 {
     int i, sub;
@@ -904,8 +906,11 @@ void sb_body_step(sb_body *body)
             partner->dist_target = sb_point_distance(body, partner->a,
                                                      partner->b);
     }
-    for (sub = 0; sub < body->substeps; sub++)
+    for (sub = 0; sub < body->substeps; sub++) {
         body_substep(body, sub);
+        if (sb_substep_hook)
+            sb_substep_hook();
+    }
     body->step_count++;
 }
 

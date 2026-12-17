@@ -10,6 +10,12 @@ each joint (contract, extend, hold, relax), then a fixed number of
 frames plays out under physics. Single-fighter sandbox for now:
 plan a move, watch it play out, plan the next.
 
+Status: camera pass for issue #1 on top of v9: planning rotation
+60 fps (was 12 loops/s with 2 yaw updates/s), attract orbit
+32 fps with the camera turning every frame (was 10 loops/s,
+1 yaw update/s), 5-step turn 52 frames (was 84). See the issue #1
+section of docs/spike.md.
+
 Status: v9 playable in emulator, single fighter. Dayset ordered
 the second player removed completely to free resources; the host
 physics core stays two-body capable for replay work. Title

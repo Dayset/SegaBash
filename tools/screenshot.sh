@@ -11,6 +11,9 @@ BLASTEM="${BLASTEM:-/usr/games/blastem}"
 
 # BlastEm 0.6.3 pops a modal "Failed to set vsync" dialog under Xvfb and
 # blocks on it. Shim SDL_GL_SetSwapInterval to report success.
+# LP_NUM_THREADS=0 below: Mesa's default llvmpipe crashed BlastEm
+# with "stack smashing detected" inside libgallium in about half of
+# the runs (docs/toolchain.md, trap 7).
 if [ ! -f /tmp/segabash-shim.so ]; then
     cat > /tmp/segabash-shim.c <<'EOF'
 int SDL_GL_SetSwapInterval(int i) { (void)i; return 0; }
@@ -20,7 +23,8 @@ EOF
     gcc -shared -fPIC -o /tmp/segabash-shim.so /tmp/segabash-shim.c
 fi
 
-export DISPLAY=:99 LIBGL_ALWAYS_SOFTWARE=1 SDL_AUDIODRIVER=dummy
+export DISPLAY=:99 LIBGL_ALWAYS_SOFTWARE=1 SDL_AUDIODRIVER=dummy \
+    LP_NUM_THREADS=0
 Xvfb :99 -screen 0 800x600x24 +extension GLX &
 XV=$!
 sleep 1

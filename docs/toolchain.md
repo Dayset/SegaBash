@@ -68,6 +68,12 @@ BlastEm works).
    ends the sprite chain, so only sprite 0 draws. Use
    `VDP_setSpriteFull` with link = next index. Caught by the first
    screenshot, one ball instead of ten.
+7. **llvmpipe crash.** Under Xvfb, Mesa's threaded llvmpipe crashed
+   BlastEm ("stack smashing detected", backtrace in libgallium) in
+   about half of the runs. `tools/screenshot.sh` and
+   `tools/scenario.sh` set `LP_NUM_THREADS=0`, which fixes it at
+   full speed; `GALLIUM_DRIVER=softpipe` also works but runs at
+   12 fps.
 
 ## Build
 

@@ -22,6 +22,13 @@
  * turn (5 steps) then back to planning. Boot title screen plays
  * the demo script as a single-fighter attract replay with
  * orbiting camera; Start begins planning.
+ *
+ * Issue #1 render pass: yaw in 1/1024 turns eased every frame (orbit
+ * set from the clock), projection folded into one affine map with
+ * 16-bit multiplies, framing that settles exactly, lines rebuilt
+ * only when the projection changed (off while the planning camera
+ * moves), sprites and lines DMA queued for the same VBlank, attract
+ * frames drawn inside physics steps. See docs/spike.md issue #1.
  */
 
 #define BALL_TILE   TILE_USER_INDEX
@@ -198,50 +205,118 @@ static fx prev_pos[SB_POINT_COUNT][3];
 
 static u16 bench_steps;        /* single body steps per second */
 static u16 bench_line_builds;  /* skeleton line raster builds/s */
-static u16 bench_draw_builds;  /* projection+sort+sprite builds/s */
-static u16 bench_proj_builds;  /* projection+rotation only, /s */
+static u16 bench_draw_builds;  /* ball sizes+sort+sprite table, /s */
+static u16 bench_proj_builds;  /* projection+rotation+framing, /s */
+static u16 bench_hud_lines;    /* one timed HUD line redraw, /s */
 static u16 worst_scanline;     /* single fighter worst */
 static u16 sprite_count;       /* sprites in last draw */
 static bool in_playback;
-static bool force_scan_count;  /* benchmarks: count every draw */
 static u16 worst_line_tiles;   /* max dynamic line tiles in a frame */
-static bool lines_dirty = TRUE;
+static u16 loop_fps;           /* frames drawn in the last second */
+static u16 frames_drawn;       /* sprite tables queued, running count */
+static u32 drawn_vt;           /* vtimer when the last frame was drawn */
+static u16 turn_frames;        /* VBlank frames the last turn played,
+                                  Start release to last step done */
+static u32 turn_start;
+
+/* Live frame profile: worst scanlines per phase over the last
+ * second (262 lines = one NTSC frame): game logic, projection plus
+ * balls, lines, HUD, and the whole loop body before the VBlank wait. */
+enum { PH_IN, PH_DR, PH_LN, PH_HD, PH_ALL, PH_N };
+static u16 prof_max[PH_N], prof_show[PH_N];
+
+/* Scanline clock: lines since boot. vtimer counts VInts (line 224);
+ * the NTSC V counter runs 0x00-0xEA then 0xE5-0xFF, the repeated
+ * 0xE5-0xEA band is taken as its first pass (at most 6 lines off,
+ * inside VBlank). Lines 0xE0-0xE4 are skipped: the VInt may not have
+ * bumped vtimer yet. */
+static u32 prof_now(void)
+{
+    u32 vt;
+    u16 v;
+    do
+    {
+        vt = vtimer;
+        v = GET_VCOUNTER & 0xFF;
+    } while (vt != vtimer || (v >= 0xE0 && v < 0xE5));
+    v = (v <= 0xEA) ? v : v - 0xE5 + 235;
+    return vt * 262 + (v >= 224 ? v - 224 : v + 38);
+}
+
+static void prof_mark(u16 phase, u32 *t)
+{
+    u32 now = prof_now();
+    u16 d = (u16)(now - *t);
+    /* A VInt held off by a VRAM write can make one sample a frame
+     * off; drop those (no phase here runs 15 frames). */
+    if (d < 4000 && d > prof_max[phase]) prof_max[phase] = d;
+    *t = now;
+}
+
 static u32 sim_steps;        /* physics steps simulated this match */
 static u16 turn_frame;       /* steps done in current turn, 0..5 */
 static u32 match_frames;     /* VBlank frames since match start */
 static u32 plan_frames;      /* VBlank frames planning this turn */
-/* Camera yaw in 1/64 turns, pitch preset 0 normal, 1 high. */
-static u8 cam_yaw = 4;       /* 22.5 degrees, angled default */
+/* Camera yaw in 1/1024 turns (0.35 degrees). In planning it eases
+ * toward cam_yaw_t every frame, so taps, holds and presets all move
+ * smoothly; the attract orbit sets it from the clock (orbit_yaw).
+ * v3..v9 used 64 steps advanced every 6th (hold) or 8th (orbit)
+ * loop, so the view moved a few times a second. Pitch preset 0
+ * normal, 1 high. */
+#define YAW_MASK 1023
+static u16 cam_yaw = 64;     /* 22.5 degrees, angled default */
+static u16 cam_yaw_t = 64;
 static u8 cam_pitch = 0;
 static u8 cam_preset = 1;    /* index into preset table, 255 custom */
-/* Auto-framing: scale 8.8 (256 = 1.0), clamped 0.5..1.25, and
- * smoothed bounding-box center in base projected pixels. */
+/* Auto-framing: scale 8.8 (256 = 1.0), clamped 0.5..1.25, smoothed
+ * with 4 extra bits (scale_q >> 4 = scale); center in 1/16 px. The
+ * lerp snaps the last unit (ease8), so it stops dead; v3..v9 stalled
+ * 1..7 px short and marked the lines dirty every frame forever. */
 static s16 cam_scale = 256;
-static s16 cam_cx = 160;
-static s16 cam_cy = 120;
-static const s16 sin_table[64] = {
-    0, 25, 50, 74, 98, 121, 142, 162,
-    181, 198, 213, 226, 237, 245, 251, 255,
-    256, 255, 251, 245, 237, 226, 213, 198,
-    181, 162, 142, 121, 98, 74, 50, 25,
-    0, -25, -50, -74, -98, -121, -142, -162,
-    -181, -198, -213, -226, -237, -245, -251, -255,
-    -256, -255, -251, -245, -237, -226, -213, -198,
-    -181, -162, -142, -121, -98, -74, -50, -25
+static s16 cam_scale_q = 256 << 4;
+static s16 cam_cx = 160 << 4;
+static s16 cam_cy = 120 << 4;
+static bool view_moving;     /* yaw or framing changed this frame */
+static bool title = TRUE;    /* attract replay behind title */
+/* sin over a quarter turn, Q14, 1/1024 turn steps. */
+static const s16 sin_q[257] = {
+    0, 101, 201, 302, 402, 503, 603, 704, 804, 904, 1005, 1105,
+    1205, 1306, 1406, 1506, 1606, 1706, 1806, 1906, 2006, 2105, 2205, 2305,
+    2404, 2503, 2603, 2702, 2801, 2900, 2999, 3098, 3196, 3295, 3393, 3492,
+    3590, 3688, 3786, 3883, 3981, 4078, 4176, 4273, 4370, 4467, 4563, 4660,
+    4756, 4852, 4948, 5044, 5139, 5235, 5330, 5425, 5520, 5614, 5708, 5803,
+    5897, 5990, 6084, 6177, 6270, 6363, 6455, 6547, 6639, 6731, 6823, 6914,
+    7005, 7096, 7186, 7276, 7366, 7456, 7545, 7635, 7723, 7812, 7900, 7988,
+    8076, 8163, 8250, 8337, 8423, 8509, 8595, 8680, 8765, 8850, 8935, 9019,
+    9102, 9186, 9269, 9352, 9434, 9516, 9598, 9679, 9760, 9841, 9921, 10001,
+    10080, 10159, 10238, 10316, 10394, 10471, 10549, 10625, 10702, 10778, 10853, 10928,
+    11003, 11077, 11151, 11224, 11297, 11370, 11442, 11514, 11585, 11656, 11727, 11797,
+    11866, 11935, 12004, 12072, 12140, 12207, 12274, 12340, 12406, 12472, 12537, 12601,
+    12665, 12729, 12792, 12854, 12916, 12978, 13039, 13100, 13160, 13219, 13279, 13337,
+    13395, 13453, 13510, 13567, 13623, 13678, 13733, 13788, 13842, 13896, 13949, 14001,
+    14053, 14104, 14155, 14206, 14256, 14305, 14354, 14402, 14449, 14497, 14543, 14589,
+    14635, 14680, 14724, 14768, 14811, 14854, 14896, 14937, 14978, 15019, 15059, 15098,
+    15137, 15175, 15213, 15250, 15286, 15322, 15357, 15392, 15426, 15460, 15493, 15525,
+    15557, 15588, 15619, 15649, 15679, 15707, 15736, 15763, 15791, 15817, 15843, 15868,
+    15893, 15917, 15941, 15964, 15986, 16008, 16029, 16049, 16069, 16088, 16107, 16125,
+    16143, 16160, 16176, 16192, 16207, 16221, 16235, 16248, 16261, 16273, 16284, 16295,
+    16305, 16315, 16324, 16332, 16340, 16347, 16353, 16359, 16364, 16369, 16373, 16376,
+    16379, 16381, 16383, 16384, 16384
 };
-static const s16 cos_table[64] = {
-    256, 255, 251, 245, 237, 226, 213, 198,
-    181, 162, 142, 121, 98, 74, 50, 25,
-    0, -25, -50, -74, -98, -121, -142, -162,
-    -181, -198, -213, -226, -237, -245, -251, -255,
-    -256, -255, -251, -245, -237, -226, -213, -198,
-    -181, -162, -142, -121, -98, -74, -50, -25,
-    0, 25, 50, 74, 98, 121, 142, 162,
-    181, 198, 213, 226, 237, 245, 251, 255
-};
-static const struct { u8 yaw, pitch; const char *name; } cam_presets[5] = {
-    { 0, 0, "side" }, { 4, 0, "angled" }, { 16, 0, "front" },
-    { 60, 0, "angled2" }, { 4, 1, "high" }
+static s16 yaw_sin(u16 a)
+{
+    u16 i = a & 255;
+    switch ((a >> 8) & 3)
+    {
+        case 0: return sin_q[i];
+        case 1: return sin_q[256 - i];
+        case 2: return -sin_q[i];
+        default: return -sin_q[256 - i];
+    }
+}
+static const struct { u16 yaw; u8 pitch; const char *name; } cam_presets[5] = {
+    { 0, 0, "side" }, { 64, 0, "angled" }, { 256, 0, "front" },
+    { 960, 0, "angled2" }, { 64, 1, "high" }
 };
 
 /* Skeleton line layer state. Pool tiles are allocated per redraw to
@@ -249,8 +324,10 @@ static const struct { u8 yaw, pitch; const char *name; } cam_presets[5] = {
  * tile data in VBlank. Buffers are static so queued DMA sources
  * stay valid until the transfer runs. */
 static u32 line_pool[LINE_POOL * 8];
-static u8 line_cell[LINE_ROWS * 40];
-static u16 line_map[LINE_ROWS][40];
+static u8 line_cell[LINE_ROWS * 64];     /* pool index, 255 empty;
+                                            64 wide: index by shift */
+static u16 line_map[LINE_ROWS * 40];
+static u16 line_cell_of[LINE_POOL];      /* cell each pool tile is in */
 static u16 line_tiles_used;
 static u32 line_row_mask;      /* rows with line cells this build */
 static u32 line_prev_row_mask; /* rows queued last build, to clear */
@@ -266,7 +343,6 @@ static void reset_body(void)
      * still (drift 2.0 vs 5.2 units) but steps at the old pair
      * rate, so 6x1 is the rate/stability balance. */
     body.substeps = 6; body.iterations = 1;
-    lines_dirty = TRUE;
 }
 
 static void snapshot_prev(void)
@@ -280,103 +356,123 @@ static void snapshot_prev(void)
     }
 }
 
-/* fx value times a small scale, in pixels: v * scale / 65536.
- * Split into whole units and the next byte so every multiply is
- * 16-bit (muls.w) and no unaligned load can be generated. */
-static s16 fx_to_px(fx v, s16 scale)
-{
-    s16 hi = (s16)(v >> 16);
-    u16 lo = (u16)((v >> 8) & 255);
-    s32 px = (s32)hi * scale + (((s32)lo * scale) >> 8);
-    return (s16)px;
-}
-
-/* Project one point. Camera slightly angled: world X across screen,
- * Z (lateral) shifts x and y a little and drives size and order.
- * interp 0..FRAMES_PER_STEP blends prev_pos toward current. */
-static void project(u16 point, u16 interp,
-                    s16 *out_x, s16 *out_y, fx *out_z)
-{
-    const sb_point *p = &body.points[point];
-    fx x = p->x, y = p->y, z = p->z;
-    if (interp < FRAMES_PER_STEP)
-    {
-        fx t = (fx)(((s32)interp + 1) * FX_ONE / FRAMES_PER_STEP);
-        x = prev_pos[point][0] +
-            fx_mul(p->x - prev_pos[point][0], t);
-        y = prev_pos[point][1] +
-            fx_mul(p->y - prev_pos[point][1], t);
-        z = prev_pos[point][2] +
-            fx_mul(p->z - prev_pos[point][2], t);
-    }
-    /* Rotate around Y by camera yaw, then project. All 16-bit
-     * multiplies: positions to 8.8, sin/cos 8.8, screen px from
-     * 8.8. Depth rz drives sort order and far-side darkening. */
-    {
-        s16 x8 = (s16)(x >> 8);
-        s16 z8 = (s16)(z >> 8);
-        s16 c = cos_table[cam_yaw & 63];
-        s16 sn = sin_table[cam_yaw & 63];
-        s16 rx8 = (s16)(((s32)x8 * c + (s32)z8 * sn) >> 8);
-        s16 rz8 = (s16)(((s32)z8 * c - (s32)x8 * sn) >> 8);
-        s16 y_scale = cam_pitch ? 52 : 88;
-        s16 d_scale = cam_pitch ? 44 : 20;
-        *out_x = (s16)(160 + (((s32)rx8 * 84) >> 8));
-        *out_y = (s16)(196 - fx_to_px(y, y_scale)
-                           + (((s32)rz8 * d_scale) >> 8));
-        z = (fx)rz8 << 8;
-    }
-    *out_z = z;
-}
-
-/* Projected screen positions cache. */
+/* Projected screen positions. x/y are final screen pixels after
+ * framing; z is rotated depth in 8.8 units (positive is nearer the
+ * camera), it drives sort order, ball size and far-side darkening. */
 static s16 proj_x[SB_POINT_COUNT];
 static s16 proj_y[SB_POINT_COUNT];
-static fx proj_z[SB_POINT_COUNT];
+static s16 proj_z[SB_POINT_COUNT];
+#define FAR_Z   (-36)   /* -140 mm in 8.8 */
 
+/* fx 16.16 to 8.8 as s16. The empty asm keeps the full 32-bit load
+ * in a register: without it gcc narrows to a word load at an odd
+ * offset, an address error on a real 68000. */
+static inline s16 fx8(fx v)
+{
+    __asm__("" : "+d"(v));
+    return (s16)(v >> 8);
+}
+
+/* s16 x s16 -> s32 as one muls.w. SGDK's muls() is plain C and gcc
+ * still picked __mulsi3 for some of these. */
+static inline s32 m16(s16 a, s16 b)
+{
+    s32 r = a;
+    __asm__("muls.w %1, %0" : "+d"(r) : "d"(b) : "cc");
+    return r;
+}
+
+/* Lerp 1/8 toward a target, snapping the last unit. */
+static s16 ease8(s16 v, s16 to)
+{
+    s16 d = to - v;
+    return (d > -16 && d < 16) ? to : v + d / 8;
+}
+
+/* Project every point. interp 0..FRAMES_PER_STEP-1 blends prev_pos
+ * toward current (playback), FRAMES_PER_STEP means current pose,
+ * POSE_PREV the snapshot alone (safe while a step is running: the
+ * half-updated body is multiplied by 0).
+ *
+ * Yaw rotation, screen scale (84 px/unit across, 88 or 52 up, depth
+ * shear 20 or 44) and the auto-framing zoom are one affine map, so
+ * they are folded into six per-frame coefficients and each point
+ * costs 7 muls.w with the >> 16 done by swap. Positions are 8.8.
+ * v9 did fx_mul plus three __mulsi3 per point and a second scale
+ * pass. */
+#define POSE_PREV 255
 static void compute_proj(u16 interp, bool update_framing)
 {
     u16 i;
+    s16 c = yaw_sin(cam_yaw + 256);
+    s16 sn = yaw_sin(cam_yaw);
+    s16 y_scale = cam_pitch ? 52 : 88;
+    s16 d_scale = cam_pitch ? 44 : 20;
+    s16 sc = cam_scale;
+    /* sx = (x8*ax + z8*az) >> 16 + kx, sy = (x8*yx + y8*yy + z8*yz)
+     * >> 16 + ky, rz = (z8*c - x8*sn) >> 14. */
+    s16 ax = (s16)((m16(c, 84) * sc) >> 14);
+    s16 az = (s16)((m16(sn, 84) * sc) >> 14);
+    s16 yy = (s16)(-m16(y_scale, sc));
+    s16 yx = (s16)(-((m16(sn, d_scale) * sc) >> 14));
+    s16 yz = (s16)((m16(c, d_scale) * sc) >> 14);
+    s16 kx = (s16)(160 + (m16((160 << 4) - cam_cx, sc) >> 12));
+    s16 ky = (s16)(120 + (m16((196 << 4) - cam_cy, sc) >> 12));
+    s16 t = (interp == POSE_PREV) ? 0 : (interp < FRAMES_PER_STEP) ?
+        (s16)((interp + 1) * 256 / FRAMES_PER_STEP) : 256;
     s16 min_x = 32767, max_x = -32768, min_y = 32767, max_y = -32768;
+
     for (i = 0; i < SB_POINT_COUNT; i++)
     {
-        project(i, interp, &proj_x[i], &proj_y[i], &proj_z[i]);
-        if (proj_x[i] < min_x) min_x = proj_x[i];
-        if (proj_x[i] > max_x) max_x = proj_x[i];
-        if (proj_y[i] < min_y) min_y = proj_y[i];
-        if (proj_y[i] > max_y) max_y = proj_y[i];
+        const sb_point *p = &body.points[i];
+        s16 x8 = fx8(p->x), y8 = fx8(p->y), z8 = fx8(p->z);
+        s16 sx, sy;
+        if (t < 256)
+        {
+            s16 px = fx8(prev_pos[i][0]);
+            s16 py = fx8(prev_pos[i][1]);
+            s16 pz = fx8(prev_pos[i][2]);
+            x8 = px + (s16)(m16(x8 - px, t) >> 8);
+            y8 = py + (s16)(m16(y8 - py, t) >> 8);
+            z8 = pz + (s16)(m16(z8 - pz, t) >> 8);
+        }
+        sx = (s16)((m16(x8, ax) + m16(z8, az)) >> 16) + kx;
+        sy = (s16)((m16(x8, yx) + m16(y8, yy) + m16(z8, yz)) >> 16) + ky;
+        proj_x[i] = sx;
+        proj_y[i] = sy;
+        proj_z[i] = (s16)((m16(z8, c) - m16(x8, sn)) >> 14);
+        if (sx < min_x) min_x = sx;
+        if (sx > max_x) max_x = sx;
+        if (sy < min_y) min_y = sy;
+        if (sy > max_y) max_y = sy;
     }
     if (update_framing)
     {
-        /* Fit the single fighter with margin: 288 px wide, 172
-         * tall (HUD top, floor bottom). Clamp scale so a close
-         * pose does not zoom absurdly. */
-        s16 w, h;
-        if (max_y < 196) max_y = 196; /* keep floor in frame */
-        if (min_y > 60) min_y = 60;
-        w = max_x - min_x + 16;
-        h = max_y - min_y + 16;
-        s32 target = (288 * 256) / w;
-        s32 target_h = (172 * 256) / h;
-        s16 tcx = (min_x + max_x) / 2;
-        s16 tcy = (min_y + max_y) / 2;
+        /* Fit the fighter with margin: 288 px wide, 172 tall (HUD
+         * top, floor bottom), clamped 0.5..1.25. The box is measured
+         * on screen at the current zoom, so the target zoom is
+         * sc * fit / size; the center goes back to unzoomed 1/16 px.
+         * divu/divs are the 68000 32/16 divides. */
+        static u16 last_yaw;
+        s16 target, target_h, mx, my;
+        s16 q = cam_scale_q, ocx = cam_cx, ocy = cam_cy;
+        s16 top = ky - (s16)(m16(136 << 4, sc) >> 12);
+        if (max_y < ky) max_y = ky;          /* keep floor in frame */
+        if (min_y > top) min_y = top;
+        target = (s16)divu(m16(288, sc), (u16)(max_x - min_x + (sc >> 4)));
+        target_h = (s16)divu(m16(172, sc), (u16)(max_y - min_y + (sc >> 4)));
         if (target_h < target) target = target_h;
         if (target > 320) target = 320;
         if (target < 128) target = 128;
-        if ((s16)target != cam_scale || tcx != cam_cx || tcy != cam_cy)
-            lines_dirty = TRUE;
-        cam_scale += (s16)(((s16)target - cam_scale) / 8);
-        if (cam_scale == (s16)target - 1 || cam_scale == (s16)target + 1)
-            cam_scale = (s16)target;
-        cam_cx += (tcx - cam_cx) / 8;
-        cam_cy += (tcy - cam_cy) / 8;
-    }
-    for (i = 0; i < SB_POINT_COUNT; i++)
-    {
-        proj_x[i] = (s16)(160 +
-            (((s32)(proj_x[i] - cam_cx) * cam_scale) >> 8));
-        proj_y[i] = (s16)(120 +
-            (((s32)(proj_y[i] - cam_cy) * cam_scale) >> 8));
+        mx = cam_cx + divs((s32)(((min_x + max_x) >> 1) - 160) << 12, sc);
+        my = cam_cy + divs((s32)(((min_y + max_y) >> 1) - 120) << 12, sc);
+        cam_scale_q = ease8(cam_scale_q, target << 4);
+        cam_scale = cam_scale_q >> 4;
+        cam_cx = ease8(cam_cx, mx);
+        cam_cy = ease8(cam_cy, my);
+        view_moving = q != cam_scale_q || ocx != cam_cx ||
+                      ocy != cam_cy || last_yaw != cam_yaw;
+        last_yaw = cam_yaw;
     }
 }
 
@@ -384,89 +480,89 @@ static void compute_proj(u16 interp, bool update_framing)
 /* Skeleton lines into BG_B dynamic tiles                             */
 /* ------------------------------------------------------------------ */
 
-static void line_plot(s16 x, s16 y, u8 color)
+/* Allocate a zeroed pool tile for a cell that has none yet. */
+static u16 line_alloc(u16 cell)
 {
-    u16 row, col, idx;
-    u32 *word;
-    u16 shift;
-    if (x < 0 || x >= 320) return;
-    if (y < LINE_Y0 * 8 || y >= (LINE_Y0 + LINE_ROWS) * 8) return;
-    row = (y >> 3) - LINE_Y0;
-    col = x >> 3;
-    idx = line_cell[row * 40 + col];
-    if (idx == 255)
-    {
-        if (line_tiles_used >= LINE_POOL) return;
-        idx = line_tiles_used++;
-        line_cell[row * 40 + col] = (u8)idx;
-        {
-            u32 *t = &line_pool[idx * 8];
-            t[0] = t[1] = t[2] = t[3] = 0;
-            t[4] = t[5] = t[6] = t[7] = 0;
-        }
-        line_row_mask |= (u32)1 << row;
-    }
-    word = &line_pool[idx * 8 + (y & 7)];
-    shift = (7 - (x & 7)) * 4;
-    *word = (*word & ~((u32)0xF << shift)) | ((u32)color << shift);
+    u16 idx = line_tiles_used++;
+    u16 row = cell >> 6;
+    u32 *t = &line_pool[idx * 8];
+    line_cell[cell] = (u8)idx;
+    line_cell_of[idx] = cell;
+    line_map[row * 40 + (cell & 63)] =
+        TILE_ATTR_FULL(PAL0, FALSE, FALSE, FALSE, LINE_TILE + idx);
+    line_row_mask |= (u32)1 << row;
+    t[0] = t[1] = t[2] = t[3] = 0;
+    t[4] = t[5] = t[6] = t[7] = 0;
+    return idx;
 }
 
 static void line_draw(s16 x0, s16 y0, s16 x1, s16 y1, u8 color)
 {
-    /* DDA in 8.8, plot every 3rd pixel along the segment. The
-     * Bresenham form looped per pixel and measured 16 builds/s;
-     * dotted lines do not need per-pixel stepping. */
+    /* DDA in 16.16, a dot every 3rd pixel; the integer part is a
+     * swap, not a shift. divs is the 68000 32/16 divide (v9 called
+     * __divsi3 twice per segment), cells are 64 wide so the index is
+     * shifts (v9 multiplied by 40 per dot), and a pixel is one byte
+     * read-modify-write. */
     s16 dx = x1 - x0;
     s16 dy = y1 - y0;
     s16 adx = dx >= 0 ? dx : -dx;
     s16 ady = dy >= 0 ? dy : -dy;
     s16 steps = (adx > ady ? adx : ady) / 3;
-    s32 x = (s32)x0 << 8;
-    s32 y = (s32)y0 << 8;
-    s32 ix, iy;
-    s16 i;
+    s32 x, y, ix, iy;
+    u8 hi = color << 4;
     if (steps < 1) steps = 1;
-    ix = ((s32)dx << 8) / steps;
-    iy = ((s32)dy << 8) / steps;
-    for (i = 0; i <= steps; i++)
+    ix = (s32)divs((s32)dx << 8, steps) << 8;
+    iy = (s32)divs((s32)dy << 8, steps) << 8;
+    x = ((s32)x0 << 16) + 0x8000;
+    y = ((s32)(y0 - LINE_Y0 * 8) << 16) + 0x8000;
+    do
     {
-        line_plot((s16)(x >> 8), (s16)(y >> 8), color);
+        u16 px = (u16)(x >> 16), py = (u16)(y >> 16);
         x += ix;
         y += iy;
-    }
+        if (px < 320 && py < LINE_ROWS * 8)
+        {
+            u16 cell = ((py & ~7) << 3) | (px >> 3);
+            u16 idx = line_cell[cell];
+            u8 *b;
+            if (idx == 255)
+            {
+                if (line_tiles_used >= LINE_POOL) continue;
+                idx = line_alloc(cell);
+            }
+            /* Two 4-bit pixels per byte, left one high. */
+            b = (u8 *)line_pool + (idx << 5) + ((py & 7) << 2) + ((px & 7) >> 1);
+            *b = (px & 1) ? (*b & 0xF0) | color : (*b & 0x0F) | hi;
+        }
+    } while (steps-- > 0);
 }
 
-/* Rasterise skeleton segments and build tilemap rows in RAM.
- * No VRAM writes here, so this is the part the boot benchmark times. */
-static void build_lines(u16 interp)
+/* Empty the cells the previous build used (cost follows line length,
+ * not screen size; v9 cleared both whole tables per build). */
+static void clear_lines(void)
 {
-    u16 s, row, col;
-    compute_proj(interp, FALSE);
-    memset(line_cell, 255, sizeof(line_cell));
+    u16 k;
+    for (k = 0; k < line_tiles_used; k++)
+    {
+        u16 cell = line_cell_of[k];
+        line_cell[cell] = 255;
+        line_map[(cell >> 6) * 40 + (cell & 63)] = 0;
+    }
     line_tiles_used = 0;
     line_row_mask = 0;
+}
+
+/* Rasterise all skeleton segments from the current projection (the
+ * one the balls were drawn from) into RAM tiles and tilemap rows. */
+static void build_lines(void)
+{
+    u16 s;
+    clear_lines();
     for (s = 0; s < SEGMENT_COUNT; s++)
     {
-        u8 color = ((proj_z[segments[s][0]] +
-                     proj_z[segments[s][1]]) / 2 <
-                    FX_MILLI(-140)) ? 6 : 5;
-        line_draw(proj_x[segments[s][0]], proj_y[segments[s][0]],
-                  proj_x[segments[s][1]], proj_y[segments[s][1]], color);
-    }
-    /* Clear ALL rows first, see v3 floating-lines bug: stale row
-     * indices pointing at reused pool tiles make orphan dots. */
-    memset(line_map, 0, sizeof(line_map));
-    for (row = 0; row < LINE_ROWS; row++)
-    {
-        if (!(line_row_mask & ((u32)1 << row))) continue;
-        for (col = 0; col < 40; col++)
-        {
-            u8 idx = line_cell[row * 40 + col];
-            if (idx != 255)
-                line_map[row][col] =
-                    TILE_ATTR_FULL(PAL0, FALSE, FALSE, FALSE,
-                                   LINE_TILE + idx);
-        }
+        u8 a0 = segments[s][0], a1 = segments[s][1];
+        u8 color = (proj_z[a0] + proj_z[a1] < 2 * FAR_Z) ? 6 : 5;
+        line_draw(proj_x[a0], proj_y[a0], proj_x[a1], proj_y[a1], color);
     }
     if (line_tiles_used > worst_line_tiles)
         worst_line_tiles = line_tiles_used;
@@ -484,11 +580,54 @@ static void queue_lines(void)
     for (row = 0; row < LINE_ROWS; row++)
     {
         if (rows & ((u32)1 << row))
-            DMA_queueDma(DMA_VRAM, line_map[row],
+            DMA_queueDma(DMA_VRAM, &line_map[row * 40],
                          VDP_getPlaneAddress(BG_B, 0, row + LINE_Y0),
                          40, 2);
     }
     line_prev_row_mask = line_row_mask;
+}
+
+/* Keep the line layer in step with the projection: rebuild when it
+ * changed, nothing when it did not (exact compare, so dots are never
+ * stale and a still view costs nothing; v9 rebuilt every frame from
+ * a framing lerp that never settled). With may_hide (planning,
+ * attract) the layer is switched off while the camera eases (yaw or
+ * framing), so balls keep their rate, and rebuilt on the first frame
+ * it is still. The attract orbit never stops, so there it stays off.
+ * Returns TRUE if the view was still and nothing had to be done. */
+static bool update_lines(bool may_hide)
+{
+    static s16 last[3][SB_POINT_COUNT];
+    static bool shown;
+    s16 *l = &last[0][0];
+    u16 i, n = SB_POINT_COUNT;
+    bool same = TRUE;
+    bool hide = may_hide && (view_moving || title);
+    if (hide && !shown && !line_tiles_used)
+        return FALSE;            /* already off, skip the compare */
+    for (i = 0; i < n; i++)
+        if (l[i] != proj_x[i] || l[n + i] != proj_y[i] ||
+            l[2 * n + i] != proj_z[i])
+        {
+            same = FALSE;
+            l[i] = proj_x[i]; l[n + i] = proj_y[i];
+            l[2 * n + i] = proj_z[i];
+        }
+    if (same && shown) return TRUE;
+    if (hide)
+    {
+        if (shown || line_tiles_used)
+        {
+            clear_lines();
+            queue_lines();
+        }
+        shown = FALSE;
+        return FALSE;
+    }
+    build_lines();
+    queue_lines();
+    shown = TRUE;
+    return FALSE;
 }
 
 /* ------------------------------------------------------------------ */
@@ -496,77 +635,71 @@ static void queue_lines(void)
 /* ------------------------------------------------------------------ */
 
 static volatile u16 vint_count;
-static void vint_cb(void) { vint_count++; }
+static volatile bool vint_flush;   /* frame rendered inside a step */
+/* VInt: count frames for the benches, and send a frame that was
+ * rendered inside a physics step (the main loop is not at
+ * SYS_doVBlankProcess then). */
+static void vint_cb(void)
+{
+    vint_count++;
+    if (vint_flush)
+    {
+        DMA_flushQueue();
+        vint_flush = FALSE;
+    }
+}
 
 static void draw_fighter(u16 interp, u16 sel_joint, bool ring_on);
+static void count_scanlines(void);
+static void draw_hud_line(u16 line, u16 sel_joint, u16 turn);
+
+static sb_body bench;
+static u16 bench_count;
+static void bench_physics(void)
+{
+    sb_body_step(&bench);
+    if ((++bench_count & 31) == 0) bench = body;
+}
+static void bench_proj(void) { compute_proj(FRAMES_PER_STEP, TRUE); }
+static void bench_lines(void) { build_lines(); }
+/* Benches that queue DMA drop it each call: SGDK's queue holds 80
+ * transfers, past that it refuses them with a KDebug alert each. */
+static void bench_draw(void)
+{
+    draw_fighter(FRAMES_PER_STEP, 0, TRUE);
+    DMA_clearQueue();
+}
+static void bench_hud(void) { draw_hud_line(3, 0, 0); DMA_clearQueue(); }
+
+/* Calls per second of fn, timed over n VBlanks (30 or 60). Per-call
+ * cost in percent of a 60 Hz frame is 6000 / result. */
+static u16 bench_run(void (*fn)(void), u16 n)
+{
+    u16 start, calls = 0;
+    start = vint_count;
+    while ((u16)(vint_count - start) < n) { fn(); calls++; }
+    return calls * (60 / n);
+}
 
 static void run_benchmarks(void)
 {
-    static sb_body bench;
-    u16 start, steps = 0;
-
     bench = body;
     SYS_setVIntCallback(vint_cb);
     SYS_doVBlankProcess();
-    /* Physics bench over 60 frames for 1/s resolution. Single
-     * body at 6x1; v8 pair at 4x1 measured 7 pair-steps/s. */
-    start = vint_count;
-    while ((u16)(vint_count - start) < 60)
-    {
-        sb_body_step(&bench);
-        steps++;
-        if ((steps & 31) == 0) bench = body;
-    }
-    bench_steps = steps; /* steps per 60 frames = per s */
-
-    steps = 0;
-    start = vint_count;
-    while ((u16)(vint_count - start) < 30)
-    {
-        build_lines(FRAMES_PER_STEP);
-        steps++;
-    }
-    bench_line_builds = steps * 2;
-
-    /* Projection + camera rotation only: 21 points. */
-    steps = 0;
-    start = vint_count;
-    while ((u16)(vint_count - start) < 30)
-    {
-        compute_proj(FRAMES_PER_STEP, TRUE);
-        steps++;
-    }
-    bench_proj_builds = steps * 2;
-
-    force_scan_count = TRUE;
-    draw_fighter(FRAMES_PER_STEP, 0, TRUE);
-    force_scan_count = FALSE;
-    steps = 0;
-    start = vint_count;
-    while ((u16)(vint_count - start) < 30)
-    {
-        draw_fighter(FRAMES_PER_STEP, 0, TRUE);
-        DMA_flushQueue();
-        steps++;
-    }
-    bench_draw_builds = steps * 2;
-    SYS_setVIntCallback(NULL);
-    lines_dirty = TRUE;
+    /* Physics over 60 frames for 1/s resolution, single body 6x1. */
+    bench_steps = bench_run(bench_physics, 60);
+    bench_proj_builds = bench_run(bench_proj, 30);
+    bench_line_builds = bench_run(bench_lines, 30);
+    bench_draw();
+    count_scanlines();
+    bench_draw_builds = bench_run(bench_draw, 30);
+    bench_hud_lines = bench_run(bench_hud, 30);
 }
 
 /* ------------------------------------------------------------------ */
 /* Balls                                                              */
 /* ------------------------------------------------------------------ */
 
-typedef struct {
-    s16 x, y;       /* center */
-    fx z;
-    u8 dia;         /* diameter px, 5..32 */
-    u8 pal;
-    u8 dark;        /* ball: far ramp. eyes: offset variant 0..2 */
-    u8 head;
-    u8 detail;      /* 0 ball, 1 eyes, 2 belt, 4 cuff/shoe ring */
-} draw_ball;
 
 /* Continuous desired diameter: base px times camera zoom (8.8,
  * clamped 0.50..1.25 by framing) times a depth factor. Depth z is
@@ -579,9 +712,9 @@ typedef struct {
  * 16 wants 7..22, 17 wants 8..23, shoulder 19 wants 9..26 (no
  * clipping at the 32 cap even at max zoom and depth), torso 24
  * wants 11..32, head 32 wants 14..32. */
-static u8 desired_dia(u8 base, fx z)
+static u8 desired_dia(u8 base, s16 z)
 {
-    s16 factor = (s16)(256 + ((z >> 8) >> 3));
+    s16 factor = (s16)(256 + (z >> 3));
     s32 dia;
     if (factor < 230) factor = 230;
     if (factor > 282) factor = 282;
@@ -623,12 +756,12 @@ static u8 eyes_variant(void)
     s16 ly = (s16)((ls->y - rs->y) >> 8);
     s16 lz = (s16)((ls->z - rs->z) >> 8);
     /* facing = up x lateral, 8.8 components scaled down */
-    s16 fx8 = (s16)(((s32)upy * lz - (s32)upz * ly) >> 6);
-    s16 fz8 = (s16)(((s32)upx * ly - (s32)upy * lx) >> 6);
-    s16 c = cos_table[cam_yaw & 63];
-    s16 sn = sin_table[cam_yaw & 63];
-    s16 screen = (s16)(((s32)fx8 * c + (s32)fz8 * sn) >> 8);
-    s16 toward = (s16)(((s32)fz8 * c - (s32)fx8 * sn) >> 8);
+    s16 fx_ = (s16)(((s32)upy * lz - (s32)upz * ly) >> 6);
+    s16 fz_ = (s16)(((s32)upx * ly - (s32)upy * lx) >> 6);
+    s16 c = yaw_sin(cam_yaw + 256);
+    s16 sn = yaw_sin(cam_yaw);
+    s16 screen = (s16)((m16(fx_, c) + m16(fz_, sn)) >> 14);
+    s16 toward = (s16)((m16(fz_, c) - m16(fx_, sn)) >> 14);
     if (toward < -150 && screen > -90 && screen < 90)
         return 255; /* back of head to camera */
     if (screen < -70) return 0;
@@ -636,214 +769,329 @@ static u8 eyes_variant(void)
     return 1;
 }
 
-static void add_detail(draw_ball *balls, u16 *n, u16 point,
-                       u8 detail, u8 variant, u8 base_dia)
+/* Sprite placement per ball diameter 5..32: container offset from
+ * the ball center (half diameter plus container pad) and the size
+ * byte, filled once at boot. */
+static s16 dia_off[BALL_DIA_MAX - BALL_DIA_MIN + 1];
+static u16 dia_size[BALL_DIA_MAX - BALL_DIA_MIN + 1];
+
+static void init_dia_tables(void)
 {
-    draw_ball *ball = &balls[(*n)++];
-    u8 dia = desired_dia(base_dia, proj_z[point]);
-    ball->x = proj_x[point];
-    ball->y = proj_y[point];
-    ball->z = proj_z[point] + FX_MILLI(12); /* sort over its ball */
-    ball->head = 0;
-    ball->detail = detail;
-    ball->dark = variant;
-    if (detail == 4)
+    u16 d;
+    for (d = BALL_DIA_MIN; d <= BALL_DIA_MAX; d++)
     {
-        /* Cuff/shoe ring reuses selection ring tiles, teal in
-         * the repurposed PAL2 accent palette. */
-        u8 rd = (u8)((dia + 1) & ~1);
-        if (rd < RING_DIA_MIN) rd = RING_DIA_MIN;
-        if (rd > 32) rd = 32;
-        ball->dia = rd;
-        ball->pal = PAL2;
-    }
-    else
-    {
-        ball->dia = (u8)(16 << detail_bucket(dia));
-        if (ball->dia > 32) ball->dia = 32;
-        if (detail_bucket(dia) == 1) ball->dia = 24;
-        ball->pal = (detail == 2) ? PAL3 : PAL0;
+        u16 px = ball_container_px[d - BALL_DIA_MIN];
+        dia_off[d - BALL_DIA_MIN] = (d >> 1) + ((px - d) >> 1);
+        dia_size[d - BALL_DIA_MIN] = SPRITE_SIZE(px >> 3, px >> 3) << 8;
     }
 }
 
+/* Draw slots: 45 balls, then eyes, belt, 4 rings, fixed, so the
+ * depth order is kept between frames and the insertion sort is
+ * nearly linear (v9 sorted 12-byte structs from scratch, about 650
+ * moves a frame). Each slot's sprite words are made once here and
+ * copied in depth order; v9 looked tiles and offsets up again in
+ * the write loop through a 12-byte stride. */
+#define NSLOT (DRAW_COUNT + 6)
+#define SLOT_EYES DRAW_COUNT
+static VDPSprite slot_spr[NSLOT];
+static s16 slot_z[NSLOT];
+
+static void set_slot(u16 k, s16 x, s16 y, s16 z, s16 off, u16 size,
+                     u16 attr)
+{
+    VDPSprite *sp = &slot_spr[k];
+    slot_z[k] = z;
+    sp->y = y - off + 0x80;
+    sp->size_link = size;
+    sp->attribut = attr;
+    sp->x = x - off + 0x80;
+}
+
+/* Detail overlay on a point. Rings (detail 4) reuse the selection
+ * ring tiles, teal in the PAL2 accent palette, ball-container sized;
+ * eyes (1, variant 0..2) and belt (2) exist at 16/24/32 px. */
+static void add_detail(u16 k, u16 point, u8 detail, u8 variant,
+                       u8 base_dia)
+{
+    u8 dia = desired_dia(base_dia, proj_z[point]);
+    s16 z = proj_z[point] + 3;   /* 12 mm: sort over its ball */
+    if (detail == 4)
+    {
+        u8 rd = (u8)((dia + 1) & ~1);
+        if (rd < RING_DIA_MIN) rd = RING_DIA_MIN;
+        if (rd > 32) rd = 32;
+        set_slot(k, proj_x[point], proj_y[point], z,
+                 dia_off[rd - BALL_DIA_MIN], dia_size[rd - BALL_DIA_MIN],
+                 TILE_ATTR_FULL(PAL2, TRUE, FALSE, FALSE, BALL_TILE +
+                                ring_tile[(rd - RING_DIA_MIN) >> 1]));
+    }
+    else
+    {
+        static const u16 *eyes_tables[3] = {
+            eyes_l_tile, eyes_c_tile, eyes_r_tile
+        };
+        u8 b = detail_bucket(dia);
+        u16 px = (b == 0) ? 16 : (b == 1) ? 24 : 32;
+        u16 tile = (detail == 1) ? eyes_tables[variant][b] : belt_tile[b];
+        set_slot(k, proj_x[point], proj_y[point], z, px >> 1,
+                 SPRITE_SIZE(px >> 3, px >> 3) << 8,
+                 TILE_ATTR_FULL(detail == 2 ? PAL3 : PAL0, TRUE, FALSE,
+                                FALSE, BALL_TILE + tile));
+    }
+}
+
+/* Draw the fighter: project (interp as compute_proj), size, depth
+ * sort and write the sprite table straight into the SGDK cache. */
 static void draw_fighter(u16 interp, u16 sel_joint, bool ring_on)
 {
-    draw_ball balls[DRAW_COUNT + 6];
-    u16 n = 0, d, i, j;
-    u16 line_count[224];
-    u16 worst = 0;
-    bool count_scan;
+    static u8 order[NSLOT];
+    static bool order_init;
+    u16 n, d, i, j;
+    u8 eyes;
+    VDPSprite *spr = vdpSpriteCache;
 
     compute_proj(interp, TRUE);
     for (d = 0; d < DRAW_COUNT; d++)
     {
         const draw_def *def = &draw_defs[d];
-        draw_ball *ball = &balls[n++];
-        fx z = proj_z[def->a];
-        ball->x = proj_x[def->a];
-        ball->y = proj_y[def->a];
-        if (def->kind >= 1 && def->kind <= 4 && def->kind != 2)
+        s16 x = proj_x[def->a], y = proj_y[def->a], z = proj_z[def->a];
+        u8 dia;
+        u16 tile;
+        if (def->kind == 1)
         {
-            /* kind 1 midpoint, 3 quarter, 4 three-quarter a to b */
-            s16 num = (def->kind == 1) ? 2 : def->kind;
-            ball->x = (s16)(ball->x +
-                ((proj_x[def->b] - ball->x) * num) / 4);
-            ball->y = (s16)(ball->y +
-                ((proj_y[def->b] - ball->y) * num) / 4);
-            z = z + ((proj_z[def->b] - z) * num) / 4;
+            x = (x + proj_x[def->b]) >> 1;
+            y = (y + proj_y[def->b]) >> 1;
+            z = (z + proj_z[def->b]) >> 1;
         }
-        ball->z = z;
-        ball->head = (def->kind == 2) ? 1 : 0;
-        ball->detail = 0;
-        ball->dark = (z < FX_MILLI(-140)) ? 1 : 0;
-        ball->dia = desired_dia(def->dia, z);
-        if (ball->head && ball->dia < HEAD_DIA_MIN)
-            ball->dia = HEAD_DIA_MIN;
-        ball->pal = PAL1;
-    }
-    {
-        /* Detail overlays, information first: eyes show facing,
-         * belt marks pelvis, teal rings mark hands and feet. */
-        u8 eyes = eyes_variant();
-        if (eyes != 255)
-            add_detail(balls, &n, SB_HEAD, 1, eyes, 64);
-        add_detail(balls, &n, SB_PELVIS, 2, 0, 48);
-        add_detail(balls, &n, SB_R_HAND, 4, 0, 34);
-        add_detail(balls, &n, SB_L_HAND, 4, 0, 34);
-        add_detail(balls, &n, SB_R_FOOT, 4, 0, 29);
-        add_detail(balls, &n, SB_L_FOOT, 4, 0, 29);
-    }
-
-    /* Depth sort, near first. Sprite 0 is the selection ring, so
-     * balls start at sprite 1. */
-    for (i = 1; i < n; i++)
-    {
-        draw_ball tmp = balls[i];
-        j = i;
-        while (j > 0 && balls[j - 1].z < tmp.z)
+        else if (def->kind >= 3)
         {
-            balls[j] = balls[j - 1];
+            /* kind 3 quarter, 4 three-quarter of the way a to b. v9
+             * multiplied by kind, which put "quarter" balls at 3/4
+             * and "three-quarter" balls exactly on joint b. */
+            s16 dx = proj_x[def->b] - x, dy = proj_y[def->b] - y;
+            s16 dz = proj_z[def->b] - z;
+            if (def->kind == 3)
+            {
+                x += dx >> 2; y += dy >> 2; z += dz >> 2;
+            }
+            else
+            {
+                x += dx - (dx >> 2); y += dy - (dy >> 2);
+                z += dz - (dz >> 2);
+            }
+        }
+        dia = desired_dia(def->dia, z);
+        if (def->kind == 2)
+        {
+            if (dia < HEAD_DIA_MIN) dia = HEAD_DIA_MIN;
+            tile = (z < FAR_Z) ? head_tile_dark[dia - HEAD_DIA_MIN]
+                               : head_tile[dia - HEAD_DIA_MIN];
+        }
+        else
+            tile = (z < FAR_Z) ? sphere_tile_dark[dia - BALL_DIA_MIN]
+                               : sphere_tile[dia - BALL_DIA_MIN];
+        set_slot(d, x, y, z, dia_off[dia - BALL_DIA_MIN],
+                 dia_size[dia - BALL_DIA_MIN],
+                 TILE_ATTR_FULL(PAL1, TRUE, FALSE, FALSE, BALL_TILE + tile));
+    }
+    /* Detail overlays, information first: eyes show facing, belt
+     * marks pelvis, teal rings mark hands and feet. Eyes facing
+     * away keep their slot and are skipped below. */
+    eyes = eyes_variant();
+    add_detail(SLOT_EYES, SB_HEAD, 1, eyes == 255 ? 1 : eyes, 64);
+    if (eyes == 255) slot_z[SLOT_EYES] = -32768;
+    add_detail(SLOT_EYES + 1, SB_PELVIS, 2, 0, 48);
+    add_detail(SLOT_EYES + 2, SB_R_HAND, 4, 0, 34);
+    add_detail(SLOT_EYES + 3, SB_L_HAND, 4, 0, 34);
+    add_detail(SLOT_EYES + 4, SB_R_FOOT, 4, 0, 29);
+    add_detail(SLOT_EYES + 5, SB_L_FOOT, 4, 0, 29);
+
+    /* Depth sort, near first, over the previous frame's order. */
+    if (!order_init)
+    {
+        for (i = 0; i < NSLOT; i++) order[i] = i;
+        order_init = TRUE;
+    }
+    for (i = 1; i < NSLOT; i++)
+    {
+        u8 tmp = order[i];
+        s16 tz = slot_z[tmp];
+        j = i;
+        while (j > 0 && slot_z[order[j - 1]] < tz)
+        {
+            order[j] = order[j - 1];
             j--;
         }
-        balls[j] = tmp;
+        order[j] = tmp;
     }
 
-    /* Scanline counting is debug only: do it every 30th draw,
-     * not every frame. It was a measurable slice of draw cost. */
-    {
-        static u16 draw_count;
-        count_scan = force_scan_count || ((draw_count++ % 30) == 0);
-        if (count_scan)
-            for (i = 0; i < 224; i++) line_count[i] = 0;
-    }
-
-    /* Selection ring over the ball, ball stays readable under it. */
+    /* Sprite 0: selection ring over the ball, ball stays readable. */
     {
         s16 rx = -32, ry = -32;
         u8 ring_dia = 32;
-        u16 ring_px = 32;
         if (ring_on)
         {
             u16 pt = joint_ring_point[sel_joint];
-            u8 dia = desired_dia(joint_ring_dia[sel_joint],
-                                 proj_z[pt]);
+            u8 dia = desired_dia(joint_ring_dia[sel_joint], proj_z[pt]);
             ring_dia = (u8)((dia + 7) & ~1);
             if (ring_dia < RING_DIA_MIN) ring_dia = RING_DIA_MIN;
             if (ring_dia > 32) ring_dia = 32;
-            ring_px = ball_container_px[ring_dia - BALL_DIA_MIN];
-            rx = proj_x[pt] - (ring_dia >> 1) -
-                 ((ring_px - ring_dia) >> 1);
-            ry = proj_y[pt] - (ring_dia >> 1) -
-                 ((ring_px - ring_dia) >> 1);
+            rx = proj_x[pt] - dia_off[ring_dia - BALL_DIA_MIN];
+            ry = proj_y[pt] - dia_off[ring_dia - BALL_DIA_MIN];
         }
-        VDP_setSpriteFull(0, rx, ry,
-                          SPRITE_SIZE(ring_px >> 3, ring_px >> 3),
-                          TILE_ATTR_FULL(PAL3, TRUE, FALSE, FALSE,
-                                         BALL_TILE +
-                                         ring_tile[(ring_dia -
-                                                    RING_DIA_MIN) >> 1]),
-                          1);
-        if (ring_on && count_scan)
-        {
-            s16 ly;
-            for (ly = ry; ly < ry + (s16)ring_px; ly++)
-                if (ly >= 0 && ly < 224) line_count[ly]++;
-        }
+        spr->y = ry + 0x80;
+        spr->size_link = dia_size[ring_dia - BALL_DIA_MIN] | 1;
+        spr->attribut = TILE_ATTR_FULL(PAL3, TRUE, FALSE, FALSE, BALL_TILE +
+                            ring_tile[(ring_dia - RING_DIA_MIN) >> 1]);
+        spr->x = rx + 0x80;
     }
-
-    for (i = 0; i < n; i++)
+    n = 1;
+    for (i = 0; i < NSLOT; i++)
     {
-        draw_ball *ball = &balls[i];
-        u16 px = ball_container_px[ball->dia - BALL_DIA_MIN];
-        /* Center the ball, not the container: sprite origin is
-         * center minus half diameter minus container pad. Detail
-         * overlays are container-sized, centered directly. */
-        s16 sx = ball->x - (ball->dia >> 1) - ((px - ball->dia) >> 1);
-        s16 sy = ball->y - (ball->dia >> 1) - ((px - ball->dia) >> 1);
-        u16 tile;
-        s16 ly;
-        if (ball->detail == 1)
-        {
-            static const u16 *eyes_tables[3] = {
-                eyes_l_tile, eyes_c_tile, eyes_r_tile
-            };
-            tile = BALL_TILE +
-                eyes_tables[ball->dark][detail_bucket(ball->dia)];
-            px = ball->dia;
-            sx = ball->x - (px >> 1);
-            sy = ball->y - (px >> 1);
-        }
-        else if (ball->detail == 2)
-        {
-            tile = BALL_TILE + belt_tile[detail_bucket(ball->dia)];
-            px = ball->dia;
-            sx = ball->x - (px >> 1);
-            sy = ball->y - (px >> 1);
-        }
-        else if (ball->detail == 4)
-        {
-            tile = BALL_TILE +
-                ring_tile[(ball->dia - RING_DIA_MIN) >> 1];
-        }
-        else if (ball->head)
-            tile = BALL_TILE + (ball->dark ?
-                head_tile_dark[ball->dia - HEAD_DIA_MIN] :
-                head_tile[ball->dia - HEAD_DIA_MIN]);
-        else
-            tile = BALL_TILE + (ball->dark ?
-                sphere_tile_dark[ball->dia - BALL_DIA_MIN] :
-                sphere_tile[ball->dia - BALL_DIA_MIN]);
-        VDP_setSpriteFull(i + 1, sx, sy,
-                          SPRITE_SIZE(px >> 3, px >> 3),
-                          TILE_ATTR_FULL(ball->pal, TRUE, FALSE, FALSE,
-                                         tile),
-                          (i + 2 < n + 1) ? i + 2 : 0);
-        if (count_scan)
-            for (ly = sy; ly < sy + (s16)px; ly++)
-            {
-                if (ly >= 0 && ly < 224)
-                {
-                    line_count[ly]++;
-                    if (line_count[ly] > worst) worst = line_count[ly];
-                }
-            }
+        u8 o = order[i];
+        if (o == SLOT_EYES && eyes == 255) continue;
+        *++spr = slot_spr[o];
+        spr->link = ++n;
     }
-    sprite_count = n + 1;
-    if (worst > worst_scanline) worst_scanline = worst;
-    VDP_updateSprites(n + 1, DMA);
+    spr->link = 0;
+    sprite_count = n;
+    /* Queued, so the table lands in the same VBlank as the line
+     * tiles. v3..v9 sent it with immediate DMA in the middle of the
+     * frame: balls a frame ahead of their lines, and torn mid-screen. */
+    VDP_updateSprites(n, DMA_QUEUE);
+    frames_drawn++;
+    drawn_vt = vtimer;
 }
 
-static void format_time(char *buf, u32 frames)
+/* Worst sprites on one scanline (hardware limit 20), debug stat,
+ * from the sprite table, only on still frames and at boot. */
+static void count_scanlines(void)
 {
-    u32 sec = frames / 60;
-    sprintf(buf, "%lu:%02lu.%lu", sec / 60, sec % 60,
-            (frames % 60) / 6);
+    u16 line_count[224], worst = 0, i;
+    const VDPSprite *spr = vdpSpriteCache;
+    memset(line_count, 0, sizeof(line_count));
+    for (i = 0; i < sprite_count; i++, spr++)
+    {
+        s16 y0 = spr->y - 0x80, h = ((spr->size & 3) + 1) * 8, ly;
+        for (ly = y0 < 0 ? 0 : y0; ly < y0 + h && ly < 224; ly++)
+            if (++line_count[ly] > worst) worst = line_count[ly];
+    }
+    if (worst > worst_scanline) worst_scanline = worst;
 }
 
-static void draw_hud(u16 sel_joint, bool title, u16 turn)
+/* Small text helpers for the timed HUD lines: sprintf costs about
+ * a sixth of a frame on the 68000, these use divu only. Values clamp
+ * at 655359 (divu quotient must fit 16 bits). */
+static char *put_s(char *p, const char *t)
+{
+    while (*t) *p++ = *t++;
+    return p;
+}
+
+static char *put_u(char *p, u32 v)
+{
+    char t[6];
+    u16 n = 0;
+    if (v > 655359) v = 655359;
+    do
+    {
+        u32 qr = divmodu(v, 10);
+        t[n++] = '0' + (qr >> 16);
+        v = (u16)qr;
+    } while (v);
+    while (n) *p++ = t[--n];
+    return p;
+}
+
+/* m:ss.t from VBlank frames. */
+static char *put_time(char *p, u32 frames)
+{
+    u16 sec, ss;
+    if (frames > 3600000) frames = 3600000;
+    sec = divu(frames, 60);
+    p = put_u(p, divu(sec, 60));
+    *p++ = ':';
+    ss = modu(sec, 60);
+    *p++ = '0' + ss / 10;
+    *p++ = '0' + ss % 10;
+    *p++ = '.';
+    *p++ = '0' + modu(frames, 60) / 6;
+    return p;
+}
+
+/* Text for HUD rows 0..4 straight into the BG_A map row (columns
+ * 1..38, padded with spaces) through the DMA queue: font tiles,
+ * PAL0, high priority, as SGDK text. VDP_drawTextFill cost about a
+ * tenth of a frame per line, this is a few scanlines. */
+static void hud_text(u16 row, const char *t)
+{
+    static u16 rows[5][38];
+    u16 *m = rows[row], i;
+    for (i = 0; i < 38; i++)
+        m[i] = TILE_ATTR_FULL(PAL0, TRUE, FALSE, FALSE,
+                              TILE_FONT_INDEX + ((*t ? *t++ : ' ') - 32));
+    DMA_queueDma(DMA_VRAM, m, VDP_getPlaneAddress(BG_A, 1, row), 38, 2);
+}
+
+/* One HUD text line. 0 live profile, 1..4 top block, 5 bottom boot
+ * benchmark rates. The lines redrawn on a timer (0, 3, 4) use the
+ * put_ helpers and hud_text, about 20 scanlines; 1, 2 and 5 only
+ * change on events and keep sprintf. v9 redrew all six with sprintf
+ * every 6th frame, about 0.8 frame of work. */
+static void draw_hud_line(u16 line, u16 sel_joint, u16 turn)
 {
     char buf[64];
-    char tbuf[16];
+    char *p = buf;
+    switch (line)
+    {
+    case 0:
+        p = put_u(put_s(p, "fps"), loop_fps);
+        p = put_u(put_s(p, " in"), prof_show[PH_IN]);
+        p = put_u(put_s(p, " dr"), prof_show[PH_DR]);
+        p = put_u(put_s(p, " ln"), prof_show[PH_LN]);
+        p = put_u(put_s(p, " hd"), prof_show[PH_HD]);
+        p = put_u(put_s(p, " all"), prof_show[PH_ALL]);
+        *p = 0;
+        hud_text(0, buf);
+        break;
+    case 1:
+        sprintf(buf, "SEGABASH turn %u  %s view %s", turn,
+                in_playback ? "playback" : "plan",
+                cam_preset < 5 ? cam_presets[cam_preset].name : "custom");
+        hud_text(1, buf);
+        break;
+    case 2:
+        sprintf(buf, "joint: %-10s %s", joint_name[sel_joint],
+                state_name[body.joints[sel_joint].state]);
+        hud_text(2, buf);
+        break;
+    case 3:
+        p = put_u(put_s(p, "f "), sim_steps);
+        p = put_u(put_s(p, "  tf "), turn_frame);
+        p = put_u(put_s(p, "/"), TURN_STEPS);
+        p = put_time(put_s(p, "  time "), match_frames);
+        *p = 0;
+        hud_text(3, buf);
+        break;
+    case 4:
+        p = put_time(put_s(p, "plan "), plan_frames);
+        *p = 0;
+        hud_text(4, buf);
+        break;
+    default:
+        sprintf(buf, "p%u ln%u dr%u pj%u hd%u sc%u sp%u t%uf",
+                bench_steps, bench_line_builds, bench_draw_builds,
+                bench_proj_builds, bench_hud_lines, worst_scanline,
+                sprite_count, turn_frames);
+        VDP_drawTextFill(buf, 1, 26, 38);
+        break;
+    }
+}
+
+static void draw_hud(u16 sel_joint, u16 turn)
+{
+    u16 l;
     if (title)
     {
         VDP_drawTextFill("", 1, 1, 38);
@@ -854,29 +1102,43 @@ static void draw_hud(u16 sel_joint, bool title, u16 turn)
         VDP_drawTextFill("", 1, 4, 38);
         return;
     }
-    if (in_playback)
-        sprintf(buf, "SEGABASH turn %u  playback view %s", turn,
-                cam_preset < 5 ? cam_presets[cam_preset].name : "custom");
-    else
-        sprintf(buf, "SEGABASH turn %u  plan view %s", turn,
-                cam_preset < 5 ? cam_presets[cam_preset].name : "custom");
-    VDP_drawTextFill(buf, 1, 1, 38);
-    sprintf(buf, "joint: %-10s %s", joint_name[sel_joint],
-            state_name[body.joints[sel_joint].state]);
-    VDP_drawTextFill(buf, 1, 2, 38);
-    format_time(tbuf, match_frames);
-    sprintf(buf, "f %lu  tf %u/%u  time %s",
-            sim_steps, turn_frame, TURN_STEPS, tbuf);
-    VDP_drawTextFill(buf, 1, 3, 38);
-    format_time(tbuf, plan_frames);
-    sprintf(buf, "plan %s", tbuf);
-    VDP_drawTextFill(buf, 1, 4, 38);
-    sprintf(buf, "p%u ln%u dr%u pj%u sc%u sp%u lt%u z%u%%",
-            bench_steps, bench_line_builds, bench_draw_builds,
-            bench_proj_builds, worst_scanline, sprite_count,
-            worst_line_tiles, (cam_scale * 100) >> 8);
-    VDP_drawTextFill(buf, 1, 26, 38);
+    for (l = 0; l <= 5; l++) draw_hud_line(l, sel_joint, turn);
     VDP_drawText("ud joint lr cam A/B/C Start=play", 1, 27);
+}
+
+/* Attract orbit: 2 steps per VBlank (360 degrees in 8.5 s), set
+ * from the VBlank the frame will be shown on, so every frame shows
+ * exactly the angle for its moment whatever the frame cadence.
+ * Left/Right on the title shift orbit_base. */
+static u16 orbit_base;
+static void orbit_yaw(void)
+{
+    cam_yaw = cam_yaw_t = (orbit_base + 2 * (u16)(vtimer + 1)) & YAW_MASK;
+}
+
+/* Called after each physics substep (6 per step). In attract, once
+ * per VBlank at most, draw a frame from the pre-step snapshot so the
+ * orbit keeps turning through the step instead of freezing for it.
+ * The VInt sends it. Player turns do not use it: that would slow
+ * their playback. */
+static void step_hook(void)
+{
+    if (!title || vint_flush || vtimer == drawn_vt) return;
+    orbit_yaw();
+    draw_fighter(POSE_PREV, 0, FALSE);
+    update_lines(TRUE);
+    vint_flush = TRUE;
+}
+
+/* Ease yaw toward its target along the short way round: 1/4 of the
+ * gap per frame, at least one step, so motion starts and stops
+ * without a jump. */
+static void ease_yaw(void)
+{
+    s16 d = (s16)(((cam_yaw_t - cam_yaw + 512) & YAW_MASK) - 512);
+    s16 step = d >> 2;
+    if (step == 0) step = (d > 0) - (d < 0);
+    cam_yaw = (cam_yaw + step) & YAW_MASK;
 }
 
 int main(bool hardReset)
@@ -886,7 +1148,6 @@ int main(bool hardReset)
     u16 turn = 0;
     u16 prev_pad = 0;
     bool start_used_for_cam = FALSE;
-    bool title = TRUE;   /* attract replay behind title */
     /* Demo script: punch, back to guard, knee lift, foot down,
      * left punch, back to guard. Moves that keep a readable figure
      * and return to guard, no abs or hip folding (v1 failure). */
@@ -902,6 +1163,7 @@ int main(bool hardReset)
     u16 demo_turn = 0;
     u16 play_steps_left = 0;
     u16 play_phase = 0;
+    u32 last_vt, fps_mark, t_mark, t_start;
 
     (void)hardReset;
 
@@ -916,67 +1178,82 @@ int main(bool hardReset)
                                              FLOOR_TILE), 0, 25, 40, 1);
     VDP_fillTileMapRect(BG_B, TILE_ATTR_FULL(PAL0, FALSE, FALSE, FALSE,
                                              FLOOR_TILE + 1), 0, 26, 40, 2);
+    memset(line_cell, 255, sizeof(line_cell));
+    init_dia_tables();
 
     reset_body();
     snapshot_prev();
     VDP_drawText("SEGABASH", 1, 1);
     VDP_drawText("benchmarking...", 1, 2);
-    draw_fighter(FRAMES_PER_STEP, sel, FALSE);
-    build_lines(FRAMES_PER_STEP);
-    queue_lines();
-    lines_dirty = FALSE;
-    SYS_doVBlankProcess();
     run_benchmarks();
+    sb_substep_hook = step_hook;
+    orbit_base = cam_yaw - 2 * (u16)vtimer;
 
     /* Demo starts by extending the right elbow: a punch from guard. */
     sb_body_set_joint_state(&body, demo_script[0][0],
                             demo_script[0][1]);
     sel = demo_script[0][0];
     demo_phase = 15;
-    lines_dirty = TRUE;
-    draw_hud(sel, title, turn);
+    draw_hud(sel, turn);
+    last_vt = fps_mark = vtimer;
 
     while (TRUE)
     {
         u16 pad = JOY_readJoypad(JOY_1);
         u16 pressed = pad & ~prev_pad;
         u16 released = prev_pad & ~pad;
+        /* VBlanks since last loop: 1 at full rate, more after a
+         * physics step. Camera hold speed and clocks scale by it. */
+        u16 dt;
+        t_start = t_mark = prof_now();
+        dt = (u16)(vtimer - last_vt);
+        last_vt = vtimer;
+        if (dt > 8) dt = 8;
         prev_pad = pad;
 
-        /* Camera: Left/Right rotate yaw in 5.625 degree steps,
-         * hold to keep rotating. Mode or Z cycles presets. On a
-         * 3-button pad, hold Start and tap Left/Right to cycle
-         * presets; the turn then starts on Start release only if
-         * Start was not used for the camera. */
+        /* Camera: Left/Right rotate, a tap is one 5.625 degree notch,
+         * holding keeps turning about 63 degrees/s. Mode or Z cycles
+         * presets. On a 3-button pad, hold Start and tap Left/Right
+         * to cycle presets; the turn then starts on Start release
+         * only if Start was not used for the camera. The view eases
+         * to every new target, presets included. */
         if (pressed & (BUTTON_MODE | BUTTON_Z))
         {
             cam_preset = (cam_preset + 1) % 5;
-            cam_yaw = cam_presets[cam_preset].yaw;
+            cam_yaw_t = cam_presets[cam_preset].yaw;
             cam_pitch = cam_presets[cam_preset].pitch;
-            lines_dirty = TRUE;
-            if (!title) draw_hud(sel, title, turn);
+            if (!title) draw_hud_line(1, sel, turn);
         }
         else if ((pad & BUTTON_START) && !title &&
                  (pressed & (BUTTON_LEFT | BUTTON_RIGHT)))
         {
             cam_preset = (pressed & BUTTON_RIGHT) ?
                 (cam_preset + 1) % 5 : (cam_preset + 4) % 5;
-            cam_yaw = cam_presets[cam_preset].yaw;
+            cam_yaw_t = cam_presets[cam_preset].yaw;
             cam_pitch = cam_presets[cam_preset].pitch;
             start_used_for_cam = TRUE;
-            lines_dirty = TRUE;
-            draw_hud(sel, title, turn);
+            draw_hud_line(1, sel, turn);
         }
-        else if ((pad & (BUTTON_LEFT | BUTTON_RIGHT)) &&
-                 ((pressed & (BUTTON_LEFT | BUTTON_RIGHT)) ||
-                  (frame % 6) == 0))
+        else if (pad & (BUTTON_LEFT | BUTTON_RIGHT))
         {
-            cam_yaw = (cam_yaw + ((pad & BUTTON_RIGHT) ? 1 : 63)) & 63;
+            s16 v = (pressed & (BUTTON_LEFT | BUTTON_RIGHT)) ? 16 : 3 * dt;
+            if (pad & BUTTON_LEFT) v = -v;
+            cam_yaw_t = (cam_yaw_t + v) & YAW_MASK;
+            orbit_base += v - 2 * dt;    /* title: orbit holds meanwhile */
+            if (!title && cam_preset != 255)
+            {
+                cam_preset = 255;
+                draw_hud_line(1, sel, turn);
+            }
             cam_preset = 255;
-            lines_dirty = TRUE;
-            if (!title && (pressed & (BUTTON_LEFT | BUTTON_RIGHT)))
-                draw_hud(sel, title, turn);
         }
+        if (title)
+        {
+            orbit_yaw();
+            cam_preset = 255;
+        }
+        else
+            ease_yaw();
         if (released & BUTTON_START)
         {
             if (!title && play_steps_left == 0 && !start_used_for_cam)
@@ -985,8 +1262,8 @@ int main(bool hardReset)
                 play_steps_left = TURN_STEPS;
                 play_phase = 0;
                 turn_frame = 0;
-                lines_dirty = TRUE;
-                draw_hud(sel, title, turn);
+                turn_start = vtimer;
+                draw_hud_line(1, sel, turn);
             }
             start_used_for_cam = FALSE;
         }
@@ -1006,11 +1283,10 @@ int main(bool hardReset)
             plan_frames = 0;
             sel = SB_J_R_ELBOW;
             cam_preset = 1;
-            cam_yaw = cam_presets[1].yaw;
+            cam_yaw_t = cam_presets[1].yaw;
             cam_pitch = cam_presets[1].pitch;
-            lines_dirty = TRUE;
             VDP_drawTextFill("", 1, 26, 38);
-            draw_hud(sel, title, turn);
+            draw_hud(sel, turn);
         }
         else if (!title && play_steps_left == 0 && pressed)
         {
@@ -1028,7 +1304,6 @@ int main(bool hardReset)
                 /* Debug: shove fighter right, zoom/framing test. */
                 sb_body_translate(&body, FX_MILLI(500), 0, 0);
                 snapshot_prev();
-                lines_dirty = TRUE;
             }
             else if (pressed & BUTTON_C)
             {
@@ -1038,7 +1313,18 @@ int main(bool hardReset)
             }
             else
                 hud = FALSE;
-            if (hud) draw_hud(sel, title, turn);
+            if (hud) draw_hud_line(2, sel, turn);
+        }
+
+        /* Attract is paced at 30 Hz: an attract frame is close to a
+         * whole frame of work, so free running it would mix 60 and
+         * 30 Hz frames and judder. Planning and player turns run as
+         * fast as they can. */
+        if (title && vtimer - drawn_vt < 2)
+        {
+            frame++;
+            SYS_doVBlankProcess();
+            continue;
         }
 
         if (title && play_steps_left == 0)
@@ -1060,6 +1346,7 @@ int main(bool hardReset)
             {
                 snapshot_prev();
                 sb_body_step(&body);
+                while (vint_flush) ;  /* hook frame not sent yet */
                 sim_steps++;
                 play_steps_left--;
                 turn_frame = TURN_STEPS - play_steps_left;
@@ -1068,7 +1355,6 @@ int main(bool hardReset)
                     turn++;
                     plan_frames = 0;
                     in_playback = FALSE;
-                    lines_dirty = TRUE;
                     if (title)
                     {
                         demo_turn++;
@@ -1088,51 +1374,62 @@ int main(bool hardReset)
                                                 demo_script[demo_turn / 4][1]);
                         demo_phase = 10;
                     }
-                    draw_hud(sel, title, turn);
+                    else
+                    {
+                        turn_frames = (u16)(vtimer - turn_start);
+                        draw_hud_line(1, sel, turn);
+                        draw_hud_line(5, sel, turn);
+                    }
                 }
             }
+            prof_mark(PH_IN, &t_mark);
             draw_fighter(play_phase, sel, FALSE);
-            /* V9: one skeleton, lines rebuilt every playback
-             * frame at the interpolated positions, no one-step
-             * lag under the balls. Cost measured in bench ln. */
-            build_lines(play_phase);
-            queue_lines();
-            lines_dirty = FALSE;
             play_phase = (play_phase + 1) % FRAMES_PER_STEP;
         }
         else
         {
+            prof_mark(PH_IN, &t_mark);
             draw_fighter(FRAMES_PER_STEP, sel,
                          !title && ((frame >> 3) & 1));
-            if (lines_dirty)
-            {
-                build_lines(FRAMES_PER_STEP);
-                queue_lines();
-                lines_dirty = FALSE;
-            }
         }
+        prof_mark(PH_DR, &t_mark);
+        /* Balls and lines from one projection, both queued for the
+         * same VBlank: lines never lag or lead the balls. While the
+         * planning camera moves, and in attract, the layer is off;
+         * in playback it follows every interpolated frame. */
+        if (update_lines(play_steps_left == 0 || title) &&
+            (frame % 30) == 0)
+            count_scanlines();   /* debug stat, only on still frames */
+        prof_mark(PH_LN, &t_mark);
 
-        match_frames++;
-        if (play_steps_left == 0) plan_frames++;
-        if (title && (frame % 8) == 0 &&
-            !(pad & (BUTTON_LEFT | BUTTON_RIGHT)))
+        match_frames += dt;
+        if (play_steps_left == 0) plan_frames += dt;
+        if (vtimer - fps_mark >= 60)
         {
-            /* Attract orbit: full 360 in about 8.5 seconds. */
-            cam_yaw = (cam_yaw + 1) & 63;
-            cam_preset = 255;
-            lines_dirty = TRUE;
+            fps_mark = vtimer;
+            loop_fps = frames_drawn;
+            frames_drawn = 0;
+            memcpy(prof_show, prof_max, sizeof(prof_max));
+            memset(prof_max, 0, sizeof(prof_max));
+            draw_hud_line(0, sel, turn);
         }
         if (title)
         {
-            if ((frame & 63) == 0)
-                VDP_drawTextFill("PRESS START", 14, 26, 12);
-            else if ((frame & 63) == 32)
-                VDP_drawTextFill("", 14, 26, 12);
+            /* Blink by state, not by frame number: attract skips
+             * every other loop. */
+            static bool blink;
+            if (blink != !(frame & 32))
+            {
+                blink = !(frame & 32);
+                VDP_drawTextFill(blink ? "PRESS START" : "", 14, 26, 12);
+            }
         }
         else if ((frame % 6) == 0)
-        {
-            draw_hud(sel, title, turn);
-        }
+            draw_hud_line(3, sel, turn);    /* clocks, staggered */
+        else if ((frame % 6) == 3)
+            draw_hud_line(4, sel, turn);
+        prof_mark(PH_HD, &t_mark);
+        prof_mark(PH_ALL, &t_start);
         frame++;
         SYS_doVBlankProcess();
     }

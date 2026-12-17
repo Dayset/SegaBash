@@ -173,6 +173,11 @@ void sb_body_set_pinned(sb_body *body, int point, int pinned);
 /* One fixed 1/60 s step: integrate, relax constraints, ground. */
 void sb_body_step(sb_body *body);
 
+/* Optional, NULL by default: called after every substep of
+ * sb_body_step. The ROM uses it to keep the camera moving during a
+ * long step. It must not modify any body. */
+extern void (*sb_substep_hook)(void);
+
 /* Distance between two points, fx. */
 fx sb_point_distance(const sb_body *body, int a, int b);
 
