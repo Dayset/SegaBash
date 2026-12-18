@@ -88,7 +88,7 @@ static const char *state_name[4] = { "relax", "hold", "contract", "extend" };
  * part: PAL1 crimson torso/head, PAL2 indigo limbs, PAL3 gold
  * gloves/feet. Indices 1..6 ramp dark to bright, 7 is the accent
  * (white headband/specular, cyan cuff rings, yellow selection
- * ring and belt), 8..14 far-side dark ramp, 15 text color for
+ * ring), 8..14 far-side dark ramp, 15 text color for
  * HUD state words (yellow contract, cyan extend, gray relax;
  * hold uses PAL0 white). */
 static const u16 pal_red[16] = {
@@ -311,6 +311,8 @@ static void snapshot_prev(void)
 /* Projected screen positions. x/y are final screen pixels after
  * framing; z is rotated depth in 8.8 units (positive is nearer the
  * camera), it drives sort order, ball size and far-side darkening. */
+/* Projected origin and half-metre basis vectors for the ground grid. */
+static struct { s16 x, y, xx, xy, zx, zy; } grid;
 static s16 shadow_x, shadow_y;  /* pelvis ground projection */
 static s16 shadow_h;            /* pelvis height 8.8, shadow size */
 static s16 proj_x[SB_POINT_COUNT];
@@ -419,12 +421,13 @@ static void compute_proj(u16 interp, bool update_framing)
         shadow_x = (s16)((m16(px8, ax) + m16(pz8, az)) >> 16) + kx;
         shadow_y = (s16)((m16(px8, yx) + m16(pz8, yz)) >> 16) + ky;
         shadow_h = fx8(body.points[SB_PELVIS].y);
+        grid.x = kx; grid.y = ky;
+        grid.xx = ax; grid.xy = yx;
+        grid.zx = az; grid.zy = yz;
     }
     if (update_framing && !pv_show)
     {
-        /* Fit the fighter with margin. V10 tighter fit with the
-         * compact HUD: 304 px wide, 182 tall, margin 14 (PR #3
-         * structure, v10 constants; PR had 288x172 margin 16).
+        /* Fit the warrior and its shadow below the three HUD rows.
          * The box is measured on screen at the current zoom, so
          * the target zoom is sc * fit / size; the center goes
          * back to unzoomed 1/16 px. divu/divs are the 68000
@@ -432,15 +435,15 @@ static void compute_proj(u16 interp, bool update_framing)
         static u16 last_yaw;
         s16 target, target_h, mx, my;
         s16 q = cam_scale_q, ocx = cam_cx, ocy = cam_cy;
-        s16 top = ky - (s16)(m16(136 << 4, sc) >> 12);
+        s16 top = shadow_y - (s16)(m16(136 << 4, sc) >> 12);
         s16 marg = (s16)((m16(sc, 14)) >> 8);
-        if (max_y < ky) max_y = ky;          /* keep floor in frame */
+        if (max_y < shadow_y) max_y = shadow_y;          /* keep floor in frame */
         if (min_y > top) min_y = top;
         target = (s16)divu(m16(VIEW_W, sc), (u16)(max_x - min_x + marg));
         /* Title fits shorter (164) so the head stays below the
          * subtitle and feet above PRESS START. Bench snap keeps
          * the planning fit, its scanline numbers are for play. */
-        target_h = (s16)divu(m16(title && !snap_framing ? 164 : 182, sc),
+        target_h = (s16)divu(m16(title && !snap_framing ? 164 : 168, sc),
                              (u16)(max_y - min_y + marg));
         if (target_h < target) target = target_h;
         target = (s16)(m16(target, cam_zoom) >> 8);
@@ -497,6 +500,25 @@ static u16 line_alloc(u16 cell)
     return idx;
 }
 
+static inline void line_pixel(u16 px, u16 py, u8 color)
+{
+    u8 hi = color << 4;
+    if (px < 320 && py < LINE_ROWS * 8)
+    {
+        u16 cell = ((py & ~7) << 3) | (px >> 3);
+        u16 idx = line_cell[cell];
+        u8 *b;
+        if (idx == 255)
+        {
+            if (line_tiles_used >= LINE_POOL) return;
+            idx = line_alloc(cell);
+        }
+        /* Two 4-bit pixels per byte, left one high. */
+        b = (u8 *)line_pool + (idx << 5) + ((py & 7) << 2) + ((px & 7) >> 1);
+        *b = (px & 1) ? (*b & 0xF0) | color : (*b & 0x0F) | hi;
+    }
+}
+
 static void line_draw(s16 x0, s16 y0, s16 x1, s16 y1, u8 color)
 {
     /* DDA in 16.16, a dot every 3rd pixel; the integer part is a
@@ -510,7 +532,6 @@ static void line_draw(s16 x0, s16 y0, s16 x1, s16 y1, u8 color)
     s16 ady = dy >= 0 ? dy : -dy;
     s16 steps = (adx > ady ? adx : ady) / 3;
     s32 x, y, ix, iy;
-    u8 hi = color << 4;
     if (steps < 1) steps = 1;
     ix = (s32)divs((s32)dx << 8, steps) << 8;
     iy = (s32)divs((s32)dy << 8, steps) << 8;
@@ -521,20 +542,7 @@ static void line_draw(s16 x0, s16 y0, s16 x1, s16 y1, u8 color)
         u16 px = (u16)(x >> 16), py = (u16)(y >> 16);
         x += ix;
         y += iy;
-        if (px < 320 && py < LINE_ROWS * 8)
-        {
-            u16 cell = ((py & ~7) << 3) | (px >> 3);
-            u16 idx = line_cell[cell];
-            u8 *b;
-            if (idx == 255)
-            {
-                if (line_tiles_used >= LINE_POOL) continue;
-                idx = line_alloc(cell);
-            }
-            /* Two 4-bit pixels per byte, left one high. */
-            b = (u8 *)line_pool + (idx << 5) + ((py & 7) << 2) + ((px & 7) >> 1);
-            *b = (px & 1) ? (*b & 0xF0) | color : (*b & 0x0F) | hi;
-        }
+        line_pixel(px, py, color);
     } while (steps-- > 0);
 }
 
@@ -557,13 +565,46 @@ static void clear_lines(void)
     line_row_mask = 0;
 }
 
+/* Marks stay on world coordinates as the fighter moves. Crosses at
+ * metre intersections, small ticks at half metres and gold at zero.
+ * Use the existing background pool, with no extra sprite slots. */
+static void build_floor(void)
+{
+    s16 x, z;
+    s16 cx = (fx8(body.points[SB_PELVIS].x) + 128) >> 8;
+    s16 cz = (fx8(body.points[SB_PELVIS].z) + 128) >> 8;
+    for (z = 2*cz-6; z <= 2*cz+6; z++)
+    {
+        s32 sx = m16(2*cx-6, grid.xx) + m16(z, grid.zx);
+        s32 sy = m16(2*cx-6, grid.xy) + m16(z, grid.zy);
+        for (x = 2*cx-6; x <= 2*cx+6; x++, sx += grid.xx, sy += grid.xy)
+        {
+            s16 px = grid.x + (sx >> 9), py = grid.y + (sy >> 9);
+            bool major = !((x | z) & 1);
+            u8 color = (!x && !z) ? 8 : major ? 14 : 5;
+            if ((x & z & 1) || px < 1 || px >= 319 || py < LINE_Y0*8+1 ||
+                py >= (LINE_Y0+LINE_ROWS)*8-1) continue;
+            py -= LINE_Y0*8;
+            line_pixel(px, py, color);
+            line_pixel(px-1, py, color);
+            if (major)
+            {
+                line_pixel(px, py-1, color);
+                line_pixel(px, py+1, color);
+                line_pixel(px+1, py, color);
+            }
+        }
+    }
+}
+
 /* Rasterise all skeleton segments from the current projection (the
  * one the balls were drawn from) into RAM tiles and tilemap rows. */
 static void build_lines(void)
 {
     u16 s;
     clear_lines();
-    for (s = 0; s < SEGMENT_COUNT; s++)
+    if (!title) build_floor();
+    for (s = 0; (show_bones || title) && s < SEGMENT_COUNT; s++)
     {
         u8 a0 = segments[s][0], a1 = segments[s][1];
         u8 color = (proj_z[a0] + proj_z[a1] < 2 * FAR_Z) ? 6 : 5;
@@ -592,14 +633,7 @@ static void queue_lines(void)
     line_prev_row_mask = line_row_mask;
 }
 
-/* Keep the line layer in step with the projection: rebuild when it
- * changed, nothing when it did not (exact compare, so dots are never
- * stale and a still view costs nothing; v9 rebuilt every frame from
- * a framing lerp that never settled). With may_hide (planning,
- * attract) the layer is switched off while the camera eases (yaw or
- * framing), so balls keep their rate, and rebuilt on the first frame
- * it is still. The attract orbit never stops, so there it stays off.
- * Returns TRUE if the view was still and nothing had to be done. */
+/* The floor follows the live camera even when bones are hidden. */
 static bool update_lines(bool may_hide)
 {
     static s16 last[3][SB_POINT_COUNT];
@@ -607,7 +641,8 @@ static bool update_lines(bool may_hide)
     s16 *l = &last[0][0];
     u16 i, n = SB_POINT_COUNT;
     bool same = TRUE;
-    bool hide = !show_bones || (may_hide && (view_moving || title));
+    bool hide = title && (may_hide || !show_bones);
+    if (view_moving) same = FALSE;
     if (hide && !shown && !line_tiles_used)
         return FALSE;            /* already off, skip the compare */
     for (i = 0; i < n; i++)
@@ -618,7 +653,7 @@ static bool update_lines(bool may_hide)
             l[i] = proj_x[i]; l[n + i] = proj_y[i];
             l[2 * n + i] = proj_z[i];
         }
-    if (same && shown) return TRUE;
+    if (same && shown && !hide) return TRUE;
     if (hide)
     {
         if (shown || line_tiles_used)
@@ -750,18 +785,15 @@ static void run_benchmarks(void)
  * 16 wants 7..22, 17 wants 8..23, shoulder 19 wants 9..26 (no
  * clipping at the 32 cap even at max zoom and depth), torso 24
  * wants 11..32, head 32 wants 14..32. */
-static u8 desired_dia(u8 base, s16 z)
+static u8 desired_dia(u16 quarter_px, s16 z)
 {
     s16 factor = (s16)(256 + (z >> 3));
     s32 dia;
     if (factor < 230) factor = 230;
     if (factor > 282) factor = 282;
-    /* 16-bit operands only: base*zoom fits 16 bits (max 64*340),
-     * shifted down 5 (base is half px), times factor is one
-     * muls.w. The direct 32-bit form is a library call on 68000
-     * and cost draw rate. Truncation error under 0.1 px. */
-    dia = (((s32)(s16)(((s16)base * cam_scale) >> 5) * factor)
-           + 2048) >> 12;
+    /* Quarter-pixel input preserves the waist's 18.75 px diameter
+     * until the final depth and zoom rounding. */
+    dia = (m16((s16)(m16(quarter_px, cam_scale) >> 6), factor) + 2048) >> 12;
     if (dia < BALL_DIA_MIN) dia = BALL_DIA_MIN;
     if (dia > BALL_DIA_MAX) dia = BALL_DIA_MAX;
     return (u8)dia;
@@ -824,10 +856,10 @@ static void init_dia_tables(void)
     }
 }
 
-/* Stable slots for spheres, eyes, belt and contact shadow. */
-#define NSLOT (DRAW_COUNT + 3)
+/* Stable slots for spheres, eyes and contact shadow. */
+#define NSLOT (DRAW_COUNT + 2)
 #define SLOT_EYES DRAW_COUNT
-#define SLOT_SHADOW (DRAW_COUNT + 2)
+#define SLOT_SHADOW (DRAW_COUNT + 1)
 static VDPSprite slot_spr[NSLOT];
 static s16 slot_z[NSLOT];
 
@@ -842,37 +874,17 @@ static void set_slot(u16 k, s16 x, s16 y, s16 z, s16 off, u16 size,
     sp->x = x - off + 0x80;
 }
 
-/* Detail overlay on a point. Rings (detail 4) reuse the selection
- * ring tiles, teal in the PAL2 accent palette, ball-container sized;
- * eyes (1, variant 0..2) and belt (2) exist at 16/24/32 px. */
-static void add_detail(u16 k, u16 point, u8 detail, u8 variant,
-                       u8 base_dia)
+/* Eyes use three facing variants and three sprite sizes. */
+static void add_eyes(u8 variant)
 {
-    u8 dia = desired_dia(base_dia, proj_z[point]);
-    s16 z = proj_z[point] + 3;   /* 12 mm: sort over its ball */
-    if (detail == 4)
-    {
-        u8 rd = (u8)((dia + 1) & ~1);
-        if (rd < RING_DIA_MIN) rd = RING_DIA_MIN;
-        if (rd > 32) rd = 32;
-        set_slot(k, proj_x[point], proj_y[point], z,
-                 dia_off[rd - BALL_DIA_MIN], dia_size[rd - BALL_DIA_MIN],
-                 TILE_ATTR_FULL(PAL2, TRUE, FALSE, FALSE, BALL_TILE +
-                                ring_tile[(rd - RING_DIA_MIN) >> 1]));
-    }
-    else
-    {
-        static const u16 *eyes_tables[3] = {
-            eyes_l_tile, eyes_c_tile, eyes_r_tile
-        };
-        u8 b = detail_bucket(dia);
-        u16 px = (b == 0) ? 16 : (b == 1) ? 24 : 32;
-        u16 tile = (detail == 1) ? eyes_tables[variant][b] : belt_tile[b];
-        set_slot(k, proj_x[point], proj_y[point], z, px >> 1,
-                 SPRITE_SIZE(px >> 3, px >> 3) << 8,
-                 TILE_ATTR_FULL(detail == 2 ? PAL3 : PAL0, TRUE, FALSE,
-                                FALSE, BALL_TILE + tile));
-    }
+    static const u16 *eyes_tables[3] = {
+        eyes_l_tile, eyes_c_tile, eyes_r_tile
+    };
+    u8 b = detail_bucket(desired_dia(92, proj_z[SB_HEAD]));
+    u16 px = (b == 0) ? 16 : (b == 1) ? 24 : 32;
+    set_slot(SLOT_EYES, proj_x[SB_HEAD], proj_y[SB_HEAD], proj_z[SB_HEAD] + 3,
+             px >> 1, SPRITE_SIZE(px >> 3, px >> 3) << 8,
+             TILE_ATTR_FULL(PAL0, TRUE, FALSE, FALSE, BALL_TILE + eyes_tables[variant][b]));
 }
 
 /* Draw the fighter: project (interp as compute_proj), size, depth
@@ -899,7 +911,7 @@ static void draw_fighter(u16 interp, u16 sel_joint, bool ring_on)
             z = (z + proj_z[def->b]) >> 1;
         }
         if (def->a == SB_NECK && z > proj_z[SB_HEAD] - 8) z = proj_z[SB_HEAD] - 8;
-        dia = desired_dia(def->dia, z);
+        dia = desired_dia(def->a == SB_LUMBAR ? (3*def->dia)/2 : 2*def->dia, z);
         tile = (z < FAR_Z) ? sphere_tile_dark[dia - BALL_DIA_MIN]
                                : sphere_tile[dia - BALL_DIA_MIN];
         set_slot(d, x, y, z,
@@ -908,11 +920,10 @@ static void draw_fighter(u16 interp, u16 sel_joint, bool ring_on)
                  TILE_ATTR_FULL(def->pal, TRUE, FALSE, FALSE,
                            BALL_TILE + tile));
     }
-    /* Eyes show facing. The belt marks the pelvis. */
+    /* Eyes show facing. */
     eyes = eyes_variant();
-    add_detail(SLOT_EYES, SB_HEAD, 1, eyes == 255 ? 1 : eyes, 46);
+    add_eyes(eyes == 255 ? 1 : eyes);
     if (eyes == 255) slot_z[SLOT_EYES] = -32768;
-    add_detail(SLOT_EYES + 1, SB_PELVIS, 2, 0, 40);
     /* Contact shadow: one sprite, 32x16 at normal pelvis height,
      * 16x8 when airborne high (jump apex pelvis about 1.09 in
      * guard units, suplex crouch lower). Sorts behind every ball
@@ -954,7 +965,7 @@ static void draw_fighter(u16 interp, u16 sel_joint, bool ring_on)
         if (ring_on)
         {
             u16 pt = joint_ring_point[sel_joint];
-            u8 dia = desired_dia(joint_ring_dia[sel_joint], proj_z[pt]);
+            u8 dia = desired_dia(2*joint_ring_dia[sel_joint], proj_z[pt]);
             ring_dia = (u8)((dia + 7) & ~1);
             if (ring_dia < RING_DIA_MIN) ring_dia = RING_DIA_MIN;
             if (ring_dia > 32) ring_dia = 32;
@@ -1059,6 +1070,49 @@ static void hud_text(u16 row, const char *t)
 {
     hud_text_pal(row, t, PAL0);
 }
+/* Horizontal displacement from the guard pelvis, independent of yaw.
+ * Q8 lengths, integer square root. Cached replay uses the same units. */
+static u16 ground_distance(s16 x, s16 z)
+{
+    u32 n = (u32)m16(x,x) + (u32)m16(z,z);
+    u32 root = 0, bit = 1UL << 30;
+    while (bit)
+    {
+        if (n >= root + bit)
+        {
+            n -= root + bit;
+            root = (root >> 1) + bit;
+        }
+        else root >>= 1;
+        bit >>= 2;
+    }
+    return (u16)root;
+}
+
+static char *put_metres(char *p, u16 value)
+{
+    u32 cm = ((u32)value * 100 + 128) >> 8;
+    u16 fraction = modu(cm, 100);
+    p = put_u(p, divu(cm, 100));
+    *p++ = '.';
+    *p++ = '0' + fraction / 10;
+    *p++ = '0' + fraction % 10;
+    *p++ = 'M';
+    return p;
+}
+
+static void draw_measures(void)
+{
+    char buf[38];
+    const sb_point *p = &body.points[SB_PELVIS];
+    s16 x = fx8(p->x) - movie.pose[0].xyz[SB_PELVIS][0];
+    s16 z = fx8(p->z) - movie.pose[0].xyz[SB_PELVIS][2];
+    char *end = put_metres(put_s(buf, "DIST "), ground_distance(x,z));
+    end = put_metres(put_s(end, "   HIP HEIGHT "), fx8(p->y));
+    *end = 0;
+    hud_text(2, buf);
+}
+
 /* Row with a colored tail: head in white, tail in pal, for the
  * joint state word. Head is padded to col chars. */
 static void hud_text_tail(u16 row, const char *head, u16 col,
@@ -1091,7 +1145,7 @@ static const u16 state_pal[4] = { PAL3, PAL0, PAL1, PAL2 };
 static const char *state_icon[4] = { "~", "=", "<", ">" };
 
 /* One HUD text line. Player HUD (v13): row 0 turn, mode, view,
- * plan clock; row 1 joint and colored state; row 2 blank;
+ * plan clock; row 1 joint and colored state; row 2 distance and hip height;
  * rows 26-27 controls hint on the panel. Debug HUD (Y): row 0
  * live profile, row 2 counters and clocks, rows 26-27 bench
  * rates and scan bench, as v10-v12. */
@@ -1145,7 +1199,6 @@ static void draw_hud_line(u16 line, u16 sel_joint, u16 turn)
             for (p = tail; *p; p++)
                 if (*p >= 'a' && *p <= 'z') *p -= 32;
             hud_text_tail(1, buf, 16, tail, state_pal[st]);
-            if (line == 1 && !debug_hud) hud_text(2, "");
         }
         break;
     case 3:
@@ -1228,7 +1281,7 @@ static void draw_sequence_menu(void)
     for (i = 0; i < SB_JOINT_COUNT; i++)
         VDP_drawTextFill("", 1, LIST_ROW0 + i, 16);
     VDP_setTextPalette(PAL2);
-    VDP_drawTextFill(at_end ? "REPLAY COMPLETE" : "SEQUENCE", 1, 5, 16);
+    VDP_drawTextFill(at_end ? "REPLAY MENU" : "SEQUENCE", 1, 5, 16);
     VDP_setTextPalette(PAL0);
     VDP_drawTextFill(at_end ? (saved ? "FINAL SAVED" : "RAM ONLY") :
                      !sequence.count ? "NO STEPS YET" :
@@ -1380,6 +1433,7 @@ int main(bool hardReset)
     u16 sel = SB_J_R_ELBOW;
     u16 frame = 0;
     u16 turn = 0;
+    u16 repeat_wait = 0;
     u16 prev_pad = 0, pending_button = 0;
     const u16 abc = BUTTON_A | BUTTON_B | BUTTON_C;
     bool wait_release = FALSE;
@@ -1459,6 +1513,20 @@ int main(bool hardReset)
         last_vt = vtimer;
         if (dt > 8) dt = 8;
         prev_pad = pad;
+
+        /* D-pad repeat is timed in VBlanks, independent of render cost. */
+        {
+            u16 nav = pad & (BUTTON_UP | BUTTON_DOWN);
+            if (!nav || nav == (BUTTON_UP | BUTTON_DOWN) || preparing ||
+                replaying || (!title && play_steps_left) || (pressed & nav))
+                repeat_wait = 16;
+            else if (dt >= repeat_wait)
+            {
+                pressed |= nav;
+                repeat_wait = 4;
+            }
+            else repeat_wait -= dt;
+        }
 
         /* Defer a joint edit until release: staggered A+B+C must
          * never alter the pose before the third button arrives.
@@ -1657,9 +1725,12 @@ int main(bool hardReset)
             match_frames = 0;
             plan_frames = 0;
             sel = SB_J_R_ELBOW;
-            cam_preset = 1;
-            cam_yaw_t = cam_presets[1].yaw;
-            cam_pitch = cam_presets[1].pitch;
+            if (!watch)
+            {
+                cam_preset = 1;
+                cam_yaw_t = cam_presets[1].yaw;
+                cam_pitch = cam_presets[1].pitch;
+            }
             for (play_phase = 21; play_phase < 27; play_phase++)
                 VDP_drawTextFill("", 1, play_phase, 38);
             play_phase = 0;
@@ -1772,7 +1843,7 @@ int main(bool hardReset)
             pv_show = FALSE;
             draw_joint_list(sel);
             VDP_drawTextFill(saved ? "FINAL SAVED   REPLAY" : "RAM ONLY   REPLAY", 1, 26, 38);
-            VDP_drawTextFill("LEFT / RIGHT  ROTATE CAMERA", 1, 27, 38);
+            VDP_drawTextFill("LR CAMERA   B / Y / A+B+C MENU", 1, 27, 38);
             /* Start framed on guard even after a long translation. */
             snap_framing = TRUE;
             compute_proj(FRAMES_PER_STEP, TRUE);
@@ -1785,7 +1856,26 @@ int main(bool hardReset)
             u32 elapsed = vtimer - movie_start;
             /* One cached step per refresh. Live turns keep their own cadence. */
             u16 duration = movie.steps;
-            u16 tick = elapsed < duration ? (u16)elapsed : duration;
+            bool stop = !duration || (pressed & (BUTTON_B | BUTTON_Y)) ||
+                        (pad & abc) == abc;
+            u16 tick;
+            /* Include the final pose for one refresh. Wrap the display
+             * clock and command cursor only. Keep the live camera and
+             * the exact continuation snapshot through every loop. */
+            if (!stop && elapsed > duration)
+            {
+                elapsed %= (u32)duration + 1;
+                movie_start = vtimer - elapsed;
+                replay_pos = turn = 0;
+                for (u16 j = 0; j < SB_JOINT_COUNT; j++)
+                    body.joints[j].state = SB_HOLD;
+                draw_joint_list(sel);
+                snap_framing = TRUE;
+                replay_sample(&movie, 0, &body);
+                compute_proj(FRAMES_PER_STEP, TRUE);
+                snap_framing = FALSE;
+            }
+            tick = stop ? duration : (u16)elapsed;
             u16 current = tick / TURN_STEPS;
             /* Follow VBlank time rather than slowing down when a draw
              * misses a refresh. Commands update only the state icons. */
@@ -1816,8 +1906,9 @@ int main(bool hardReset)
             sim_steps = tick;
             turn_frame = sim_steps % TURN_STEPS;
             prof_mark(PH_IN, &t_mark);
-            if (tick == duration)
+            if (stop)
             {
+                wait_release = (pad & abc) != 0;
                 body = bench;
                 motion = bench_motion;
                 snapshot_prev();
@@ -1890,15 +1981,13 @@ int main(bool hardReset)
                          !title && !sequence_menu && ((frame >> 3) & 1));
         }
         prof_mark(PH_DR, &t_mark);
-        /* Balls and lines from one projection, both queued for the
-         * same VBlank: lines never lag or lead the balls. While the
-         * planning camera moves, and in attract, the layer is off;
-         * in playback it follows every interpolated frame. */
+        /* Queue the floor, optional bones and sprites for the same VBlank. */
         if (update_lines(play_steps_left == 0 || title) && !replaying &&
             (frame % 30) == 0)
             count_scanlines();   /* debug stat, only on still frames */
         prof_mark(PH_LN, &t_mark);
 
+        if (!title && !debug_hud) draw_measures();
         match_frames += dt;
         if (!replaying && play_steps_left == 0) plan_frames += dt;
         if (vtimer - fps_mark >= 60)

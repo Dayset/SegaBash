@@ -167,8 +167,9 @@ static void build(Pose *p,const I *a)
         place(p,id+1,r,offset(j,&r,0,-176,0));
         j=p->pt[pt+2]=offset(j,&r,0,-352,0);
         hinge(p,&r,j,k+3,2,1,a[k+3],4u<<id);
-        p->pt[pt+3]=offset(j,&r,96,-96,0);
-        place(p,id+2,r,offset(j,&r,38,-107,0));
+        /* Keep the ankle over the heel, with a shallow toe drop. */
+        p->pt[pt+3]=offset(j,&r,134,-24,0);
+        place(p,id+2,r,offset(j,&r,65,-63,0));
     }
     for(i=0;i<BOX_COUNT;i++) {
         V c=p->box[i].center;
@@ -429,15 +430,25 @@ void sb_boxes_step(sb_body *b,sb_box_motion *m)
             I acc=grounded ? acceleration(i) : 0;
             /* Dissipate rocking faster once the torso is down. */
             I drag=!grounded ? 15 : pose.com.y-pose.low<450 ? 9 : 13;
-            speed=clamp((mul(m->speed[i],drag)/16)+acc,-80,80);
+            /* Preserve whole-body spin in flight. Joint friction still
+             * damps relative motion within the rig. */
+            if(i>=SB_JOINT_COUNT && !grounded &&
+               (m->vy>0 || y+(fx)pose.low*64>FX_MILLI(14))) speed=m->speed[i];
+            else speed=clamp((mul(m->speed[i],drag)/16)+acc,-80,80);
         } else if(state!=SB_HOLD) {
             speed=motor(i,state,a);
         }
         if(i<SB_JOINT_COUNT)
             m->angle[i]=clamp(a+speed,range[i].min*16,range[i].max*16);
-        else
-            m->angle[i]=clamp(a+speed,-2880,2880);
-        m->speed[i]=m->angle[i]-a;
+        else {
+            /* Wrap only the orientation. Differencing across this seam
+             * would turn a small velocity into nearly a full turn. */
+            I angle=a+speed;
+            if(angle>=2880) angle-=5760;
+            if(angle< -2880) angle+=5760;
+            m->angle[i]=angle;
+        }
+        m->speed[i]=i<SB_JOINT_COUNT ? m->angle[i]-a : speed;
     }
     if(sb_substep_hook) sb_substep_hook();
     build(&next,m->angle);
@@ -470,6 +481,16 @@ void sb_boxes_step(sb_body *b,sb_box_motion *m)
                 fx cap=drive ? FX_MILLI(82) : FX_MILLI(44);
                 m->vy=rise+drive;
                 if(m->vy>cap) m->vy=cap;
+                /* Angular impulse from an off-centre push. Allow a
+                 * neutral stance to jump upright. */
+                if(drive) {
+                    I arm=pose.contact.x-pose.com.x;
+                    /* Ignore the first 28 cm of leverage so the standard
+                     * two-turn crouch still launches vertically. */
+                    I bias=arm-clamp(arm,-285,285);
+                    I spin=(I)(mul(bias,(I)(m->vy>>4))/192);
+                    m->speed[BOX_PITCH]=clamp(m->speed[BOX_PITCH]+spin,-128,128);
+                }
             }
         }
         y=floor_y;
