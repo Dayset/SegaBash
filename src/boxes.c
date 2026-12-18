@@ -9,10 +9,10 @@ typedef int16_t I;
 typedef int32_t L;
 typedef struct { I x,y,z; } V;
 typedef struct { V axis[3]; } Basis;
-typedef struct { V center, extent; Basis r; } Box;
+typedef struct { V center, extent; Basis r; } SbBox;
 typedef struct { V pivot, axis; uint16_t parts; } Hinge;
 typedef struct {
-    Box box[BOX_COUNT];
+    SbBox box[BOX_COUNT];
     V pt[SB_POINT_COUNT], com;
     Hinge hinge[BOX_DOF];
     I low;
@@ -95,7 +95,7 @@ static void hinge(Pose *p,Basis *r,V pivot,int j,int axis,int sign,I angle,uint1
 }
 static void place(Pose *p,int id,Basis r,V center)
 {
-    Box *b=&p->box[id];
+    SbBox *b=&p->box[id];
     V a=r.axis[0], d=r.axis[1], f=r.axis[2], h=half[id];
     b->r=r; b->center=center;
 #define EXT(k) q(mul(ab(a.k),h.x)+mul(ab(d.k),h.y)+mul(ab(f.k),h.z))
@@ -166,7 +166,7 @@ static void build(Pose *p,const I *a)
 
 /* AABB broad phase, then both sets of face normals and all nine
  * edge cross products. Reject angular moves into non-neighbour boxes. */
-static I radius(const Box *b,V h,V n)
+static I radius(const SbBox *b,V h,V n)
 {
     return q(mul(ab(dot(n,b->r.axis[0])),h.x)+
              mul(ab(dot(n,b->r.axis[1])),h.y)+
@@ -180,7 +180,7 @@ static int separate(const Pose *p,int i,int j,V d,V n)
 }
 static int overlap(const Pose *p,int i,int j)
 {
-    const Box *a=&p->box[i], *b=&p->box[j];
+    const SbBox *a=&p->box[i], *b=&p->box[j];
     V d=sub(a->center,b->center), e=add(a->extent,b->extent);
     int k,l;
     if(ab(d.x)>=e.x || ab(d.y)>=e.y || ab(d.z)>=e.z) return 0;
@@ -226,7 +226,7 @@ static int resolve(sb_box_motion *m,const I *old)
  * toward the mass centre instead of jumping between opposite corners. */
 static V support(const Pose *p,int i)
 {
-    const Box *b=&p->box[i];
+    const SbBox *b=&p->box[i];
     V c=b->center, h=half[i];
     int k;
     for(k=0;k<3;k++) {
@@ -245,7 +245,7 @@ static void contacts(Pose *p)
     I left=32767,right=-32767,back=32767,front=-32767;
     p->support=0;
     for(i=0;i<BOX_COUNT;i++) {
-        const Box *b=&p->box[i];
+        const SbBox *b=&p->box[i];
         V c;
         if(b->center.y-b->extent.y>p->low+3) continue;
         c=support(p,i);
@@ -282,7 +282,7 @@ static I acceleration(int k)
         if(h->parts & bit) {
             V center=pose.box[i].center, r=sub(center,h->pivot), b=half[i];
             V perpendicular=cross(h->axis,r);
-            /* Box inertia about the local axes, then parallel axis.
+            /* SbBox inertia about the local axes, then parallel axis.
              * Distances scaled by 16 to stay in 32 bits. */
             I x=perpendicular.x>>4,y=perpendicular.y>>4,z=perpendicular.z>>4;
             I u=dot(h->axis,pose.box[i].r.axis[0]);
