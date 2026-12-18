@@ -591,6 +591,103 @@ static void test_proportions(void)
     CHECK(point_y(&b, SB_HEAD) > 1.45, "T-pose hold stands");
 }
 
+/* Signed distance from the hip/ankle plane, measured from positions
+ * independently of the solver's carried axis and cached angle. */
+static double knee_offset(const sb_body *b, int id)
+{
+    const sb_joint *jt = &b->joints[id];
+    const sb_point *hip = &b->points[jt->a], *knee = &b->points[jt->j];
+    const sb_point *ankle = &b->points[jt->b];
+    const sb_point *r = &b->points[SB_R_HIP], *l = &b->points[SB_L_HIP];
+    double x = fx2d(l->x-r->x), y = fx2d(l->y-r->y), z = fx2d(l->z-r->z);
+    double a = fx2d(ankle->x-hip->x), c = fx2d(ankle->y-hip->y);
+    double d = fx2d(ankle->z-hip->z);
+    double nx = y*d-z*c, ny = z*a-x*d, nz = x*c-y*a;
+    double len = sqrt(nx*nx + ny*ny + nz*nz);
+    if (len < 1e-6) return -1.0;
+    return (nx*fx2d(knee->x-hip->x) + ny*fx2d(knee->y-hip->y) +
+            nz*fx2d(knee->z-hip->z)) / len;
+}
+
+static void test_swing_knees(void)
+{
+    sb_body b;
+    int i, j, pass;
+    const int knees[2] = { SB_J_R_KNEE, SB_J_L_KNEE };
+    for (pass = 0; pass < 2; pass++) {
+        double worst = 0, peak[2] = { 0, 0 };
+        sb_body_init(&b);
+        for (i = 0; i < 55; i++) {
+            if (i < 40 && i % 5 == 0) {
+                int right = (i / 5) & 1;
+                sb_body_set_joint_state(&b, SB_J_R_SHOULDER, right ? SB_CONTRACT : SB_EXTEND);
+                sb_body_set_joint_state(&b, SB_J_L_SHOULDER, right ? SB_EXTEND : SB_CONTRACT);
+                sb_body_set_joint_state(&b, SB_J_R_ELBOW, right ? SB_EXTEND : SB_CONTRACT);
+                sb_body_set_joint_state(&b, SB_J_L_ELBOW, right ? SB_CONTRACT : SB_EXTEND);
+            }
+            if (i == 40) {
+                for (j = 0; j < 2; j++) {
+                    sb_joint *k = &b.joints[knees[j]];
+                    if (pass) {
+                        int a;
+                        for (a = 0; a < 3; a++) k->axis_n[a] = -k->axis_n[a];
+                    }
+                    sb_body_set_joint_state(&b, knees[j], SB_CONTRACT);
+                }
+            }
+            sb_body_step(&b);
+            for (j = 0; j < 2; j++) {
+                double offset = knee_offset(&b, knees[j]);
+                if (offset < worst) worst = offset;
+                if (i >= 40 && offset > peak[j]) peak[j] = offset;
+            }
+        }
+        CHECK(worst > -0.010 && peak[0] > 0.05 && peak[1] > 0.05,
+              "swing then contract (axis reversed %d): min %.4f, peak R %.3f L %.3f",
+              pass, worst, peak[0], peak[1]);
+    }
+}
+
+/* One ROM turn from guard, then hold the resulting elbow angle. */
+static void test_foot_grip(void)
+{
+    int side, extend;
+    for (side = 0; side < 2; ++side) {
+        for (extend = 0; extend < 2; ++extend) {
+            sb_body b;
+            const int feet[] = { SB_R_FOOT, SB_L_FOOT };
+            int joint = side ? SB_J_L_ELBOW : SB_J_R_ELBOW;
+            fx x[2], z[2], slip = 0, lift = 0, drift = 0;
+            int i, step;
+            sb_body_init(&b);
+            sb_body_set_all_joint_states(&b, SB_HOLD);
+            for (i = 0; i < 2; ++i) {
+                x[i] = b.points[feet[i]].x;
+                z[i] = b.points[feet[i]].z;
+            }
+            sb_body_set_joint_state(&b, joint, extend ? SB_EXTEND : SB_CONTRACT);
+            for (step = 0; step < 120; ++step) {
+                fx gap = FX_ONE;
+                if (step == 5) sb_body_set_joint_state(&b, joint, SB_HOLD);
+                sb_body_step(&b);
+                for (i = 0; i < 2; ++i) {
+                    const sb_point *p = &b.points[feet[i]];
+                    fx d = fx_abs(p->x - x[i]) + fx_abs(p->z - z[i]);
+                    if (d > drift) drift = d;
+                    if (step < 5 && d > slip) slip = d;
+                    if (p->y - p->radius < gap) gap = p->y - p->radius;
+                }
+                if (gap > lift) lift = gap;
+            }
+            CHECK(slip <= FX_MILLI(2) && lift <= FX_MILLI(5) &&
+                  drift <= FX_MILLI(20),
+                  "%s elbow %s: turn slip %.4f, airborne gap %.4f, drift %.4f",
+                  side ? "left" : "right", extend ? "extend" : "contract",
+                  fx2d(slip), fx2d(lift), fx2d(drift));
+        }
+    }
+}
+
 static void test_performance(void)
 {
     sb_body b;
@@ -631,6 +728,8 @@ int main(void)
     test_demo_pose();
     test_feel();
     test_proportions();
+    test_swing_knees();
+    test_foot_grip();
     test_performance();
     printf("\n%s (%d failure%s)\n",
            failures == 0 ? "ALL PASS" : "FAILURES",

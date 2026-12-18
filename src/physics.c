@@ -458,11 +458,11 @@ static const ang_def ang_defs[SB_JOINT_COUNT] = {
     { SB_JK_SHOULDER, -80,  85,   85,  -80,  80, 60, 45 }, /* L shoulder */
     { SB_JK_HINGE,      0, 145,  145,    0,  90, 70, 50 }, /* L elbow */
     { SB_JK_HINGE,    -60,  70,   70,  -60,  60, 60, 40 }, /* L wrist */
-    { SB_JK_GLUTE,    -30,  75,  -10,   75,  50, 60, 45 }, /* R glute */
+    { SB_JK_GLUTE,    -30,  75,   -9,   75,  50, 60, 45 }, /* R glute */
     { SB_JK_HIP,      -40, 120,  120,  -40,  70, 70, 50 }, /* R hip */
     { SB_JK_HINGE,      0, 150,  150,    0,  80, 70, 50 }, /* R knee */
     { SB_JK_HINGE,    -40,  35,  -40,   35,  60, 60, 45 }, /* R ankle */
-    { SB_JK_GLUTE,    -30,  75,  -10,   75,  50, 60, 45 }, /* L glute */
+    { SB_JK_GLUTE,    -30,  75,   -9,   75,  50, 60, 45 }, /* L glute */
     { SB_JK_HIP,      -40, 120,  120,  -40,  70, 70, 50 }, /* L hip */
     { SB_JK_HINGE,      0, 150,  150,    0,  80, 70, 50 }, /* L knee */
     { SB_JK_HINGE,    -40,  35,  -40,   35,  60, 60, 45 }  /* L ankle */
@@ -1470,6 +1470,12 @@ static void solve_axis_hinge(sb_body *body, sb_joint *jt, const int16_t ng[3],
             n[0] = mu[0]; n[1] = mu[1]; n[2] = mu[2];
         }
     }
+    /* A carried hinge can drift through a half turn and then report
+     * positive flexion on the wrong side. Reacquire the anatomical
+     * axis if the parent frame is reliable and the sign disagrees. */
+    if ((jt->j == SB_R_KNEE || jt->j == SB_L_KNEE) && ng &&
+        dot14(n, ng) < 0 && dot14(cu, v) > 0)
+        unit14(ng, n);
     if (jt->state == SB_HOLD) twist = 0;
     if (drive && ng && twist && !planted) {
         /* twist about the parent segment toward the gimbal axis */
@@ -1768,17 +1774,71 @@ static void ground_clamp(sb_body *body)
     }
 }
 
-static void body_substep(sb_body *body, int sub)
+/* Enforce the knee side on the final geometry, including hold and
+ * relax. The hip line and hip-to-ankle chord span the straight-leg
+ * plane. Its front normal turns with the pelvis, even upside down.
+ * Project only a violating knee; leave the foot and ankle alone. */
+static void knee_stop(sb_body *body, int joint, const int16_t lateral[3])
+{
+    sb_joint *jt = &body->joints[joint];
+    sb_point *p = &body->points[jt->j];
+    int16_t chord[3], thigh[3], normal[3], u[3], depth;
+    fx dx, dy, dz;
+    if (p->pinned) return;
+    delta12(body, jt->a, jt->b, chord);
+    delta12(body, jt->a, jt->j, thigh);
+    cross14(lateral, chord, normal);
+    if (mul16(normal[0], thigh[0]) + mul16(normal[1], thigh[1]) +
+        mul16(normal[2], thigh[2]) >= 0 || !unit14(normal, u)) return;
+    depth = (int16_t)-dot14(u, thigh);
+    if (depth <= 0) return;
+    dx = mul16(u[0], depth) >> 10;
+    dy = mul16(u[1], depth) >> 10;
+    dz = mul16(u[2], depth) >> 10;
+    p->x += dx; p->y += dy; p->z += dz;
+    /* A large correction (>10 mm in Q12) repairs the pose without
+     * converting the entire displacement into takeoff velocity. */
+    if (depth > 40) {
+        if (jt->stress < 255 && jt->ang >= jt->ang_min - SB_DEG(3))
+            jt->stress++;
+        p->px += dx; p->py += dy; p->pz += dz;
+    }
+    if (p->y < p->radius) p->y = p->radius;
+}
+
+/* The hinge pass shifts previous positions too, so use the actual
+ * pre-integration footprint for static friction. Allow a small gap
+ * (roughly two 8.8 solver quanta) only during a supported stance.
+ * Never change vertical motion or capture an airborne body. */
+static void grip_foot(sb_point *p, fx x, fx z, int supported, int active)
+{
+    fx limit = p->radius + (active ? FX_MILLI(1) : FX_MILLI(7));
+    if (p->pinned || (!supported && !p->contact) ||
+        p->y > limit || p->py > limit) return;
+
+    /* About 7.8 mm in Q16 at rest. Release earlier when pushing
+     * through the knee or spreading the legs. */
+    if (fx_abs(p->x - x) + fx_abs(p->z - z) <= (active ? FX_MILLI(5) : 510) + p->ground_load) {
+        p->x = p->px = x;
+        p->z = p->pz = z;
+    }
+}
+
+static void body_substep(sb_body *body, int sub, int holding)
 {
     int i, pass;
+    sb_point *r = &body->points[SB_R_FOOT];
+    sb_point *l = &body->points[SB_L_FOOT];
+    fx rx = r->x, rz = r->z, lx = l->x, lz = l->z;
+    int supported = r->y <= r->radius || l->y <= l->radius;
+    /* Round once per substep. Truncating -178/36 to -4 loses
+     * 19 percent of gravity in the ROM's six-substep solver. */
+    int n = body->substeps * body->substeps;
+    const fx g_sub = (body->gravity_step + (body->gravity_step < 0 ? -n/2 : n/2)) / n;
 
-    /* Verlet integrate, damping 31/32 per substep. Comment in
-     * v11 claimed 255/256, code shifted by 5. Reducing damping
-     * (63/64, 127/128, velocity-dependent) was measured in v12
-     * and reverted: solver correction energy then walks the
-     * standing body metres sideways. Feel gains came from
-     * mass, friction and motor caps instead. */
-    const fx g_sub = body->gravity_step / (body->substeps * body->substeps);
+    /* Dissipate solver chatter in a supported, fully braced stance.
+     * Keep normal 31/32 damping during moves and free flight. */
+    int shift = supported && holding ? 2 : 5;
     for (i = 0; i < SB_POINT_COUNT; i++) {
         sb_point *p = &body->points[i];
         fx vx, vy, vz;
@@ -1788,9 +1848,9 @@ static void body_substep(sb_body *body, int sub)
             p->px = p->x; p->py = p->y; p->pz = p->z;
             continue;
         }
-        vx = (fx)((p->x - p->px) - ((p->x - p->px) >> 5));
-        vy = (fx)((p->y - p->py) - ((p->y - p->py) >> 5));
-        vz = (fx)((p->z - p->pz) - ((p->z - p->pz) >> 5));
+        vx = (fx)((p->x - p->px) - ((p->x - p->px) >> shift));
+        vy = (fx)((p->y - p->py) - ((p->y - p->py) >> shift));
+        vz = (fx)((p->z - p->pz) - ((p->z - p->pz) >> shift));
         p->px = p->x; p->py = p->y; p->pz = p->z;
         p->x += vx;
         p->y += vy + g_sub;
@@ -1905,17 +1965,22 @@ static void body_substep(sb_body *body, int sub)
             }
     }
 
-    /* Ground response, v12 Coulomb-style friction. Old model
-     * killed 75 percent of tangential velocity per substep:
-     * glued sliding feet, ate jump takeoff, comment said 60.
-     * Now friction removes at most a capped amount per substep,
-     * cap proportional to normal load approximated by solver
-     * penetration depth this substep (ground_load), feet and
-     * ankles grip 2 mm/substep harder. Tangential speed under
-     * the cap stops dead (static friction, planted foot),
-     * above it keeps the excess (kinetic slide). No bounce:
-     * downward velocity cancelled. Applied to previous
-     * position, so it shapes next substep velocity. */
+    {
+        int16_t lateral[3];
+        delta12(body, SB_R_HIP, SB_L_HIP, lateral);
+        knee_stop(body, SB_J_R_KNEE, lateral);
+        knee_stop(body, SB_J_L_KNEE, lateral);
+    }
+    grip_foot(r, rx, rz, supported,
+              DRIVEN(&body->joints[SB_J_R_KNEE]) ||
+              DRIVEN(&body->joints[SB_J_R_GLUTE]));
+    grip_foot(l, lx, lz, supported,
+              DRIVEN(&body->joints[SB_J_L_KNEE]) ||
+              DRIVEN(&body->joints[SB_J_L_GLUTE]));
+
+    /* Sliding and other contacts: cancel downward velocity and
+     * reduce tangential speed by the penetration-based friction
+     * budget. Feet and ankles get 8 mm total base grip. */
     for (i = 0; i < SB_POINT_COUNT; i++) {
         sb_point *p = &body->points[i];
         if (p->contact && !p->pinned) {
@@ -2035,6 +2100,7 @@ int sb_preview_pose(const sb_body *body, int joint, fx out[][3])
 void sb_body_step(sb_body *body)
 {
     int i, sub;
+    int holding = 1;
     /* Muscle targets travel toward contract/extend goals. */
     for (i = 0; i < SB_JOINT_COUNT; i++) {
         sb_joint *jt = &body->joints[i];
@@ -2143,8 +2209,14 @@ void sb_body_step(sb_body *body)
             }
         }
     }
+    for (i = 0; i < SB_JOINT_COUNT; i++) {
+        if (body->joints[i].state != SB_HOLD) {
+            holding = 0;
+            break;
+        }
+    }
     for (sub = 0; sub < body->substeps; sub++) {
-        body_substep(body, sub);
+        body_substep(body, sub, holding);
         if (sb_substep_hook)
             sb_substep_hook();
     }
