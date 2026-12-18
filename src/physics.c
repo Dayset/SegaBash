@@ -636,6 +636,7 @@ static void body_init_pose(sb_body *body,
             int32_t wp = inv_mass_permille[par], wc = inv_mass_permille[d->b];
             jt->kind = ad->kind;
             jt->stress = 0;
+            jt->settled = 0;
             jt->share_c8 = (int16_t)((wc * 256) / (wp + wc));
             /* Gimbals: the torso's rotational inertia about a
              * shoulder or hip dwarfs one limb's, so it takes 1/16.
@@ -730,6 +731,7 @@ void sb_body_set_joint_state(sb_body *body, int joint, int state)
     sb_joint *jt;
     if (joint < 0 || joint >= SB_JOINT_COUNT) return;
     jt = &body->joints[joint];
+    if (state != jt->state) jt->settled = 0;
     if (state == SB_HOLD) {
         /* Hold captures the current bend as the target, distance
          * and bend plane alike, so holding after a pec adduction
@@ -1170,6 +1172,12 @@ static void apply_rot(sb_body *body, const sb_joint *jt,
     int16_t dc;
     int i, k;
     int32_t msum;
+    /* A foot can lift or slide. Pinning its whole leg during a hip
+     * drive let the motor push the torso against an unlimited external
+     * reaction. Share the turn by inertia and let contact resolve it.
+     * Explicit pins and hard stops keep their normal treatment. */
+    int free_hip = jt->kind == SB_JK_HIP && !limit_hit &&
+                   (jt->state == SB_EXTEND || jt->state == SB_CONTRACT);
     /* Shares by rotational inertia about the pivot, sum m r^2:
      * child chain gets Ip / (Ic + Ip) of the turn, parent the rest,
      * so the turn conserves angular momentum about the pivot.
@@ -1202,7 +1210,7 @@ static void apply_rot(sb_body *body, const sb_joint *jt,
         for (i = 0; i < nchain; i++) {
             const sb_point *q = &body->points[chain[i]];
             if (!SB_X_HINGE || jt->kind != SB_JK_HINGE || jt->state == SB_EXTEND || mirror_driven(body, jt))
-                pc |= q->pinned | (q->y <= q->radius + FX_MILLI(3));
+                pc |= q->pinned || (!free_hip && q->y <= q->radius + FX_MILLI(3));
         }
         while (ic + ip > 32767) { ic >>= 1; ip >>= 1; }
         sh8 = (ic + ip) > 0 ? div32_16(ip * 256, (int16_t)(ic + ip)) : 256;
@@ -1260,7 +1268,7 @@ static void apply_rot(sb_body *body, const sb_joint *jt,
      * planted foot made it skate (measured: T-pose hold slid 4 units) */
     for (i = 0; i < nchain; i++) {
         const sb_point *q = &body->points[chain[i]];
-        if (q->y <= q->radius + FX_MILLI(3)) return;
+        if (!free_hip && q->y <= q->radius + FX_MILLI(3)) return;
     }
     for (k = 0; k < 3; k++) {
         fx t;
@@ -1765,10 +1773,26 @@ static void ground_clamp(sb_body *body)
     int i;
     for (i = 0; i < SB_POINT_COUNT; i++) {
         sb_point *p = &body->points[i];
-        if (p->y < p->radius) {
-            fx pen = p->radius - p->y;
+        fx floor = p->radius;
+        if (!p->pinned && (i == SB_R_ANKLE || i == SB_L_ANKLE)) {
+            /* Two support regions per foot. The existing toe and a
+             * rectangular heel pad under the ankle. Against a flat
+             * floor only the lower edge matters: half-width 48/1024
+             * units times the vertical component of the Q14 axle.
+             * Fade the pad out as the foot turns over. */
+            const sb_point *toe = &body->points[i == SB_R_ANKLE ? SB_R_FOOT : SB_L_FOOT];
+            fx drop = p->y - toe->y;
+            if (drop > 0 && p->y < FX_MILLI(170)) {
+                const sb_joint *a = &body->joints[i == SB_R_ANKLE ? SB_J_R_ANKLE : SB_J_L_ANKLE];
+                fx heel = FX_MILLI(118) + (mul16((int16_t)fx_abs(a->axis_n[1]), 48) >> 8);
+                if (floor + drop < heel) heel = floor + drop;
+                floor = heel;
+            }
+        }
+        if (p->y < floor) {
+            fx pen = floor - p->y;
             if (pen > p->ground_load) p->ground_load = pen;
-            p->y = p->radius;
+            p->y = floor;
             p->contact = 1;
         }
     }
@@ -1824,9 +1848,9 @@ static void grip_foot(sb_point *p, fx x, fx z, int supported, int active)
     }
 }
 
-static void body_substep(sb_body *body, int sub, int holding)
+static int body_substep(sb_body *body, int sub, int holding)
 {
-    int i, pass;
+    int i, pass, touched = 0;
     sb_point *r = &body->points[SB_R_FOOT];
     sb_point *l = &body->points[SB_L_FOOT];
     fx rx = r->x, rz = r->z, lx = l->x, lz = l->z;
@@ -1838,7 +1862,9 @@ static void body_substep(sb_body *body, int sub, int holding)
 
     /* Dissipate solver chatter in a supported, fully braced stance.
      * Keep normal 31/32 damping during moves and free flight. */
-    int shift = supported && holding ? 2 : 5;
+    int shift = holding && (supported || body->points[SB_R_ANKLE].contact ||
+                body->points[SB_L_ANKLE].contact || body->points[SB_PELVIS].contact ||
+                body->points[SB_CHEST].contact || body->points[SB_HEAD].contact) ? 2 : 5;
     for (i = 0; i < SB_POINT_COUNT; i++) {
         sb_point *p = &body->points[i];
         fx vx, vy, vz;
@@ -1861,7 +1887,12 @@ static void body_substep(sb_body *body, int sub, int holding)
     for (pass = 0; pass < body->iterations; pass++) {
         for (i = 0; i < body->constraint_count; i++) {
             const sb_constraint *c = &body->constraints[i];
-            solve_distance(body, c->a, c->b, c->rest, c->stiffness,
+            /* Let the abs shorten the chest-to-pelvis diagonal
+             * without removing the torso's structural support. */
+            fx stiff = c->stiffness;
+            if (c->a == SB_CHEST && c->b == SB_PELVIS && DRIVEN(&body->joints[SB_J_ABS]))
+                stiff = FX_MILLI(800);
+            solve_distance(body, c->a, c->b, c->rest, stiff,
                                c->share_a, 0);
         }
         for (i = 0; i < SB_JOINT_COUNT; i++) {
@@ -1984,6 +2015,7 @@ static void body_substep(sb_body *body, int sub, int holding)
     for (i = 0; i < SB_POINT_COUNT; i++) {
         sb_point *p = &body->points[i];
         if (p->contact && !p->pinned) {
+            touched = 1;
             if (p->py > p->y) p->py = p->y;
             {
                 fx vx = p->x - p->px, vz = p->z - p->pz;
@@ -1995,7 +2027,7 @@ static void body_substep(sb_body *body, int sub, int holding)
             }
         }
     }
-
+    return touched;
 }
 
 
@@ -2030,7 +2062,7 @@ int sb_preview_pose(const sb_body *body, int joint, fx out[][3])
         out[i][0] = body->points[i].x; out[i][1] = body->points[i].y;
         out[i][2] = body->points[i].z;
     }
-    if (jt->kind == SB_JK_DIST) return 0;
+    if (jt->kind == SB_JK_DIST || jt->settled) return 0;
     if (jt->state == SB_CONTRACT) goal = jt->ang_contract;
     else if (jt->state == SB_EXTEND) goal = jt->ang_extend;
     else return 0;
@@ -2097,13 +2129,62 @@ int sb_preview_pose(const sb_body *body, int joint, fx out[][3])
     return 1;
 }
 
+/* A completed hip or abs stroke braces the torso against the floor.
+ * Project small net horizontal creep out of the whole assembly rather
+ * than distorting individual links. A common translation preserves
+ * lengths and angles. Also remove its average Verlet velocity so the
+ * next substep does not simply recover the drift. */
+static void brace_friction(sb_body *body, const fx *x0, const fx *z0)
+{
+    int i;
+    int32_t dx = 0, dz = 0;
+    int16_t mass = 0;
+    fx x, z, px, pz;
+    for (i = 0; i < SB_POINT_COUNT; ++i) {
+        const sb_point *p = &body->points[i];
+        x = p->x - x0[i];
+        z = p->z - z0[i];
+        /* Outside signed 16-bit multiply range: leave impacts alone. */
+        if (x < -32767 || x > 32767 || z < -32767 || z > 32767) return;
+        dx += mul16((int16_t)x, mass8(i));
+        dz += mul16((int16_t)z, mass8(i));
+        mass += mass8(i);
+    }
+    x = div32_16(dx, mass);
+    z = div32_16(dz, mass);
+    if (fx_abs(x) + fx_abs(z) > FX_MILLI(20)) return;
+    px = x - x / body->substeps;
+    pz = z - z / body->substeps;
+    for (i = 0; i < SB_POINT_COUNT; ++i) {
+        sb_point *p = &body->points[i];
+        p->x -= x; p->px -= px;
+        p->z -= z; p->pz -= pz;
+    }
+}
+
 void sb_body_step(sb_body *body)
 {
     int i, sub;
     int holding = 1;
+    fx x0[SB_POINT_COUNT], z0[SB_POINT_COUNT];
+    int passive = 0, touched = 0;
     /* Muscle targets travel toward contract/extend goals. */
     for (i = 0; i < SB_JOINT_COUNT; i++) {
         sb_joint *jt = &body->joints[i];
+        /* End a hip or abs stroke when its target finishes travelling.
+         * Capture the reachable pose once, even under load. Keep the
+         * user's command for HUD, replay and repeated input, but solve
+         * it as a passive hold until the command changes. */
+        if (jt->settled) jt->state = SB_HOLD;
+        else if (DRIVEN(jt) &&
+                 ((jt->kind == SB_JK_HIP && jt->ang_target ==
+                   (jt->state == SB_EXTEND ? jt->ang_extend : jt->ang_contract)) ||
+                  (i == SB_J_ABS && jt->dist_target ==
+                   (jt->state == SB_EXTEND ? jt->dist_extend : jt->dist_contract)))) {
+            uint8_t command = jt->state;
+            sb_body_set_joint_state(body, i, SB_HOLD);
+            jt->settled = command;
+        }
         if (jt->kind != SB_JK_DIST) {
             int16_t goal;
             if (jt->state == SB_CONTRACT) goal = jt->ang_contract;
@@ -2215,11 +2296,25 @@ void sb_body_step(sb_body *body)
             break;
         }
     }
+    if (holding && (body->joints[SB_J_ABS].settled ||
+                    body->joints[SB_J_R_HIP].settled || body->joints[SB_J_L_HIP].settled)) {
+        passive = 1;
+        for (i = 0; i < SB_POINT_COUNT; i++) {
+            const sb_point *p = &body->points[i];
+            if (p->pinned) { passive = 0; break; }
+            x0[i] = p->x; z0[i] = p->z;
+        }
+    }
     for (sub = 0; sub < body->substeps; sub++) {
-        body_substep(body, sub, holding);
+        touched |= body_substep(body, sub, holding);
         if (sb_substep_hook)
             sb_substep_hook();
     }
+    for (i = 0; i < SB_JOINT_COUNT; ++i) {
+        sb_joint *jt = &body->joints[i];
+        if (jt->settled) jt->state = jt->settled;
+    }
+    if (passive && touched) brace_friction(body, x0, z0);
     body->step_count++;
 }
 
