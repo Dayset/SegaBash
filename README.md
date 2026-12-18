@@ -10,9 +10,28 @@ each joint (contract, extend, hold, relax), then a fixed number of
 frames plays out under physics. Single-fighter sandbox for now:
 plan a move, watch it play out, plan the next.
 
+## Experimental box physics
+
+This branch starts from PR #14. The visible balls follow 16 oriented
+boxes. The head, chest, abdomen and pelvis have one box each. Each arm
+and leg has three. The abdomen and pelvis move together at the base
+of the ABS hinge. Shared anchors keep limb lengths fixed. Relaxing
+every joint lets gravity fold the warrior to the floor. Once supported
+and settled, it sleeps until a command changes or it is lifted.
+
+The solver approximates rotational inertia per hinge. It supports root
+pitch and roll, uses static floor grip and limits joint travel on
+self-contact. A blocked movement can stop short of its target. A saved
+command sequence can produce different poses on PR #14 and this branch.
+For comparison, try several turns of HIP and ABS, then relax all joints
+and advance turns until the warrior rests.
+
+Run `make -C host test` for both solvers. The box tests include 100
+repeatable move sequences followed by full relaxation.
+
 ## Warrior and sequence controls
 
-The current fighter draws 27 shaded balls. All 21 physics points remain,
+The current fighter draws 27 shaded balls. All 21 landmarks remain,
 with one midpoint on each forearm, thigh and shin. The selection ring,
 eyes, belt and shadow bring the maximum to 31 sprites. The older captures
 below show the earlier artwork.

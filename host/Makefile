@@ -1,7 +1,7 @@
 CC = gcc
 CFLAGS = -std=c99 -Wall -Wextra -O2 -I../src
 
-# Physics core is shared with the ROM: single source in ../src.
+# Baseline point solver for comparison.
 test_physics: ../src/physics.c ../src/physics.h ../src/attract.h test_physics.c
 	$(CC) $(CFLAGS) -o test_physics ../src/physics.c test_physics.c -lm
 
@@ -16,7 +16,11 @@ test_fixed: ../src/physics.c ../src/physics.h test_fixed.c
 test_sequence: ../src/physics.c ../src/physics.h ../src/sequence.h ../src/replay.h test_sequence.c
 	$(CC) $(CFLAGS) -o $@ ../src/physics.c test_sequence.c -lm
 
-test: test_physics test_fixed test_sequence
+test_boxes: ../src/physics.c ../src/physics.h ../src/boxes.c ../src/boxes.h ../src/attract.h test_boxes.c
+	$(CC) $(CFLAGS) -o $@ ../src/physics.c ../src/boxes.c test_boxes.c -lm
+
+test: test_physics test_fixed test_sequence test_boxes
+	./test_boxes
 	./test_sequence
 	./test_fixed
 	./test_physics
@@ -33,6 +37,6 @@ sanitize:
 	$(MAKE) -B CFLAGS="$(CFLAGS) -g -DSB_CHECK_DIVS -fsanitize=undefined -fno-sanitize-recover=all" test samples
 
 clean:
-	rm -f test_physics test_fixed test_sequence rpl_run
+	rm -f test_physics test_fixed test_sequence test_boxes rpl_run
 
 .PHONY: test samples sanitize clean
