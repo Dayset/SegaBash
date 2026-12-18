@@ -1903,6 +1903,102 @@ static void body_substep(sb_body *body, int sub)
 
 void (*sb_substep_hook)(void);
 
+/* ------------------------------------------------------------------ */
+/* Planning preview: where one driven joint ends the turn            */
+/* ------------------------------------------------------------------ */
+
+/* sin of an angle in Q12 radians, Q12 result, 16-bit mul only. */
+static int16_t sin_q12(int16_t a)
+{
+    int32_t x = a, x2, t;
+    if (x > 6434) x = 12868 - x;
+    else if (x < -6434) x = -12868 - x;
+    x2 = mul16((int16_t)x, (int16_t)x) >> 12;
+    t = 4096 - (mul16((int16_t)x2, 98) >> 12);                /* 1/42 */
+    t = 4096 - (mul16((int16_t)(mul16((int16_t)x2, (int16_t)t) >> 12), 205) >> 12); /* 1/20 */
+    t = 4096 - (mul16((int16_t)(mul16((int16_t)x2, (int16_t)t) >> 12), 683) >> 12); /* 1/6 */
+    return (int16_t)(mul16((int16_t)x, (int16_t)t) >> 12);
+}
+
+int sb_preview_pose(const sb_body *body, int joint, fx out[][3])
+{
+    const sb_joint *jt = &body->joints[joint];
+    int16_t U[3][3], P[3][3], n[3], hphi[3], sg[3], c[3], out_v[3], nu[3];
+    int16_t goal, delta, lim, s, omc;
+    uint8_t chain[3];
+    int nchain = 0, pivot = jt->j, left = joint >= SB_J_L_PEC && joint <= SB_J_L_WRIST;
+    int i, k;
+    for (i = 0; i < SB_POINT_COUNT; i++) {
+        out[i][0] = body->points[i].x; out[i][1] = body->points[i].y;
+        out[i][2] = body->points[i].z;
+    }
+    if (jt->kind == SB_JK_DIST) return 0;
+    if (jt->state == SB_CONTRACT) goal = jt->ang_contract;
+    else if (jt->state == SB_EXTEND) goal = jt->ang_extend;
+    else return 0;
+    lim = (int16_t)(jt->ang_rate * 5);                       /* TURN_STEPS */
+    delta = (int16_t)(goal - jt->ang);
+    if (delta > lim) delta = lim;
+    if (delta < -lim) delta = -lim;
+    if (!delta) return 0;
+    limb_frames(body, U, P);
+    switch (joint) {
+    case SB_J_R_PEC: case SB_J_L_PEC: case SB_J_R_SHOULDER: case SB_J_L_SHOULDER: {
+        const sb_joint *el = &body->joints[left ? SB_J_L_ELBOW : SB_J_R_ELBOW];
+        const sb_joint *wr = &body->joints[left ? SB_J_L_WRIST : SB_J_R_WRIST];
+        const sb_joint *pec = &body->joints[left ? SB_J_L_PEC : SB_J_R_PEC];
+        chain[0] = el->j; chain[1] = wr->j; chain[2] = wr->b; nchain = 3;
+        for (i = 0; i < 3; i++) out_v[i] = left ? U[2][i] : (int16_t)-U[2][i];
+        if (jt->kind == SB_JK_PEC) {
+            for (i = 0; i < 3; i++) n[i] = left ? U[1][i] : (int16_t)-U[1][i];
+        } else {
+            for (i = 0; i < 3; i++)
+                hphi[i] = rsh_round(mul16(pec->dir_c, out_v[i]) + mul16(pec->dir_s, U[0][i]), 14);
+            cross14(hphi, U[1], n);
+        }
+        break; }
+    case SB_J_R_GLUTE: case SB_J_L_GLUTE: case SB_J_R_HIP: case SB_J_L_HIP: {
+        const sb_joint *kn = &body->joints[(joint >= SB_J_L_GLUTE) ? SB_J_L_KNEE : SB_J_R_KNEE];
+        const sb_joint *an = &body->joints[(joint >= SB_J_L_GLUTE) ? SB_J_L_ANKLE : SB_J_R_ANKLE];
+        const sb_joint *hp = &body->joints[(joint >= SB_J_L_GLUTE) ? SB_J_L_HIP : SB_J_R_HIP];
+        int lft = joint >= SB_J_L_GLUTE;
+        chain[0] = kn->j; chain[1] = an->j; chain[2] = an->b; nchain = 3;
+        for (i = 0; i < 3; i++) {
+            out_v[i] = lft ? P[2][i] : (int16_t)-P[2][i];
+            nu[i] = (int16_t)-P[1][i];
+        }
+        if (jt->kind == SB_JK_HIP) cross14(nu, P[0], n);
+        else {
+            for (i = 0; i < 3; i++)
+                sg[i] = rsh_round(mul16(hp->dir_c, nu[i]) + mul16(hp->dir_s, P[0][i]), 14);
+            cross14(sg, out_v, n);
+        }
+        break; }
+    default: {                                   /* hinges */
+        const sb_joint *nx = 0;
+        chain[0] = jt->b; nchain = 1;
+        if (joint == SB_J_R_ELBOW || joint == SB_J_L_ELBOW) nx = &body->joints[joint + 1];
+        else if (joint == SB_J_R_KNEE || joint == SB_J_L_KNEE) nx = &body->joints[joint + 1];
+        if (nx) { chain[1] = nx->b; nchain = 2; }
+        for (i = 0; i < 3; i++) n[i] = jt->axis_n[i];
+        break; }
+    }
+    (void)c;
+    s = sin_q12(delta);
+    omc = (int16_t)(4096 - sin_q12((int16_t)(delta + 6434)));
+    for (i = 0; i < nchain; i++) {
+        int16_t v[3], w[3], nv;
+        delta12(body, pivot, chain[i], v);
+        cross14(n, v, w);
+        nv = dot14(n, v);
+        for (k = 0; k < 3; k++) {
+            int16_t sec = (int16_t)(rsh_round(mul16(n[k], nv), 14) - v[k]);
+            out[chain[i]][k] += (fx)((mul16(w[k], s) + mul16(sec, omc)) >> 8);
+        }
+    }
+    return 1;
+}
+
 void sb_body_step(sb_body *body)
 {
     int i, sub;

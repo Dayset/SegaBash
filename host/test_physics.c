@@ -309,6 +309,36 @@ static void test_toribash_joints(void)
 
 /* Joints never bend past their range: knees and elbows never
  * hyperextend, whatever hits them. */
+/* Planning preview: the geometric end-of-turn pose lands near where the
+ * motor takes the limb (pec at 5 steps, elbow and knee which start
+ * slower at 8). */
+static void test_preview(void)
+{
+    static const struct { int joint, steps; double tol; const char *name; } c[] = {
+        { SB_J_R_PEC, 5, 0.10, "pec" }, { SB_J_R_SHOULDER, 5, 0.15, "shoulder" },
+        { SB_J_R_ELBOW, 8, 0.12, "elbow" }, { SB_J_R_HIP, 5, 0.20, "hip" },
+        { SB_J_R_KNEE, 8, 0.30, "knee" }
+    };
+    int n, i;
+    printf("preview test: geometric pose vs motor\n");
+    for (n = 0; n < 5; n++) {
+        sb_body b;
+        fx pv[SB_POINT_COUNT][3];
+        double worst = 0;
+        tpose_rig(&b);
+        sb_body_set_joint_state(&b, c[n].joint, SB_CONTRACT);
+        CHECK(sb_preview_pose(&b, c[n].joint, pv) == 1, "%s previews", c[n].name);
+        run(&b, c[n].steps);
+        for (i = 0; i < SB_POINT_COUNT; i++) {
+            double dx = fx2d(b.points[i].x - pv[i][0]), dy = fx2d(b.points[i].y - pv[i][1]),
+                   dz = fx2d(b.points[i].z - pv[i][2]);
+            double dd = sqrt(dx * dx + dy * dy + dz * dz);
+            if (dd > worst) worst = dd;
+        }
+        CHECK(worst < c[n].tol, "%s preview error %.3f", c[n].name, worst);
+    }
+}
+
 static void test_no_backward_bend(void)
 {
     sb_body b;
@@ -595,6 +625,7 @@ int main(void)
     test_determinism();
     test_contract();
     test_toribash_joints();
+    test_preview();
     test_no_backward_bend();
     test_demo_pose();
     test_feel();

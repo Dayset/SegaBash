@@ -1651,3 +1651,9 @@ Reported on the v16 ROM: moves looked altered by the camera angle and the legs c
 Legs crossed because glute contract drove to -30 deg, past the point where the ankles meet (hip half width 0.131, leg 0.54: about 14 deg). Glute contract now stops at -10 deg (ankle gap 0.16 in the T-pose rig); the hard limit stays -30 as a safety margin, because a tighter hard limit destabilised the relaxed drop and jump tests. A leg to leg separation constraint was tried and also failed those tests, so it was dropped. Test `legs do not cross` added.
 
 V17 look fixes: shoulder ball 38 to 28 and upper arm fill 32/30/28 to 28/27/26 (the big shoulder balls sorted in front of the chest as the camera turned); eyes now hide whenever the face is on the camera's far half (`toward < -20`, was only a 35 degree cone straight behind, so they showed on the back of the head).
+
+## V17 planning preview, bigger torso, tiny neck
+
+- **Preview:** with a joint set to contract or extend, planning flips the figure every 16 frames between the current pose and the pose that joint reaches after one turn. `sb_preview_pose` rotates the joint's child chain rigidly about the joint axis by the commanded travel (ang_rate x 5 steps, clamped to the goal): no simulation, no extra sprites, framing frozen while it shows. Neck and abs have no angle and show no preview. Host test `preview test` compares it with the motor: pec 0.06, shoulder 0.10, elbow 0.06 (8 steps), hip 0.13, knee 0.22 (8 steps) worst point error in world units. Elbow and knee start slower than their commanded rate, so at 5 steps they trail the preview.
+- **Torso 25 percent bigger:** chest 44 to 55, lumbar 34 to 42, pelvis 40 to 50, fills 40/36 to 50/45, pecs 34 to 42 with lateral 13 to 16, glutes 32 to 40 and wider.
+- **Neck:** ball 24 to 10, traps 26 to 16, and neck-based balls sort at most 8 behind the head, never in front of the face.

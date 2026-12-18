@@ -95,8 +95,8 @@ typedef struct {
 #define F(a, b, f, d, c)     { a, b, d, 6, 0, 0, 0, f, c }
 #define O(p, d, fw, up, lt, c) { p, 0, d, 5, fw, up, lt, 0, c }
 static const draw_def draw_defs[DRAW_COUNT] = {
-    J(SB_HEAD, 46, U), J(SB_NECK, 24, U), J(SB_CHEST, 44, U),
-    J(SB_LUMBAR, 34, U), J(SB_PELVIS, 40, L),
+    J(SB_HEAD, 46, U), J(SB_NECK, 10, U), J(SB_CHEST, 55, U),
+    J(SB_LUMBAR, 42, U), J(SB_PELVIS, 50, L),
     J(SB_R_SHOULDER, 28, U), J(SB_R_ELBOW, 28, U), J(SB_R_HAND, 30, G),
     J(SB_L_SHOULDER, 28, U), J(SB_L_ELBOW, 28, U), J(SB_L_HAND, 30, G),
     J(SB_R_HIP, 34, L), J(SB_R_KNEE, 28, L),
@@ -104,10 +104,10 @@ static const draw_def draw_defs[DRAW_COUNT] = {
     J(SB_L_HIP, 34, L), J(SB_L_KNEE, 28, L),
     J(SB_L_ANKLE, 22, L), J(SB_L_FOOT, 28, G),
     /* torso fill, pecs, traps, glutes */
-    F(SB_CHEST, SB_LUMBAR, 4, 40, U), F(SB_LUMBAR, SB_PELVIS, 4, 36, L),
-    O(SB_CHEST, 34, 2, -1, -13, U), O(SB_CHEST, 34, 2, -1, 13, U),
-    O(SB_NECK, 26, -1, -3, -10, U), O(SB_NECK, 26, -1, -3, 10, U),
-    O(SB_PELVIS, 32, -7, 1, -7, L), O(SB_PELVIS, 32, -7, 1, 7, L),
+    F(SB_CHEST, SB_LUMBAR, 4, 50, U), F(SB_LUMBAR, SB_PELVIS, 4, 45, L),
+    O(SB_CHEST, 42, 3, -1, -16, U), O(SB_CHEST, 42, 3, -1, 16, U),
+    O(SB_NECK, 16, -1, -3, -9, U), O(SB_NECK, 16, -1, -3, 9, U),
+    O(SB_PELVIS, 40, -9, 1, -9, L), O(SB_PELVIS, 40, -9, 1, 9, L),
     /* arms: upper 28/27/26 biceps taper, forearm 26/24/22 */
     F(SB_R_SHOULDER, SB_R_ELBOW, 2, 28, U),
     F(SB_R_SHOULDER, SB_R_ELBOW, 4, 27, U),
@@ -452,6 +452,10 @@ static s16 ease8(s16 v, s16 to)
  * v9 did fx_mul plus three __mulsi3 per point and a second scale
  * pass. */
 #define POSE_PREV 255
+/* Planning preview: pose after the selected joint's drive, flipped
+ * with the current pose every 16 frames (see sb_preview_pose). */
+static fx pv_pos[SB_POINT_COUNT][3];
+static bool pv_show;
 static void compute_proj(u16 interp, bool update_framing)
 {
     u16 i;
@@ -487,6 +491,10 @@ static void compute_proj(u16 interp, bool update_framing)
             y8 = py + (s16)(m16(y8 - py, t) >> 8);
             z8 = pz + (s16)(m16(z8 - pz, t) >> 8);
         }
+        if (pv_show)
+        {
+            x8 = fx8(pv_pos[i][0]); y8 = fx8(pv_pos[i][1]); z8 = fx8(pv_pos[i][2]);
+        }
         sx = (s16)((m16(x8, ax) + m16(z8, az)) >> 16) + kx;
         sy = (s16)((m16(x8, yx) + m16(y8, yy) + m16(z8, yz)) >> 16) + ky;
         proj_x[i] = sx;
@@ -506,7 +514,7 @@ static void compute_proj(u16 interp, bool update_framing)
         shadow_y = (s16)((m16(px8, yx) + m16(pz8, yz)) >> 16) + ky;
         shadow_h = fx8(body.points[SB_PELVIS].y);
     }
-    if (update_framing)
+    if (update_framing && !pv_show)
     {
         /* Fit the fighter with margin. V10 tighter fit with the
          * compact HUD: 304 px wide, 182 tall, margin 14 (PR #3
@@ -1073,6 +1081,8 @@ static void draw_fighter(u16 interp, u16 sel_joint, bool ring_on)
                           basis_dz[1] * def->off_up +
                           basis_dz[2] * def->off_lat);
         }
+        /* neck and trap balls never sort in front of the face */
+        if (def->a == SB_NECK && z > proj_z[SB_HEAD] - 8) z = proj_z[SB_HEAD] - 8;
         dia = desired_dia(def->dia, z);
         tile = (z < FAR_Z) ? sphere_tile_dark[dia - BALL_DIA_MIN]
                                : sphere_tile[dia - BALL_DIA_MIN];
@@ -1797,12 +1807,15 @@ int main(bool hardReset)
                     }
                 }
             }
+            pv_show = FALSE;
             prof_mark(PH_IN, &t_mark);
             draw_fighter(play_phase, sel, FALSE);
             play_phase = (play_phase + 1) % FRAMES_PER_STEP;
         }
         else
         {
+            pv_show = !title && sb_preview_pose(&body, sel, pv_pos) &&
+                      ((frame >> 4) & 1);
             prof_mark(PH_IN, &t_mark);
             draw_fighter(FRAMES_PER_STEP, sel,
                          !title && ((frame >> 3) & 1));

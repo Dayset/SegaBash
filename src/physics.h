@@ -227,6 +227,13 @@ void sb_body_step(sb_body *body);
  * long step. It must not modify any body. */
 extern void (*sb_substep_hook)(void);
 
+/* Planning preview: out[] gets all point positions with the child
+ * chain of `joint` turned to where its CONTRACT/EXTEND would put it
+ * after one turn (rigid rotation about the joint, no simulation).
+ * Returns 0 when the joint is not driven, has no angle, or is
+ * already there; out then holds the current pose. */
+int sb_preview_pose(const sb_body *body, int joint, fx out[][3]);
+
 /* Distance between two points, fx. */
 fx sb_point_distance(const sb_body *body, int a, int b);
 
