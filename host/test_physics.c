@@ -688,6 +688,97 @@ static void test_foot_grip(void)
     }
 }
 
+/* Reissue the same command every five steps, as well as letting
+ * it persist. A completed stroke must not wind up on the next turn. */
+static void test_sustained_drives(void)
+{
+    static const int joint[] = { SB_J_ABS, SB_J_R_HIP, SB_J_L_HIP };
+    int mask, state, i, k;
+    for (mask = 1; mask <= 7; ++mask) {
+        for (state = SB_CONTRACT; state <= SB_EXTEND; ++state) {
+            sb_body b, once;
+            double peak = 0, farthest = 0;
+            int settled = 1;
+            sb_body_init(&b);
+            for (k = 0; k < 3; ++k)
+                if (mask & (1 << k))
+                    sb_body_set_joint_state(&b, joint[k], state);
+            once = b;
+            for (i = 0; i < 600; ++i) {
+                double x = px(&b, SB_PELVIS), z = pz(&b, SB_PELVIS);
+                double dx, dz, speed, travel;
+                if (i && !(i % 5)) {
+                    for (k = 0; k < 3; ++k)
+                        if (mask & (1 << k))
+                            sb_body_set_joint_state(&b, joint[k], state);
+                }
+                sb_body_step(&b);
+                if (i < 120) sb_body_step(&once);
+                if (i == 119)
+                    CHECK(sb_body_hash(&once) == sb_body_hash(&b),
+                          "repeated input matches continuous drive %d/%d", mask, state);
+                dx = px(&b, SB_PELVIS) - x;
+                dz = pz(&b, SB_PELVIS) - z;
+                speed = sqrt(dx*dx + dz*dz);
+                travel = hypot(px(&b, SB_PELVIS), pz(&b, SB_PELVIS));
+                if (speed > peak) peak = speed;
+                if (travel > farthest) farthest = travel;
+                if (i == 24)
+                    for (k = 0; k < 3; ++k)
+                        if (mask & (1 << k))
+                            settled &= b.joints[joint[k]].settled == state;
+            }
+            CHECK(settled && peak < 0.16 && farthest < (state == SB_EXTEND ? 0.4 : 1.6),
+                  "sustained drive %d/%d peak %.3f horizontal travel %.3f",
+                  mask, state, peak, farthest);
+            for (k = 0; k < 3; ++k) {
+                if (!(mask & (1 << k))) continue;
+                sb_body_set_joint_state(&b, joint[k],
+                    state == SB_EXTEND ? SB_CONTRACT : SB_EXTEND);
+                CHECK(!b.joints[joint[k]].settled, "reverse re-arms joint %d", joint[k]);
+            }
+        }
+    }
+}
+
+static void test_brace_release(void)
+{
+    sb_body b;
+    int i;
+    fx x;
+    sb_body_init(&b);
+    sb_body_set_joint_state(&b, SB_J_ABS, SB_EXTEND);
+    run(&b, 30);
+    sb_body_translate(&b, 0, FX_ONE, 0);
+    x = b.points[SB_PELVIS].x;
+    for (i = 0; i < SB_POINT_COUNT; ++i)
+        b.points[i].px -= FX_MILLI(3);
+    sb_body_step(&b);
+    CHECK(b.points[SB_PELVIS].x > x + FX_MILLI(8),
+          "a braced airborne body retains horizontal momentum");
+    sb_body_translate(&b, 0, -FX_ONE, 0);
+    sb_body_set_pinned(&b, SB_PELVIS, 1);
+    x = b.points[SB_PELVIS].x;
+    run(&b, 10);
+    CHECK(b.points[SB_PELVIS].x == x, "brace friction respects pinned pelvis");
+}
+
+static void test_heel_contact(void)
+{
+    sb_body b;
+    int side;
+    sb_body_init(&b);
+    b.substeps = 1;
+    b.gravity_step = 0;
+    sb_body_translate(&b, 0, -FX_MILLI(50), 0);
+    sb_body_step(&b);
+    for (side = 0; side < 2; ++side) {
+        const sb_point *a = &b.points[side ? SB_L_ANKLE : SB_R_ANKLE];
+        CHECK(a->contact && a->y > a->radius,
+              "heel %d supports load before ankle sphere touches", side);
+    }
+}
+
 static void test_performance(void)
 {
     sb_body b;
@@ -730,6 +821,9 @@ int main(void)
     test_proportions();
     test_swing_knees();
     test_foot_grip();
+    test_sustained_drives();
+    test_heel_contact();
+    test_brace_release();
     test_performance();
     printf("\n%s (%d failure%s)\n",
            failures == 0 ? "ALL PASS" : "FAILURES",

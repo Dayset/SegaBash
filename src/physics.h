@@ -168,6 +168,7 @@ typedef struct {
     int8_t pair;       /* paired joint sharing this child segment
                           (shoulder<->pec, hip<->glute), or -1 */
     /* V16 angle joints (kind != SB_JK_DIST), radians Q12. */
+    uint8_t settled;   /* completed drive command, or zero while active */
     uint8_t kind;
     uint8_t stress;    /* limit hits, saturating: damage model hook */
     int16_t ang;       /* measured angle, last substep */
