@@ -30,10 +30,12 @@
 
 typedef int32_t fx;
 #define FX_ONE      ((fx)65536)
-#define FX_FROM_INT(i) ((fx)((i) << 16))
+/* Signed inputs in [-32768, 32767] keep both products in range. */
+#define FX_FROM_INT(i) ((fx)(i) * FX_ONE)
 /* Compile-time fx from a decimal given as thousandths: FX_MILLI(1500) = 1.5 */
 #define FX_MILLI(m) ((fx)(((m) * 65536) / 1000))
 
+/* Results must fit fx. fx_abs requires a != INT32_MIN. */
 fx fx_mul(fx a, fx b);
 fx fx_div(fx a, fx b);          /* b == 0 returns 0 */
 fx fx_sqrt(fx a);               /* a <= 0 returns 0 */
@@ -80,6 +82,31 @@ enum {
     SB_AXIS_LAT = 0,   /* body lateral: sagittal bend plane */
     SB_AXIS_FWD = 1    /* body facing: frontal bend plane */
 };
+
+/* V16 joint kinds. Neck and abs keep the v4 distance muscle plus
+ * bend plane. Limb joints are Toribash hinges on signed angles:
+ * pec then shoulder is a gimbal on the chest frame (pec swings the
+ * arm forward/back about chest up, shoulder raises/lowers it about
+ * the pec-rotated forward axis), glute then hip the same on the
+ * pelvis frame (glute abducts about pelvis forward, hip raises the
+ * leg about the glute-rotated lateral axis). Elbow, wrist, knee and
+ * ankle are single hinges whose axis is carried by the parent
+ * segment, so an elbow folds the forearm forward from a T-pose like
+ * Toribash, wherever the arm points. Angles have hard limits in
+ * every state: a joint never bends past them, backward included. */
+enum {
+    SB_JK_DIST = 0,
+    SB_JK_HINGE,
+    SB_JK_PEC,
+    SB_JK_SHOULDER,
+    SB_JK_GLUTE,
+    SB_JK_HIP
+};
+
+/* Angles are int16 radians Q12: 4096 = 1 rad, pi = 12868. */
+/* 4096 * pi / 180 = 71.4887; kept in 32 bits (68000 long is 32
+ * bits: the pi-in-millionths form overflowed in the ROM build) */
+#define SB_DEG(d) ((int16_t)(((int32_t)(d) * 71489L) / 1000L))
 
 enum {
     SB_RELAX = 0,
@@ -140,6 +167,23 @@ typedef struct {
     uint8_t axis;      /* SB_AXIS_LAT or SB_AXIS_FWD */
     int8_t pair;       /* paired joint sharing this child segment
                           (shoulder<->pec, hip<->glute), or -1 */
+    /* V16 angle joints (kind != SB_JK_DIST), radians Q12. */
+    uint8_t kind;
+    uint8_t stress;    /* limit hits, saturating: damage model hook */
+    int16_t ang;       /* measured angle, last substep */
+    int16_t ang_prev;  /* previous substep: angular velocity */
+    int16_t ang_target;/* motor target, travels at ang_rate */
+    int16_t ang_min, ang_max;      /* hard limits */
+    int16_t ang_contract, ang_extend;
+    int16_t ang_rate;  /* target travel per step */
+    int16_t cap_drive; /* motor torque cap: max correction/substep */
+    int16_t cap_hold;
+    int16_t share_c8;  /* child share of a correction, 8.8 */
+    int16_t axis_n[3]; /* elbow/knee hinge axis, unit Q14, carried
+                          with the parent segment (see physics.c) */
+    int16_t dir_c, dir_s; /* gimbal first-axis direction, unit 8.8
+                          (pec/glute): kept across the pole so the
+                          angle stays continuous */
 } sb_joint;
 
 typedef struct {
@@ -182,6 +226,13 @@ void sb_body_step(sb_body *body);
  * sb_body_step. The ROM uses it to keep the camera moving during a
  * long step. It must not modify any body. */
 extern void (*sb_substep_hook)(void);
+
+/* Planning preview: out[] gets all point positions with the child
+ * chain of `joint` turned to where its CONTRACT/EXTEND would put it
+ * after one turn (rigid rotation about the joint, no simulation).
+ * Returns 0 when the joint is not driven, has no angle, or is
+ * already there; out then holds the current pose. */
+int sb_preview_pose(const sb_body *body, int joint, fx out[][3]);
 
 /* Distance between two points, fx. */
 fx sb_point_distance(const sb_body *body, int a, int b);

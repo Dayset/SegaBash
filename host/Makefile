@@ -2,7 +2,7 @@ CC = gcc
 CFLAGS = -std=c99 -Wall -Wextra -O2 -I../src
 
 # Physics core is shared with the ROM: single source in ../src.
-test_physics: ../src/physics.c ../src/physics.h test_physics.c
+test_physics: ../src/physics.c ../src/physics.h ../src/attract.h test_physics.c
 	$(CC) $(CFLAGS) -o test_physics ../src/physics.c test_physics.c -lm
 
 # Toribash replay runner: host-only research tool, see
@@ -10,7 +10,11 @@ test_physics: ../src/physics.c ../src/physics.h test_physics.c
 rpl_run: ../src/physics.c ../src/physics.h rpl_run.c
 	$(CC) $(CFLAGS) -o rpl_run ../src/physics.c rpl_run.c -lm
 
-test: test_physics
+test_fixed: ../src/physics.c ../src/physics.h test_fixed.c
+	$(CC) $(CFLAGS) -o $@ ../src/physics.c test_fixed.c -lm
+
+test: test_physics test_fixed
+	./test_fixed
 	./test_physics
 
 samples: rpl_run
@@ -20,7 +24,11 @@ samples: rpl_run
 	./rpl_run samples/basic-kick.rpl
 	./rpl_run samples/suplex-opener.rpl
 
-clean:
-	rm -f test_physics rpl_run
+# Always rebuild so a previous optimized binary cannot bypass UBSan.
+sanitize:
+	$(MAKE) -B CFLAGS="$(CFLAGS) -g -DSB_CHECK_DIVS -fsanitize=undefined -fno-sanitize-recover=all" test samples
 
-.PHONY: test samples clean
+clean:
+	rm -f test_physics test_fixed rpl_run
+
+.PHONY: test samples sanitize clean

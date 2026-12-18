@@ -54,14 +54,25 @@ between ROM and host tests (`src/physics.c`, `make -C host test`),
 BlastEm for verification. Build with `tools/build.sh`, screenshot
 with `tools/screenshot.sh docs/spike.png`.
 
-Controls (pad 1): Start leaves the title screen. In planning,
-Start (on release) plays the 5-step turn, then back to
-planning. Up/Down select joint, Left/Right rotate camera,
-Mode/Z cycles camera presets (3-button fallback: hold Start,
-tap Left/Right), A contract, B extend, C hold/relax, X debug
-shove. Joint cycle: neck, abs, pec, shoulder, elbow, wrist per
-side, glute, hip, knee, ankle per side. See docs/spike.md for
-the full v10 notes.
+Controls (pad 1): the title has a menu (Up/Down pick, A/B/C
+toggle): START GAME, STATS (fps, profile and bench HUD, off by
+default) and BONES (skeleton lines, off by default). Start begins.
+In planning the 18 joints are a numbered list on the left (cursor,
+number, name, state icon); Up/Down move the cursor, A contract,
+B extend, C hold/relax, Left/Right rotate camera, Mode/Z camera
+presets (3-button: hold Start, tap Left/Right), Start (on release)
+plays the 5-step turn, X debug shove.
+
+V16 physics: Toribash-style joints. Limb joints are hinges with
+hard angle ranges (no backward bending), contract/extend drive to
+the range end like Toribash, pec swings the arm horizontally and
+shoulder raises it, hip raises the leg and glute spreads it. See
+the v16 section of docs/spike.md.
+
+V15 look: shaded sphere sprites (dark rim, lit dithered ramp,
+specular), limbs as tapered ball chains, crimson top, indigo
+pants, gold gloves and boots, 51 balls. See the v15 section of
+docs/spike.md for before/after numbers.
 
 This is an unofficial fan project, not affiliated with Sega or with
 Toribash / Nabi Studios.

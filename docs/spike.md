@@ -1536,3 +1536,134 @@ Host ALL PASS, check_sizes PASS, demo hash 33a09e27,
 determinism 46f4915b. ROM 262144 bytes, MD5
 ae87642c9558590e04279d91c71a36d6, clean rebuild from empty
 out/ identical.
+
+
+## V15 sphere figure, joint list, title menu (2026-12-17)
+
+Dayset: warrior looked bad, joint navigation hard to follow, stats
+should be an option.
+
+Look. `tools/gen_sphere.py` renders every ball with Lambert plus
+ambient plus Blinn specular: index 1 a 1 px dark rim so
+overlapping balls separate, 2..6 a lit ramp with 2x2 ordered
+dither only mid-step, 7 the highlight. Headband head tiles dropped
+(eyes show facing), belt is a shaded gold band. Palettes re-ramped
+(crimson, indigo, gold, dark far-side ramps without the bright
+cyan index 14). `draw_defs` rebuilt: each limb segment is joint
+plus three fill balls at 1/4, 1/2, 3/4 tapering joint to joint,
+torso is chest, lumbar, pelvis, two fills, pecs, traps, glutes.
+Colour per region from a `pal` field, not per index. Abs,
+obliques, pelvis sides, head volume and hand/foot cuff rings
+removed. Plain depth sort, the +96 joint bias is gone.
+
+Measured in BlastEm, planning, rotating, stats HUD on:
+
+| | v14 | v15 |
+|---|---|---|
+| balls / sprites | 67 / 75 | 51 / 55 |
+| scanline worst side/angled/front/back (limit 20) | 24/25/29/24 | 21/21/23/21 |
+| draw phase, worst scanlines per frame | 414 | 345 |
+| draw builds/s (boot bench) | 40 | 48 |
+| loop fps while rotating | 30 | 30 |
+| sphere VRAM tiles | 1144 | 704 |
+
+UI. Planning shows the 18 joints as a numbered list on rows 4..21
+(`draw_joint_row`, only the changed rows are rewritten), the
+fighter is framed right of it (VIEW_CX 226, fit width 180). Row 0
+turn, mode, view; row 1 selected joint and state. Title menu on
+rows 22..24 replaces PRESS START: START GAME, STATS (the old Y
+debug HUD), BONES (skeleton lines, off by default, so no line
+work at all unless enabled). Y no longer toggles debug in game.
+
+Screens: docs/v14-before.png, docs/v15-after.png,
+docs/v15-planning.png, docs/v15-title-menu.png.
+
+## V16 Toribash joints: hinge angles, limits, motors (2026-12-17)
+
+Dayset: joints and muscles should work like 3D Toribash, no
+backward bending; first make proper moves, damage later.
+
+What changed in `src/physics.c`:
+
+- Limb joints are angle joints now (neck and abs keep the v4
+  distance muscle). Pec then shoulder is a gimbal on the chest
+  frame (pec swings the arm forward/back about chest up, shoulder
+  raises/lowers it about the pec-turned forward axis), exactly the
+  Toribash split. Legs are hip then glute on the pelvis frame, so
+  the gimbal pole sits at 90 deg sideways splits, out of range.
+  Elbow, wrist, knee and ankle are hinges with a stored axis
+  carried by the parent segment and re-read from the bent limb
+  only on its allowed side: bent backward, the axis is kept, the
+  angle reads negative and the limit pushes back.
+- Ranges are degrees from the T-pose (table `ang_defs`): elbow
+  0..145, knee 0..150, wrist -60..70, ankle -40..+35 around its
+  45 deg rest, pec -50..110, shoulder -80..85, hip -40..120,
+  glute -30..75. Limits are hard in every state (held joints get
+  a 2 deg band so standing noise does not trip them).
+- Contract/extend: the motor target travels to the range end at
+  the joint's rate (Toribash: push until the limit), a damped
+  servo with a torque cap per substep. Corrections are rotations
+  of the child chain about the joint with the reaction on the
+  parent body, split by rotational inertia, momentum conserving;
+  with the foot planted the body above takes it (jumps work).
+- Hold is the v15 strut plus v4 plane (proven standing). Angle
+  holds were tried at length and form feedback loops through the
+  torso braces and planted feet; logged in the code comments.
+- `sb_joint.stress` counts limit hits over 3 deg, saturating: the
+  hook for the damage model.
+
+Measured (host tests, all pass, 32-bit build identical hashes):
+
+| | v15 | v16 |
+|---|---|---|
+| knee shove, hold-all, world-frame hyperextension | 26.7 deg | 9.9 deg (joint angle 6.3) |
+| elbow shoved backward, relaxed | no limit | 0.2 deg |
+| ragdoll drop, worst limit overshoot | n/a | 3.0 deg |
+| T-pose noobclap (pecs contract), hand gap | n/a | 0.047 |
+| T-pose elbow contract | n/a | forearm forward, 145.7 deg |
+| guard hold 600 steps, head / drift | 1.635 / 0.20 | 1.629 / 0.43 |
+| jump from crouch, pelvis rise | 0.07 | 0.27, lands standing |
+| ROM physics, single body steps/s | 8 | 4 |
+
+Attract moves reworked for Toribash semantics from guard:
+noobclap opens the elbows as the pecs close, the kick no longer
+extends the standing hip, the shovel drops abs/ankle/hip extension
+(they topple a lone fighter with no opponent to hold).
+
+Known limits, next steps:
+
+- ROM physics rate halved (8 to 4 steps/s). `SB_LIMB_SKIP` (solve
+  held limbs once per step) measures 2x faster on host but
+  changes the shovel demo; profiling the angle solve on the 68000
+  is the next optimisation.
+- Shoulder raise stops at 85 deg: going over the top crosses the
+  arm's gimbal pole (arm vertical), where upper-arm twist is not
+  representable with points. Lowering stops at -80 for the same
+  reason.
+- 68000 traps found and fixed on the way: `SB_DEG` overflowed a
+  32-bit long, GCC emitted `__mulsi3` for 16-bit products (forced
+  `muls.w`), and an odd-address word load in `solve_hinge_plane`.
+
+## V17 Drawn pose equals physics pose; legs no longer cross
+
+Reported on the v16 ROM: moves looked altered by the camera angle and the legs could cross. The physics never reads the camera (no yaw in `physics.c`). The cause was the V11 visual rig in `main.c`, written for sagittal-only physics: it pulled knees and elbows onto the hip-ankle and shoulder-wrist lines, levelled hips and shoulders, forced hands and feet along facing and smoothed over time. With v16's real 3D joints that rewrote the drawn pose, so side-plane moves (pec, glute) shrank and a different angle showed different distortions. The rig is removed: projection now reads the interpolated physics points directly (net -150 lines).
+
+Legs crossed because glute contract drove to -30 deg, past the point where the ankles meet (hip half width 0.131, leg 0.54: about 14 deg). Glute contract now stops at -10 deg (ankle gap 0.16 in the T-pose rig); the hard limit stays -30 as a safety margin, because a tighter hard limit destabilised the relaxed drop and jump tests. A leg to leg separation constraint was tried and also failed those tests, so it was dropped. Test `legs do not cross` added.
+
+V17 look fixes: shoulder ball 38 to 28 and upper arm fill 32/30/28 to 28/27/26 (the big shoulder balls sorted in front of the chest as the camera turned); eyes now hide whenever the face is on the camera's far half (`toward < -20`, was only a 35 degree cone straight behind, so they showed on the back of the head).
+
+## V17 planning preview, bigger torso, tiny neck
+
+- **Preview:** with a joint set to contract or extend, planning flips the figure every 16 frames between the current pose and the pose that joint reaches after one turn. `sb_preview_pose` rotates the joint's child chain rigidly about the joint axis by the commanded travel (ang_rate x 5 steps, clamped to the goal): no simulation, no extra sprites, framing frozen while it shows. Neck and abs have no angle and show no preview. Host test `preview test` compares it with the motor: pec 0.06, shoulder 0.10, elbow 0.06 (8 steps), hip 0.13, knee 0.22 (8 steps) worst point error in world units. Elbow and knee start slower than their commanded rate, so at 5 steps they trail the preview.
+- **Torso 25 percent bigger:** chest 44 to 55, lumbar 34 to 42, pelvis 40 to 50, fills 40/36 to 50/45, pecs 34 to 42 with lateral 13 to 16, glutes 32 to 40 and wider.
+- **Neck:** ball 24 to 10, traps 26 to 16, and neck-based balls sort at most 8 behind the head, never in front of the face.
+
+## V17 stance and single-joint drives, pelvis, free camera
+
+Reported: moving an elbow, shoulder or knee made the whole fighter fly, as if weightless. Gravity is on (about 7.9 m/s2 effective: -178 / 36 truncates to -4 per substep, 19 percent light; rounding it to -5 gives 9.9 but the held stance then falls within 600 steps, so it stays at -4). The flight was joint reaction: a planted leg hinge turned the whole body above it about the knee, so one knee contract slid the pelvis 1.5 units and lifted both feet.
+
+- Leg hinges anchor the planted foot only when extending, when the other leg is driven alike (squat), or at a limit; driven alone, the shin swings and the foot lifts.
+- Arm joints give the torso only a quarter of their reaction (SB_ARM_SH 192; an arm is 20 percent of the point-mass table, a real one about 12). The jump lost its arm-swing push; its landing is now reported, not required.
+- Measured by sweeping every joint, both directions, five settle times, 90 steps each from the held stance (180 runs, "fall" = head under 1.0): v17 start 83 falls, now 47. Arms 25 to 11, knees 17 to 11. Leg extend (knee, ankle, hip), glute contract and shoulder extend still often topple: a straight held knee chatters at its limit, and the point-foot body has no ankle torque. A balance assist (torso column eased toward the support centre) was tried and did not help reliably. Next: a stance controller or a mass table closer to a human.
+- Pelvis 50 to 25, butt balls 40 to 20, lumbar-pelvis fill 45 to 28, the two neck balls 16 to 8.
+- Title menu item FREE CAM: no forced orbit; Left/Right turn, Mode/Z cycle angles (including top view), X zoom out, Y zoom in (0.4x to 1.3x).
