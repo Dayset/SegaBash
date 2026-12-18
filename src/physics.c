@@ -831,9 +831,33 @@ static void ground_clamp(sb_body *body)
     }
 }
 
+/* The hinge pass shifts previous positions too, so use the actual
+ * pre-integration footprint for static friction. Allow a small gap
+ * (roughly two 8.8 solver quanta) only during a supported stance.
+ * Never change vertical motion or capture an airborne body. */
+static void grip_foot(sb_point *p, fx x, fx z, int supported)
+{
+    fx limit = p->radius + FX_MILLI(7);
+    if (p->pinned || (!supported && !p->contact) ||
+        p->y > limit || p->py > limit) return;
+
+    if (fx_abs(p->x - x) + fx_abs(p->z - z) <= FX_MILLI(8) + p->ground_load) {
+        p->x = p->px = x;
+        p->z = p->pz = z;
+    }
+}
+
 static void body_substep(sb_body *body, int sub)
 {
     int i, pass;
+    sb_point *r = &body->points[SB_R_FOOT];
+    sb_point *l = &body->points[SB_L_FOOT];
+    fx rx = r->x, rz = r->z, lx = l->x, lz = l->z;
+    int supported = r->y <= r->radius || l->y <= l->radius;
+    /* Round once per substep. Truncating -178/36 to -4 loses
+     * 19 percent of gravity in the ROM's six-substep solver. */
+    int n = body->substeps * body->substeps;
+    fx gravity = (body->gravity_step + (body->gravity_step < 0 ? -n/2 : n/2)) / n;
 
     /* Verlet integrate, damping 31/32 per substep. Comment in
      * v11 claimed 255/256, code shifted by 5. Reducing damping
@@ -855,7 +879,7 @@ static void body_substep(sb_body *body, int sub)
         vz = (fx)((p->z - p->pz) - ((p->z - p->pz) >> 5));
         p->px = p->x; p->py = p->y; p->pz = p->z;
         p->x += vx;
-        p->y += vy + body->gravity_step / (body->substeps * body->substeps);
+        p->y += vy + gravity;
         p->z += vz;
     }
 
@@ -945,17 +969,12 @@ static void body_substep(sb_body *body, int sub)
             }
     }
 
-    /* Ground response, v12 Coulomb-style friction. Old model
-     * killed 75 percent of tangential velocity per substep:
-     * glued sliding feet, ate jump takeoff, comment said 60.
-     * Now friction removes at most a capped amount per substep,
-     * cap proportional to normal load approximated by solver
-     * penetration depth this substep (ground_load), feet and
-     * ankles grip 2 mm/substep harder. Tangential speed under
-     * the cap stops dead (static friction, planted foot),
-     * above it keeps the excess (kinetic slide). No bounce:
-     * downward velocity cancelled. Applied to previous
-     * position, so it shapes next substep velocity. */
+    grip_foot(r, rx, rz, supported);
+    grip_foot(l, lx, lz, supported);
+
+    /* Sliding and other contacts: cancel downward velocity and
+     * reduce tangential speed by the penetration-based friction
+     * budget. Feet and ankles get 8 mm total base grip. */
     for (i = 0; i < SB_POINT_COUNT; i++) {
         sb_point *p = &body->points[i];
         if (p->contact && !p->pinned) {
