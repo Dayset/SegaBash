@@ -671,6 +671,44 @@ static void test_proportions(void)
     CHECK(point_y(&b, SB_HEAD) > 1.45, "T-pose hold stands");
 }
 
+/* One ROM turn from guard, then hold the resulting elbow angle. */
+static void test_foot_grip(void)
+{
+    int side, extend;
+    for (side = 0; side < 2; ++side) {
+        for (extend = 0; extend < 2; ++extend) {
+            sb_body b;
+            const int feet[] = { SB_R_FOOT, SB_L_FOOT };
+            int joint = side ? SB_J_L_ELBOW : SB_J_R_ELBOW;
+            fx x[2], z[2], slip = 0, lift = 0;
+            int i, step;
+            sb_body_init(&b);
+            sb_body_set_all_joint_states(&b, SB_HOLD);
+            for (i = 0; i < 2; ++i) {
+                x[i] = b.points[feet[i]].x;
+                z[i] = b.points[feet[i]].z;
+            }
+            sb_body_set_joint_state(&b, joint, extend ? SB_EXTEND : SB_CONTRACT);
+            for (step = 0; step < 120; ++step) {
+                fx gap = FX_ONE;
+                if (step == 5) sb_body_set_joint_state(&b, joint, SB_HOLD);
+                sb_body_step(&b);
+                for (i = 0; i < 2; ++i) {
+                    const sb_point *p = &b.points[feet[i]];
+                    fx d = fx_abs(p->x - x[i]) + fx_abs(p->z - z[i]);
+                    if (step < 5 && d > slip) slip = d;
+                    if (p->y - p->radius < gap) gap = p->y - p->radius;
+                }
+                if (gap > lift) lift = gap;
+            }
+            CHECK(slip <= FX_MILLI(2) && lift <= FX_MILLI(2),
+                  "%s elbow %s: turn slip %.4f, airborne gap %.4f",
+                  side ? "left" : "right", extend ? "extend" : "contract",
+                  fx2d(slip), fx2d(lift));
+        }
+    }
+}
+
 static void test_performance(void)
 {
     sb_body b;
@@ -711,6 +749,7 @@ int main(void)
     test_demo_pose();
     test_feel();
     test_proportions();
+    test_foot_grip();
     test_performance();
     printf("\n%s (%d failure%s)\n",
            failures == 0 ? "ALL PASS" : "FAILURES",
