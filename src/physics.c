@@ -458,11 +458,11 @@ static const ang_def ang_defs[SB_JOINT_COUNT] = {
     { SB_JK_SHOULDER, -80,  85,   85,  -80,  80, 60, 45 }, /* L shoulder */
     { SB_JK_HINGE,      0, 145,  145,    0,  90, 70, 50 }, /* L elbow */
     { SB_JK_HINGE,    -60,  70,   70,  -60,  60, 60, 40 }, /* L wrist */
-    { SB_JK_GLUTE,    -30,  75,  -30,   75,  50, 60, 45 }, /* R glute */
+    { SB_JK_GLUTE,    -30,  75,  -10,   75,  50, 60, 45 }, /* R glute */
     { SB_JK_HIP,      -40, 120,  120,  -40,  70, 70, 50 }, /* R hip */
     { SB_JK_HINGE,      0, 150,  150,    0,  80, 70, 50 }, /* R knee */
     { SB_JK_HINGE,    -40,  35,  -40,   35,  60, 60, 45 }, /* R ankle */
-    { SB_JK_GLUTE,    -30,  75,  -30,   75,  50, 60, 45 }, /* L glute */
+    { SB_JK_GLUTE,    -30,  75,  -10,   75,  50, 60, 45 }, /* L glute */
     { SB_JK_HIP,      -40, 120,  120,  -40,  70, 70, 50 }, /* L hip */
     { SB_JK_HINGE,      0, 150,  150,    0,  80, 70, 50 }, /* L knee */
     { SB_JK_HINGE,    -40,  35,  -40,   35,  60, 60, 45 }  /* L ankle */

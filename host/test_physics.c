@@ -258,6 +258,15 @@ static void test_toribash_joints(void)
     CHECK(fabs(point_y(&b, SB_R_WRIST) - y0) < 0.05, "stays level (dy %.3f)", point_y(&b, SB_R_WRIST) - y0);
     CHECK(jdeg(&b, SB_J_R_ELBOW) > 120.0, "elbow reaches its range (%.1f deg)", jdeg(&b, SB_J_R_ELBOW));
 
+    /* Glute contract closes the legs, it does not cross them. */
+    tpose_rig(&b);
+    sb_body_set_joint_state(&b, SB_J_R_GLUTE, SB_CONTRACT);
+    sb_body_set_joint_state(&b, SB_J_L_GLUTE, SB_CONTRACT);
+    run(&b, 120);
+    printf("  glute contract: ankle z R %.3f L %.3f\n", pz(&b, SB_R_ANKLE), pz(&b, SB_L_ANKLE));
+    CHECK(pz(&b, SB_L_ANKLE) - pz(&b, SB_R_ANKLE) > 0.10,
+          "legs do not cross (ankle gap %.3f)", pz(&b, SB_L_ANKLE) - pz(&b, SB_R_ANKLE));
+
     /* Hip contract raises the thigh forward; knee folds the shin back. */
     tpose_rig(&b);
     x0 = px(&b, SB_R_KNEE);

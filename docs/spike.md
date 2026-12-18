@@ -1643,3 +1643,9 @@ Known limits, next steps:
 - 68000 traps found and fixed on the way: `SB_DEG` overflowed a
   32-bit long, GCC emitted `__mulsi3` for 16-bit products (forced
   `muls.w`), and an odd-address word load in `solve_hinge_plane`.
+
+## V17 Drawn pose equals physics pose; legs no longer cross
+
+Reported on the v16 ROM: moves looked altered by the camera angle and the legs could cross. The physics never reads the camera (no yaw in `physics.c`). The cause was the V11 visual rig in `main.c`, written for sagittal-only physics: it pulled knees and elbows onto the hip-ankle and shoulder-wrist lines, levelled hips and shoulders, forced hands and feet along facing and smoothed over time. With v16's real 3D joints that rewrote the drawn pose, so side-plane moves (pec, glute) shrank and a different angle showed different distortions. The rig is removed: projection now reads the interpolated physics points directly (net -150 lines).
+
+Legs crossed because glute contract drove to -30 deg, past the point where the ankles meet (hip half width 0.131, leg 0.54: about 14 deg). Glute contract now stops at -10 deg (ankle gap 0.16 in the T-pose rig); the hard limit stays -30 as a safety margin, because a tighter hard limit destabilised the relaxed drop and jump tests. A leg to leg separation constraint was tried and also failed those tests, so it was dropped. Test `legs do not cross` added.

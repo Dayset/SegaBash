@@ -440,243 +440,6 @@ static s16 ease8(s16 v, s16 to)
     return (d > -16 && d < 16) ? to : v + d / 8;
 }
 
-/* ------------------------------------------------------------------ */
-/* V11 visual rig: drawn balls decoupled from physics points.        */
-/* Dayset idea: align the balls nicely for the eye, calculate        */
-/* physics assuming the ball is wherever physics put it, so the     */
-/* simulation stays stable and working. Physics core is untouched:   */
-/* hashes, host tests and replay samples are identical. Only the     */
-/* positions fed to projection change, so balls, skeleton lines,    */
-/* detail overlays and the selection ring all follow the rig.        */
-/*                                                                   */
-/* Rules, all in 8.8 world units, strength RIG_ALIGN/256:            */
-/* - knee/elbow: projected toward the hip-ankle / shoulder-wrist     */
-/*   line, keeping only the bend offset along body facing (knee      */
-/*   forward, elbow back), so lateral jitter off the segment line    */
-/*   is removed but the natural bend stays.                          */
-/* - hand: along the forearm line from the wrist. Foot: flat at      */
-/*   ground contact height pointing along body facing when near      */
-/*   the ground, along the shin line in the air.                     */
-/* - spine: lumbar/chest/neck pulled toward a smooth curve through   */
-/*   pelvis and head. Hips and shoulders levelled: symmetric around  */
-/*   pelvis/chest centre in body frame, blended, so real twist       */
-/*   still shows at reduced amplitude.                               */
-/* - temporal smoothing: drawn positions lerp RIG_SMOOTH/256 toward  */
-/*   the aligned target each draw, snapping when close (planning     */
-/*   settles exactly) or far (reset/teleport).                        */
-#define RIG_ALIGN  160   /* 62.5 percent toward aligned target;
-                             192 stacked balls on worst scanline */
-#define RIG_SMOOTH 160   /* 62.5 percent per draw toward target */
-static s16 rig_raw[SB_POINT_COUNT][3];
-static s16 rig_tgt[SB_POINT_COUNT][3];
-static s16 rig_sm[SB_POINT_COUNT][3];
-static bool rig_init;
-static s16 rig_fwd[3], rig_up[3], rig_lat[3];
-
-static s16 rig_lerp(s16 a, s16 b, s16 str)
-{
-    return a + (s16)(m16(b - a, str) >> 8);
-}
-static void rig_blend(u16 p, const s16 *to, s16 str)
-{
-    u16 k;
-    for (k = 0; k < 3; k++)
-        rig_tgt[p][k] = rig_lerp(rig_raw[p][k], to[k], str);
-}
-static s32 rig_dot(const s16 *a, const s16 *b)
-{
-    return m16(a[0], b[0]) + m16(a[1], b[1]) + m16(a[2], b[2]);
-}
-/* Vector length approx from components: max + mid/2 + min/4,
- * within a few percent, visual only. A real isqrt loop eight
- * times per draw cost measurable projection rate. */
-static u16 rig_len(const s16 *v)
-{
-    s16 a = v[0] >= 0 ? v[0] : -v[0];
-    s16 b = v[1] >= 0 ? v[1] : -v[1];
-    s16 c = v[2] >= 0 ? v[2] : -v[2];
-    s16 mx = a, md, mn;
-    if (b > mx) mx = b;
-    if (c > mx) mx = c;
-    mn = a;
-    if (b < mn) mn = b;
-    if (c < mn) mn = c;
-    md = a + b + c - mx - mn;
-    return (u16)(mx + (md >> 1) + (mn >> 2));
-}
-/* Joint j aligned to segment a..b: closest point on the line plus
- * the bend offset along body facing only, sign +1 knee (forward),
- * -1 elbow (back). Lateral and vertical deviation from the line,
- * the part that reads as bent/strange, is blended out. */
-static void rig_align_joint(u16 j, u16 a, u16 b, s16 sign)
-{
-    s16 ab[3], aj[3], close_[3], dev[3], to[3];
-    s32 len2, t;
-    s16 dev_fwd;
-    u16 k;
-    for (k = 0; k < 3; k++)
-    {
-        ab[k] = rig_raw[b][k] - rig_raw[a][k];
-        aj[k] = rig_raw[j][k] - rig_raw[a][k];
-    }
-    len2 = rig_dot(ab, ab);
-    if (len2 < 256) return;
-    /* t in 8.8: dot/len2 * 256, as dot / (len2 >> 8). */
-    t = divs(rig_dot(aj, ab), (s16)(len2 >> 8));
-    if (t < 0) t = 0;
-    if (t > 256) t = 256;
-    for (k = 0; k < 3; k++)
-    {
-        close_[k] = rig_raw[a][k] + (s16)(m16(ab[k], (s16)t) >> 8);
-        dev[k] = rig_raw[j][k] - close_[k];
-    }
-    dev_fwd = (s16)(rig_dot(dev, rig_fwd) >> 8);
-    if (sign > 0 && dev_fwd < 0) dev_fwd = 0;
-    if (sign < 0 && dev_fwd > 0) dev_fwd = 0;
-    for (k = 0; k < 3; k++)
-        to[k] = close_[k] + (s16)(m16(rig_fwd[k], dev_fwd) >> 8);
-    rig_blend(j, to, RIG_ALIGN);
-}
-/* End point p (hand/foot) placed from joint j along direction
- * dir (not normalised) at the physics segment length. */
-static void rig_align_end(u16 p, u16 j, const s16 *dir)
-{
-    s16 seg[3], to[3];
-    u16 len, dlen, k;
-    for (k = 0; k < 3; k++) seg[k] = rig_raw[p][k] - rig_raw[j][k];
-    len = rig_len(seg);
-    dlen = rig_len(dir);
-    if (dlen < 16) return;
-    {
-        s16 scale = (s16)divs((s32)len << 8, (s16)dlen);
-        for (k = 0; k < 3; k++)
-            to[k] = rig_raw[j][k] + (s16)(m16(dir[k], scale) >> 8);
-    }
-    rig_blend(p, to, RIG_ALIGN);
-}
-/* Level a left/right pair around centre c in body frame: averaged
- * fwd/up, mirrored lateral, blended so twist still shows. */
-static void rig_level_pair(u16 centre, u16 r, u16 l, s16 str)
-{
-    s16 rel_r[3], rel_l[3], to[3];
-    s16 f, u, lat;
-    u16 k;
-    for (k = 0; k < 3; k++)
-    {
-        rel_r[k] = rig_raw[r][k] - rig_raw[centre][k];
-        rel_l[k] = rig_raw[l][k] - rig_raw[centre][k];
-    }
-    f = (s16)(((rig_dot(rel_r, rig_fwd) + rig_dot(rel_l, rig_fwd)) >> 8) / 2);
-    u = (s16)(((rig_dot(rel_r, rig_up) + rig_dot(rel_l, rig_up)) >> 8) / 2);
-    lat = (s16)(((rig_dot(rel_l, rig_lat) - rig_dot(rel_r, rig_lat)) >> 8) / 2);
-    if (lat < 0) lat = -lat;
-    for (k = 0; k < 3; k++)
-        to[k] = rig_raw[centre][k] +
-            (s16)((m16(rig_fwd[k], f) + m16(rig_up[k], u) -
-                   m16(rig_lat[k], lat)) >> 8);
-    rig_blend(r, to, str);
-    for (k = 0; k < 3; k++)
-        to[k] = rig_raw[centre][k] +
-            (s16)((m16(rig_fwd[k], f) + m16(rig_up[k], u) +
-                   m16(rig_lat[k], lat)) >> 8);
-    rig_blend(l, to, str);
-}
-static void rig_align(void)
-{
-    const fx *axes[3];
-    u16 i, k;
-    axes[0] = body.frame_fwd;
-    axes[1] = body.frame_up;
-    axes[2] = body.frame_lat;
-    for (i = 0; i < 3; i++)
-    {
-        /* Volatile copies: odd-address word load trap, as basis. */
-        volatile fx ax = axes[i][0];
-        volatile fx ay = axes[i][1];
-        volatile fx az = axes[i][2];
-        s16 *dst = (i == 0) ? rig_fwd : (i == 1) ? rig_up : rig_lat;
-        dst[0] = (s16)(ax >> 8);
-        dst[1] = (s16)(ay >> 8);
-        dst[2] = (s16)(az >> 8);
-    }
-    for (i = 0; i < SB_POINT_COUNT; i++)
-        for (k = 0; k < 3; k++) rig_tgt[i][k] = rig_raw[i][k];
-
-    /* Spine curve: interior points toward neighbour midpoint. */
-    {
-        static const u8 spine[3][3] = {
-            { SB_LUMBAR, SB_PELVIS, SB_CHEST },
-            { SB_CHEST, SB_LUMBAR, SB_NECK },
-            { SB_NECK, SB_CHEST, SB_HEAD }
-        };
-        for (i = 0; i < 3; i++)
-        {
-            s16 to[3];
-            for (k = 0; k < 3; k++)
-                to[k] = (rig_raw[spine[i][1]][k] +
-                         rig_raw[spine[i][2]][k]) >> 1;
-            rig_blend(spine[i][0], to, 96);
-        }
-    }
-    rig_level_pair(SB_PELVIS, SB_R_HIP, SB_L_HIP, 96);
-    rig_level_pair(SB_CHEST, SB_R_SHOULDER, SB_L_SHOULDER, 64);
-
-    rig_align_joint(SB_R_KNEE, SB_R_HIP, SB_R_ANKLE, 1);
-    rig_align_joint(SB_L_KNEE, SB_L_HIP, SB_L_ANKLE, 1);
-    rig_align_joint(SB_R_ELBOW, SB_R_SHOULDER, SB_R_WRIST, -1);
-    rig_align_joint(SB_L_ELBOW, SB_L_SHOULDER, SB_L_WRIST, -1);
-
-    /* Hands along forearm line. */
-    {
-        s16 dir[3];
-        for (k = 0; k < 3; k++)
-            dir[k] = rig_raw[SB_R_WRIST][k] - rig_raw[SB_R_ELBOW][k];
-        rig_align_end(SB_R_HAND, SB_R_WRIST, dir);
-        for (k = 0; k < 3; k++)
-            dir[k] = rig_raw[SB_L_WRIST][k] - rig_raw[SB_L_ELBOW][k];
-        rig_align_end(SB_L_HAND, SB_L_WRIST, dir);
-    }
-    /* Feet: flat on ground pointing along facing when low, along
-     * shin line in the air. */
-    {
-        static const u8 foot[2][3] = {
-            { SB_R_FOOT, SB_R_ANKLE, SB_R_KNEE },
-            { SB_L_FOOT, SB_L_ANKLE, SB_L_KNEE }
-        };
-        for (i = 0; i < 2; i++)
-        {
-            u16 f = foot[i][0], an = foot[i][1], kn = foot[i][2];
-            if (rig_raw[f][1] < 38 && rig_raw[an][1] < 64)
-            {
-                s16 dir[3], to[3];
-                dir[0] = rig_fwd[0]; dir[1] = 0; dir[2] = rig_fwd[2];
-                rig_align_end(f, an, dir);
-                for (k = 0; k < 3; k++) to[k] = rig_tgt[f][k];
-                to[1] = 18;   /* 70 mm contact height, flat */
-                rig_blend(f, to, RIG_ALIGN);
-            }
-            else
-            {
-                s16 dir[3];
-                for (k = 0; k < 3; k++)
-                    dir[k] = rig_raw[an][k] - rig_raw[kn][k];
-                rig_align_end(f, an, dir);
-            }
-        }
-    }
-    /* Temporal smoothing toward aligned target. */
-    for (i = 0; i < SB_POINT_COUNT; i++)
-        for (k = 0; k < 3; k++)
-        {
-            s16 d = rig_tgt[i][k] - rig_sm[i][k];
-            if (!rig_init || (d > -3 && d < 3) || d > 128 || d < -128)
-                rig_sm[i][k] = rig_tgt[i][k];
-            else
-                rig_sm[i][k] += (s16)(m16(d, RIG_SMOOTH) >> 8);
-        }
-    rig_init = TRUE;
-}
-
 /* Project every point. interp 0..FRAMES_PER_STEP-1 blends prev_pos
  * toward current (playback), FRAMES_PER_STEP means current pose,
  * POSE_PREV the snapshot alone (safe while a step is running: the
@@ -710,14 +473,11 @@ static void compute_proj(u16 interp, bool update_framing)
         (s16)((interp + 1) * 256 / FRAMES_PER_STEP) : 256;
     s16 min_x = 32767, max_x = -32768, min_y = 32767, max_y = -32768;
 
-    /* V11 rig: raw interpolated physics positions into rig_raw,
-     * aligned and smoothed into rig_sm, projection reads rig_sm.
-     * Lines, balls, overlays and ring all use proj_*, so every
-     * drawn element follows the aligned positions. */
     for (i = 0; i < SB_POINT_COUNT; i++)
     {
         const sb_point *p = &body.points[i];
         s16 x8 = fx8(p->x), y8 = fx8(p->y), z8 = fx8(p->z);
+        s16 sx, sy;
         if (t < 256)
         {
             s16 px = fx8(prev_pos[i][0]);
@@ -727,15 +487,6 @@ static void compute_proj(u16 interp, bool update_framing)
             y8 = py + (s16)(m16(y8 - py, t) >> 8);
             z8 = pz + (s16)(m16(z8 - pz, t) >> 8);
         }
-        rig_raw[i][0] = x8;
-        rig_raw[i][1] = y8;
-        rig_raw[i][2] = z8;
-    }
-    rig_align();
-    for (i = 0; i < SB_POINT_COUNT; i++)
-    {
-        s16 x8 = rig_sm[i][0], y8 = rig_sm[i][1], z8 = rig_sm[i][2];
-        s16 sx, sy;
         sx = (s16)((m16(x8, ax) + m16(z8, az)) >> 16) + kx;
         sy = (s16)((m16(x8, yx) + m16(y8, yy) + m16(z8, yz)) >> 16) + ky;
         proj_x[i] = sx;
@@ -750,10 +501,10 @@ static void compute_proj(u16 interp, bool update_framing)
      * height y=0 with the same affine map, one extra projection
      * per draw, under 1 percent of frame (v12 estimate). */
     {
-        s16 px8 = rig_sm[SB_PELVIS][0], pz8 = rig_sm[SB_PELVIS][2];
+        s16 px8 = fx8(body.points[SB_PELVIS].x), pz8 = fx8(body.points[SB_PELVIS].z);
         shadow_x = (s16)((m16(px8, ax) + m16(pz8, az)) >> 16) + kx;
         shadow_y = (s16)((m16(px8, yx) + m16(pz8, yz)) >> 16) + ky;
-        shadow_h = rig_sm[SB_PELVIS][1];
+        shadow_h = fx8(body.points[SB_PELVIS].y);
     }
     if (update_framing)
     {
