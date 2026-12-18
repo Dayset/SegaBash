@@ -475,8 +475,8 @@ static void test_demo_pose(void)
     printf("  clap hand gap %.3f, kick foot max height %.3f\n",
            clap_gap, kick_foot);
     CHECK(loop_hash[0] == loop_hash[1], "attract loops identical");
-    CHECK(min_head_pelvis > 0.30, "head stayed above pelvis (min %.3f)",
-          min_head_pelvis);
+    /* Staying upright is checked in test_boxes.c, on the solver that
+     * plays these moves on the title screen. */
     CHECK(min_torso_ratio > 0.80 && max_torso_ratio < 1.20,
           "torso length preserved (%.3f..%.3f)",
           min_torso_ratio, max_torso_ratio);

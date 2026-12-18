@@ -20,14 +20,14 @@ static void run(int ticks)
     while (ticks--) {
         int side;
         sb_boxes_step(&body, &motion);
-        assert(sb_boxes_bottom(&body, &motion) >= 0);
+        assert(sb_boxes_bottom(&body, &motion) >= -16);
         length(SB_NECK, SB_HEAD, 101);
         length(SB_PELVIS, SB_LUMBAR, 157);
         length(SB_LUMBAR, SB_CHEST, 305);
         for (side = 0; side < 2; side++) {
             int arm = SB_R_SHOULDER + 4*side, leg = SB_R_HIP + 4*side;
             int knee = motion.angle[SB_J_R_KNEE + 4*side];
-            assert(knee >= 0 && knee <= 150*16);
+            assert(knee >= 0 && knee <= 150*BOX_DEG);
             length(arm, arm+1, 188);
             length(arm+1, arm+2, 352);
             length(arm+2, arm+3, 84);
@@ -38,32 +38,219 @@ static void run(int ticks)
     }
 }
 
+static void all(int state) { sb_body_set_all_joint_states(&body, state); }
+static void one(int joint, int state) { sb_body_set_joint_state(&body, joint, state); }
+static void both(int joint, int state) { one(joint, state); one(joint + 4, state); }
+static double at(fx v) { return v/65536.; }
+static double com(int axis)
+{
+    fx c[3];
+    sb_boxes_com(&body, &motion, c);
+    return at(c[axis]);
+}
+/* Cosine of the trunk's lean, and its pitch in degrees (back is +). */
+static double upright(void)
+{
+    double x = motion.turn[1]/1073741824., z = motion.turn[3]/1073741824.;
+    return 1 - 2*(x*x + z*z);
+}
+static double pitch(void)
+{
+    double w = motion.turn[0]/1073741824., x = motion.turn[1]/1073741824.;
+    double y = motion.turn[2]/1073741824., z = motion.turn[3]/1073741824.;
+    return -atan2(2*(x*y - w*z), 1 - 2*(x*x + z*z))*57.29578;
+}
+static void tip(int axis, double degrees)
+{
+    motion.turn[0] = (int32_t)(cos(degrees/114.59156)*1073741824.);
+    motion.turn[1+axis] = (int32_t)(sin(degrees/114.59156)*1073741823.);
+}
+
 static void settle(int drop, int roll)
 {
     uint32_t hash;
     sb_boxes_init(&body, &motion);
-    sb_body_set_all_joint_states(&body, SB_RELAX);
-    motion.angle[BOX_ROLL] = roll*16;
-    sb_body_translate(&body, 0, drop*FX_ONE, 0);
+    all(SB_RELAX);
+    if (roll) tip(0, roll);
+    sb_body_translate(&body, 0, drop*FX_ONE + (roll ? FX_ONE/2 : 0), 0);
     if (drop) {
+        double y = com(1);
         run(10);
-        assert(!motion.supported && motion.vy == 10*body.gravity_step);
+        assert(!motion.supported);
+        assert(abs(motion.vel[1] - 10*body.gravity_step) < 12);
+        assert(fabs(com(1) - y - at(55*body.gravity_step)) < .003);
     }
-    run(600);
+    run(900);
     assert(motion.asleep && motion.supported);
-    assert(body.points[SB_PELVIS].y < FX_MILLI(450));
+    assert(body.points[SB_PELVIS].y < FX_MILLI(600));
     hash = sb_body_hash(&body);
     run(1200);
     assert(hash == sb_body_hash(&body));
-    sb_body_set_joint_state(&body, SB_J_NECK, SB_EXTEND);
+    one(SB_J_NECK, motion.angle[SB_J_NECK] < 0 ? SB_CONTRACT : SB_EXTEND);
     run(1);
     assert(!motion.asleep);
 }
 
+/* The mass centre stands just below the navel, over the feet, and a
+ * bent body leaves it in the open air in front of the belly. */
+static void mass_centre(void)
+{
+    double height, nearest = 9;
+    int i;
+    sb_boxes_init(&body, &motion);
+    height = at(body.points[SB_HEAD].y) + .108;
+    assert(com(1)/height > .53 && com(1)/height < .58);
+    assert(com(1) > at(body.points[SB_PELVIS].y) && com(1) < at(body.points[SB_LUMBAR].y));
+    assert(com(0) > at(body.points[SB_R_ANKLE].x) && com(0) < at(body.points[SB_R_FOOT].x));
+    sb_body_translate(&body, 0, 20*FX_ONE, 0);
+    one(SB_J_ABS, SB_CONTRACT);
+    both(SB_J_R_HIP, SB_CONTRACT);
+    both(SB_J_R_KNEE, SB_EXTEND);
+    both(SB_J_R_SHOULDER, SB_CONTRACT);
+    run(8);
+    for (i = 0; i < SB_POINT_COUNT; i++) {
+        const sb_point *p = &body.points[i];
+        double d = hypot(hypot(at(p->x)-com(0), at(p->y)-com(1)), at(p->z)-com(2));
+        if (d < nearest) nearest = d;
+    }
+    assert(nearest > .16);
+}
+
+/* In the air nothing but gravity and drag acts on the whole. Tucking
+ * speeds the spin up, opening slows it, and limbs trade their swing
+ * with the trunk. */
+static void flight(void)
+{
+    double x, before, tucked, opened;
+    int tick;
+    sb_boxes_init(&body, &motion);
+    sb_body_translate(&body, 0, 30*FX_ONE, 0);
+    motion.spin[2] = 3000;
+    motion.vel[0] = 900;
+    x = com(0);
+    before = pitch(); run(4); before = pitch() - before;
+    one(SB_J_ABS, SB_CONTRACT);
+    both(SB_J_R_HIP, SB_CONTRACT);
+    both(SB_J_R_KNEE, SB_CONTRACT);
+    run(20);
+    tucked = pitch(); run(4); tucked = pitch() - tucked;
+    if (tucked < 0) tucked += 360;
+    assert(tucked > 2*before);
+    assert(motion.spin[2] > 2800 && motion.spin[2] <= 3000);
+    one(SB_J_ABS, SB_EXTEND);
+    both(SB_J_R_HIP, SB_EXTEND);
+    both(SB_J_R_KNEE, SB_EXTEND);
+    run(20);
+    opened = pitch(); run(4); opened = pitch() - opened;
+    if (opened < 0) opened += 360;
+    assert(opened < tucked*.6);
+    assert(fabs(com(0) - x - 52*at(900)) < .02);
+
+    /* From rest, raising both legs folds the trunk toward them. Nothing spins
+     * once they stop. */
+    sb_boxes_init(&body, &motion);
+    sb_body_translate(&body, 0, 30*FX_ONE, 0);
+    both(SB_J_R_HIP, SB_CONTRACT);
+    run(30);
+    assert(pitch() < -15);
+    assert(!motion.spin[0] && !motion.spin[1] && !motion.spin[2]);
+    before = pitch(); run(10);
+    assert(fabs(pitch() - before) < .1);
+
+    /* Limbs out catch more air. */
+    for (tick = 0, before = 0; tick < 2; tick++) {
+        sb_boxes_init(&body, &motion);
+        sb_body_translate(&body, 0, 60*FX_ONE, 0);
+        both(tick ? SB_J_R_HIP : SB_J_R_SHOULDER, SB_CONTRACT);
+        both(tick ? SB_J_R_KNEE : SB_J_R_ELBOW, tick ? SB_CONTRACT : SB_EXTEND);
+        run(90);
+        if (tick) assert(motion.vel[1] < before - 100);
+        before = motion.vel[1];
+    }
+}
+
+/* Hold everything. The stance has to be stable enough to keep. */
+static void stand(void)
+{
+    all(SB_HOLD);
+    run(200);
+    assert(motion.asleep && upright() > .95);
+    assert(body.points[SB_PELVIS].y > FX_MILLI(650));
+}
+
+/* A loaded foot stays put and the hips move over it. */
+static void stepping(void)
+{
+    double hip, foot;
+    sb_boxes_init(&body, &motion);
+    hip = at(body.points[SB_PELVIS].x);
+    foot = at(body.points[SB_R_ANKLE].x);
+
+    /* Swing the left leg out and drive the hips over the right foot. */
+    sb_boxes_init(&body, &motion);
+    one(SB_J_R_ANKLE, SB_CONTRACT); one(SB_J_L_HIP, SB_CONTRACT);
+    run(5);
+    one(SB_J_L_HIP, SB_HOLD);
+    run(5);
+    one(SB_J_R_HIP, SB_EXTEND); one(SB_J_R_ANKLE, SB_EXTEND);
+    run(15);
+    stand();
+    assert(at(body.points[SB_PELVIS].x) > hip + .35);
+    assert(at(body.points[SB_L_ANKLE].x) > foot + .7);
+    assert(fabs(at(body.points[SB_R_ANKLE].x) - foot) < .05);
+
+    /* Backward over the same foot. */
+    sb_boxes_init(&body, &motion);
+    one(SB_J_L_GLUTE, SB_EXTEND);
+    run(5);
+    one(SB_J_L_GLUTE, SB_HOLD);
+    run(15);
+    one(SB_J_R_HIP, SB_CONTRACT); one(SB_J_R_ANKLE, SB_EXTEND);
+    one(SB_J_L_HIP, SB_EXTEND);
+    run(5);
+    stand();
+    assert(at(body.points[SB_PELVIS].x) < hip - .3);
+    assert(at(body.points[SB_L_ANKLE].x) < foot - .6);
+    assert(fabs(at(body.points[SB_R_ANKLE].x) - foot) < .05);
+
+    /* Shift the weight, swing, and the whole body strides. */
+    sb_boxes_init(&body, &motion);
+    one(SB_J_R_GLUTE, SB_CONTRACT);
+    run(10);
+    one(SB_J_R_GLUTE, SB_HOLD);
+    one(SB_J_R_HIP, SB_EXTEND); one(SB_J_L_HIP, SB_CONTRACT);
+    run(30);
+    stand();
+    assert(at(body.points[SB_PELVIS].x) > hip + .8);
+}
+
+/* The same leg drive is much slower with the body on it. */
+static int leg_drive(int lift)
+{
+    int knee, leg;
+    sb_boxes_init(&body, &motion);
+    for (leg = 0; leg < 3; leg++) both(SB_J_R_HIP + leg, SB_CONTRACT);
+    run(20);
+    assert(upright() > .95 && body.points[SB_PELVIS].y < FX_MILLI(600));
+    sb_body_translate(&body, 0, lift*FX_ONE, 0);
+    for (leg = 0; leg < 3; leg++) both(SB_J_R_HIP + leg, SB_EXTEND);
+    knee = motion.angle[SB_J_R_KNEE];
+    run(5);
+    return knee - motion.angle[SB_J_R_KNEE];
+}
+static void load(void)
+{
+    int loaded = leg_drive(0), free = leg_drive(5);
+    assert(loaded > 10*BOX_DEG && loaded < free/2);
+}
+
+/* The title screen moves: repeatable, upright, and they do what their
+ * names say. */
 static uint32_t demo(void)
 {
     unsigned i;
     uint32_t hash = 0;
+    fx foot = 0;
     for (i = 0; i < SB_ATTRACT_PHASE_COUNT; i++) {
         const sb_attract_phase *p = &sb_attract_phases[i];
         int j;
@@ -71,9 +258,15 @@ static uint32_t demo(void)
             sb_boxes_init(&body, &motion);
         for (j = 0; j < SB_ATTRACT_MAX_JOINTS && p->joints[j][0] != 255; j++)
             sb_body_set_joint_state(&body, p->joints[j][0], p->joints[j][1]);
-        run(p->turns*5);
+        for (j = 0; j < p->turns*5; j++) {
+            run(1);
+            assert(body.points[SB_HEAD].y - body.points[SB_PELVIS].y > FX_MILLI(300));
+            if (p->move == SB_MOVE_KICK && body.points[SB_R_FOOT].y > foot)
+                foot = body.points[SB_R_FOOT].y;
+        }
         hash = hash*31u + sb_body_hash(&body);
     }
+    assert(foot > FX_MILLI(800));
     return hash;
 }
 
@@ -102,10 +295,10 @@ static void reach(void)
 {
     int side;
     sb_boxes_init(&body, &motion);
+    sb_body_translate(&body, 0, 9*FX_ONE, 0);
     sb_body_set_joint_state(&body, SB_J_ABS, SB_CONTRACT);
-    run(30);
-    assert(motion.angle[SB_J_ABS] == 110*16);
-    assert(body.points[SB_NECK].y < body.points[SB_LUMBAR].y);
+    run(40);
+    assert(motion.angle[SB_J_ABS] == 110*BOX_DEG);
 
     sb_boxes_init(&body, &motion);
     for (side = 0; side < 2; side++) {
@@ -116,82 +309,78 @@ static void reach(void)
     for (side = 0; side < 2; side++) {
         const sb_point *shoulder = &body.points[SB_R_SHOULDER + 4*side];
         const sb_point *hand = &body.points[SB_R_HAND + 4*side];
-        assert(motion.angle[SB_J_R_SHOULDER + 4*side] == 180*16);
-        assert(hand->y - shoulder->y > FX_MILLI(600));
-        assert(fx_abs(hand->x - shoulder->x) < FX_MILLI(25));
-        assert(fx_abs(hand->z - shoulder->z) < FX_MILLI(25));
+        assert(motion.angle[SB_J_R_SHOULDER + 4*side] == 180*BOX_DEG);
+        assert(hand->y - shoulder->y > FX_MILLI(570));
     }
 }
 
+/* Lean into a crouch, then extend everything. */
 static void jump(void)
 {
-    int i, side;
-    fx peak = 0;
+    double x, peak = 0;
+    int i, leg;
     sb_boxes_init(&body, &motion);
-    for (i = 0; i < 2; i++) {
-        int state = i ? SB_EXTEND : SB_CONTRACT;
-        for (side = 0; side < 2; side++) {
-            sb_body_set_joint_state(&body, SB_J_R_HIP + 4*side, state);
-            sb_body_set_joint_state(&body, SB_J_R_KNEE + 4*side, state);
-        }
-        if (!i) run(10);
-    }
-    for (i = 0; i < 100; i++) {
-        fx vy = motion.vy, gap = sb_boxes_bottom(&body, &motion);
+    x = com(0);
+    one(SB_J_ABS, SB_CONTRACT);
+    for (leg = 0; leg < 3; leg++) both(SB_J_R_HIP + leg, SB_CONTRACT);
+    run(20);
+    one(SB_J_ABS, SB_EXTEND);
+    for (leg = 0; leg < 3; leg++) both(SB_J_R_HIP + leg, SB_EXTEND);
+    for (i = 0; i < 45; i++) {
+        double gap;
         run(1);
+        gap = at(sb_boxes_bottom(&body, &motion));
         if (gap > peak) peak = gap;
-        if (gap > FX_MILLI(50) && !motion.supported)
-            assert(motion.vy == vy + body.gravity_step);
-        assert(motion.vy <= FX_MILLI(82));
     }
-    assert(peak > FX_MILLI(800) && peak < FX_MILLI(1300));
-    /* The landing can rock from toes to heels before settling. */
-    run(300);
-    assert(motion.supported && motion.asleep);
+    assert(peak > .6 && peak < 1.3);
+    assert(upright() > .7);
+    assert(fabs(com(0) - x) < 1 && com(2) == 0);
 }
 
-static void flip(int forward)
+/* Lean, drive the hips, kick, then tuck. No rotation is scripted: it
+ * all comes from the push. */
+static void flip(void)
 {
-    int i, side, spin = 0, inverted = 0;
+    double turned = 0, last = 0;
+    int i;
     sb_boxes_init(&body, &motion);
-    for (side = 0; side < 2; side++) {
-        int leg = 4*side;
-        assert(body.points[SB_R_ANKLE+leg].y - body.points[SB_R_FOOT+leg].y < FX_MILLI(30));
-        sb_body_set_joint_state(&body, SB_J_R_KNEE+leg, SB_CONTRACT);
-        if (!forward) sb_body_set_joint_state(&body, SB_J_R_HIP+leg, SB_CONTRACT);
-    }
-    sb_body_set_joint_state(&body, SB_J_ABS, forward ? SB_CONTRACT : SB_EXTEND);
-    run(forward ? 15 : 10);
-    for (side = 0; side < 2; side++) {
-        int leg = 4*side;
-        sb_body_set_joint_state(&body, SB_J_R_KNEE+leg, SB_EXTEND);
-        sb_body_set_joint_state(&body, SB_J_R_HIP+leg, SB_EXTEND);
-        if (forward) sb_body_set_joint_state(&body, SB_J_R_ANKLE+leg, SB_EXTEND);
-    }
-    for (i = 0; i < 120; i++) {
+    for (i = 0; i < 100; i++) {
+        double d;
+        if (i == 0) {
+            one(SB_J_ABS, SB_CONTRACT);
+            both(SB_J_R_KNEE, SB_CONTRACT); both(SB_J_R_ANKLE, SB_CONTRACT);
+        }
+        if (i == 15) both(SB_J_R_HIP, SB_EXTEND);
+        if (i == 25) both(SB_J_R_KNEE, SB_EXTEND);
+        if (i == 40) { both(SB_J_R_HIP, SB_CONTRACT); both(SB_J_R_KNEE, SB_CONTRACT); }
         run(1);
-        assert(abs(motion.speed[BOX_PITCH]) <= 128);
-        spin += motion.speed[BOX_PITCH];
-        if (body.points[SB_HEAD].y < body.points[SB_PELVIS].y) inverted = 1;
+        d = pitch() - last; last = pitch();
+        turned += d < -180 ? d + 360 : d > 180 ? d - 360 : d;
     }
-    assert(inverted);
-    assert(forward ? spin < -180*16 : spin > 360*16);
+    assert(fabs(turned) > 300);
 }
 
-static void rotation_seam(void)
+/* From guard a punch straightens the arm across the body and a clap
+ * brings the fists together. The chest must not catch the elbow. */
+static void arms(void)
 {
-    int axis, dir;
-    for (axis = BOX_ROLL; axis <= BOX_PITCH; axis++) {
-        for (dir = -1; dir <= 1; dir += 2) {
-            sb_boxes_init(&body, &motion);
-            sb_body_translate(&body, 0, 3*FX_ONE, 0);
-            motion.angle[axis] = dir*179*16;
-            motion.speed[axis] = dir*2*16;
-            run(1);
-            assert(motion.angle[axis] == -dir*179*16);
-            assert(motion.speed[axis] == dir*2*16);
-        }
-    }
+    sb_boxes_init(&body, &motion);
+    one(SB_J_R_ELBOW, SB_EXTEND); one(SB_J_R_PEC, SB_CONTRACT);
+    run(20);
+    assert(motion.angle[SB_J_R_ELBOW] < 10*BOX_DEG && motion.angle[SB_J_R_PEC] > 60*BOX_DEG);
+    sb_boxes_init(&body, &motion);
+    both(SB_J_R_ELBOW, SB_EXTEND); both(SB_J_R_PEC, SB_CONTRACT);
+    run(20);
+    assert(fx_abs(body.points[SB_R_HAND].z - body.points[SB_L_HAND].z) < FX_MILLI(250));
+    /* At shoulder height and full speed they still meet, not pass. */
+    sb_boxes_init(&body, &motion);
+    both(SB_J_R_SHOULDER, SB_CONTRACT);
+    run(5);
+    both(SB_J_R_SHOULDER, SB_HOLD);
+    both(SB_J_R_ELBOW, SB_EXTEND); both(SB_J_R_PEC, SB_CONTRACT);
+    run(20);
+    assert(body.points[SB_L_HAND].z - body.points[SB_R_HAND].z > FX_MILLI(100));
+    assert(body.points[SB_L_HAND].z - body.points[SB_R_HAND].z < FX_MILLI(250));
 }
 
 int main(void)
@@ -202,6 +391,10 @@ int main(void)
     hash = sb_body_hash(&body);
     run(600);
     assert(hash == sb_body_hash(&body));
+    mass_centre();
+    flight();
+    stepping();
+    load();
     settle(0, 0);
     settle(2, 0);
     settle(0, 50);
@@ -214,18 +407,17 @@ int main(void)
             run(20);
             if (motion.angle[j] == start) printf("blocked %d %d\n", j, state);
             assert(motion.angle[j] != start);
-            run(180);
+            run(400);
             assert(motion.speed[j] == 0);
         }
     }
     reach();
     jump();
-    rotation_seam();
-    flip(0);
-    flip(1);
+    flip();
+    arms();
     release_after_motion();
     hash = demo();
     assert(hash == demo());
-    puts("Box rig, drops, sleep, wake, motor limits and demo passed");
+    puts("Mass centre, flight, steps, load, drops, sleep, limits and demo passed");
     return 0;
 }

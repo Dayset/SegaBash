@@ -3,6 +3,7 @@ on:
   pull_request:
     paths:
       - 'src/physics.*'
+      - 'src/boxes.*'
       - 'src/attract.h'
       - 'host/**'
       - '.github/workflows/host-physics.yml'
