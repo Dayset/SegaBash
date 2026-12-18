@@ -52,17 +52,17 @@ static inline fx replay_axis(int16_t a, int16_t b, int16_t weight)
     return (fx)a * 256 + m16((int16_t)(b - a), weight);
 }
 
-/* Two display ticks per step. The last interval may be shorter. */
+/* One display tick per step. The last interval may be shorter. */
 static void replay_sample(const sb_replay *r, uint16_t tick, sb_body *view)
 {
-    uint16_t duration = r->steps * 2;
-    uint16_t span = 2 << r->shift;
+    uint16_t duration = r->steps;
+    uint16_t span = 1 << r->shift;
     uint16_t key, start, i;
     int16_t weight;
     const sb_pose *a, *b;
     if (tick > duration) tick = duration;
-    key = tick >> (1 + r->shift);
-    start = key << (1 + r->shift);
+    key = tick >> r->shift;
+    start = key << r->shift;
     if (duration - start < span) span = duration - start;
     weight = tick == start ? 0 :
         (int16_t)divu((uint32_t)(tick - start) << 8, span);

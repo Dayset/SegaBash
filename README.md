@@ -14,8 +14,8 @@ plan a move, watch it play out, plan the next.
 
 This branch starts from PR #14. The visible balls follow 16 oriented
 boxes. The head, chest, abdomen and pelvis have one box each. Each arm
-and leg has three. The abdomen and pelvis move together at the base
-of the ABS hinge. Shared anchors keep limb lengths fixed. Relaxing
+and leg has three. Forward ABS flexion is shared between the abdomen
+and chest, reaching 110 degrees relative to the pelvis. Shared anchors keep limb lengths fixed. Relaxing
 every joint lets gravity fold the warrior to the floor. Once supported
 and settled, it sleeps until a command changes or it is lifted.
 
@@ -23,8 +23,14 @@ The solver approximates rotational inertia per hinge. It supports root
 pitch and roll, uses static floor grip and limits joint travel on
 self-contact. A blocked movement can stop short of its target. A saved
 command sequence can produce different poses on PR #14 and this branch.
-For comparison, try several turns of HIP and ABS, then relax all joints
-and advance turns until the warrior rests.
+Try these moves from guard, keeping the other joints held.
+
+- Contract ABS for five turns to fold forward past 90 degrees.
+- Contract both shoulders and extend both elbows for five turns to
+  reach straight overhead with the hands.
+- Contract both hips and knees for two turns, then extend all four
+  joints. Each planted foot contributes to takeoff according to knee
+  bend. A free leg cannot add lift in midair.
 
 Run `make -C host test` for both solvers. The box tests include 100
 repeatable move sequences followed by full relaxation.
@@ -46,8 +52,8 @@ below show the earlier artwork.
 - **Finish & Play** commits any pending edits as one last five-step turn,
   saves the final and replays all turns from guard without planning pauses.
   Live play caches each step's coordinates. Playback interpolates on the
-  display clock, targeting 60 Hz on NTSC and 50 Hz on PAL with two refreshes
-  per step. Missed refreshes skip display samples. Physics is idle during
+  display clock, targeting 60 Hz on NTSC and 50 Hz on PAL with one step
+  per refresh (twice the former replay speed). Missed refreshes skip display samples. Physics is idle during
   playback. The 16 KiB cache holds 128 steps at full resolution. Longer
   sequences progressively double the sample spacing and keep both ends.
   With no pending edits it ends on the last played turn. To finish on

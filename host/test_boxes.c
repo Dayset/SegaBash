@@ -97,6 +97,56 @@ static void release_after_motion(void)
     }
 }
 
+static void reach(void)
+{
+    int side;
+    sb_boxes_init(&body, &motion);
+    sb_body_set_joint_state(&body, SB_J_ABS, SB_CONTRACT);
+    run(30);
+    assert(motion.angle[SB_J_ABS] == 110*16);
+    assert(body.points[SB_NECK].y < body.points[SB_LUMBAR].y);
+
+    sb_boxes_init(&body, &motion);
+    for (side = 0; side < 2; side++) {
+        sb_body_set_joint_state(&body, SB_J_R_SHOULDER + 4*side, SB_CONTRACT);
+        sb_body_set_joint_state(&body, SB_J_R_ELBOW + 4*side, SB_EXTEND);
+    }
+    run(30);
+    for (side = 0; side < 2; side++) {
+        const sb_point *shoulder = &body.points[SB_R_SHOULDER + 4*side];
+        const sb_point *hand = &body.points[SB_R_HAND + 4*side];
+        assert(motion.angle[SB_J_R_SHOULDER + 4*side] == 180*16);
+        assert(hand->y - shoulder->y > FX_MILLI(600));
+        assert(fx_abs(hand->x - shoulder->x) < FX_MILLI(25));
+        assert(fx_abs(hand->z - shoulder->z) < FX_MILLI(25));
+    }
+}
+
+static void jump(void)
+{
+    int i, side;
+    fx peak = 0;
+    sb_boxes_init(&body, &motion);
+    for (i = 0; i < 2; i++) {
+        int state = i ? SB_EXTEND : SB_CONTRACT;
+        for (side = 0; side < 2; side++) {
+            sb_body_set_joint_state(&body, SB_J_R_HIP + 4*side, state);
+            sb_body_set_joint_state(&body, SB_J_R_KNEE + 4*side, state);
+        }
+        if (!i) run(10);
+    }
+    for (i = 0; i < 100; i++) {
+        fx vy = motion.vy, gap = sb_boxes_bottom(&body, &motion);
+        run(1);
+        if (gap > peak) peak = gap;
+        if (gap > FX_MILLI(50) && !motion.supported)
+            assert(motion.vy == vy + body.gravity_step);
+        assert(motion.vy <= FX_MILLI(82));
+    }
+    assert(peak > FX_MILLI(800) && peak < FX_MILLI(1300));
+    assert(motion.supported);
+}
+
 int main(void)
 {
     int j, state;
@@ -121,6 +171,8 @@ int main(void)
             assert(motion.speed[j] == 0);
         }
     }
+    reach();
+    jump();
     release_after_motion();
     hash = demo();
     assert(hash == demo());
