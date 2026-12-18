@@ -1130,6 +1130,38 @@ static void rotate_point(sb_body *body, int i, int pv, const int16_t n[3],
  * exactly d: rotating one torso point alone tilts the frame the
  * angle is measured in and the correction feeds itself (measured:
  * hip limit alone blew relax-all up to KE 1.5e6). */
+/* Arm joints: an arm is a few percent of the body, so the torso takes
+ * no reaction from it (measured: any single arm drive from a held
+ * stance tipped or slid the fighter). */
+#ifndef SB_X_HINGE
+#define SB_X_HINGE 1
+#endif
+#ifndef SB_ARM_SH
+#define SB_ARM_SH 192
+#endif
+#ifndef SB_X_ARMS
+#define SB_X_ARMS 1
+#endif
+static int is_arm(const sb_body *body, const sb_joint *jt)
+{
+    int i = (int)(jt - body->joints);
+    return i >= SB_J_R_PEC && i <= SB_J_L_WRIST;
+}
+
+/* A planted leg hinge folds the body above it only when both legs
+ * are driven alike (a squat). Driven alone, the shin swings and the
+ * foot lifts, as in Toribash: anchoring it dragged the whole body
+ * backward (measured: one knee contract slid the pelvis 1.5 units
+ * and lifted both feet). */
+static int mirror_driven(const sb_body *body, const sb_joint *jt)
+{
+    int i = (int)(jt - body->joints);
+    const sb_joint *o;
+    if (i < SB_J_R_GLUTE) return 0;
+    o = &body->joints[i < SB_J_L_GLUTE ? i + 4 : i - 4];
+    return (jt->state == SB_CONTRACT || jt->state == SB_EXTEND) && o->state == jt->state;
+}
+
 static void apply_rot(sb_body *body, const sb_joint *jt,
                       const uint8_t *chain, int nchain,
                       const uint8_t *parent, int nparent,
@@ -1169,12 +1201,13 @@ static void apply_rot(sb_body *body, const sb_joint *jt,
          * anchoring them too made held stances skate and fall. */
         for (i = 0; i < nchain; i++) {
             const sb_point *q = &body->points[chain[i]];
-            pc |= q->pinned | (q->y <= q->radius + FX_MILLI(3));
+            if (!SB_X_HINGE || jt->kind != SB_JK_HINGE || jt->state == SB_EXTEND || mirror_driven(body, jt))
+                pc |= q->pinned | (q->y <= q->radius + FX_MILLI(3));
         }
         while (ic + ip > 32767) { ic >>= 1; ip >>= 1; }
         sh8 = (ic + ip) > 0 ? div32_16(ip * 256, (int16_t)(ic + ip)) : 256;
         if (sh8 < jt->share_c8) sh8 = jt->share_c8;
-        if (nparent == 0 || body->points[pivot].pinned) sh8 = 256;
+        if (nparent == 0 || body->points[pivot].pinned || (SB_X_ARMS && is_arm(body, jt) && sh8 > SB_ARM_SH)) sh8 = (nparent == 0 || body->points[pivot].pinned) ? 256 : SB_ARM_SH;
         else if (pc) {
             sh8 = 0;
             /* Planted chain: the body above turns instead. A motor's

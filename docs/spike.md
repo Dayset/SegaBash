@@ -1657,3 +1657,13 @@ V17 look fixes: shoulder ball 38 to 28 and upper arm fill 32/30/28 to 28/27/26 (
 - **Preview:** with a joint set to contract or extend, planning flips the figure every 16 frames between the current pose and the pose that joint reaches after one turn. `sb_preview_pose` rotates the joint's child chain rigidly about the joint axis by the commanded travel (ang_rate x 5 steps, clamped to the goal): no simulation, no extra sprites, framing frozen while it shows. Neck and abs have no angle and show no preview. Host test `preview test` compares it with the motor: pec 0.06, shoulder 0.10, elbow 0.06 (8 steps), hip 0.13, knee 0.22 (8 steps) worst point error in world units. Elbow and knee start slower than their commanded rate, so at 5 steps they trail the preview.
 - **Torso 25 percent bigger:** chest 44 to 55, lumbar 34 to 42, pelvis 40 to 50, fills 40/36 to 50/45, pecs 34 to 42 with lateral 13 to 16, glutes 32 to 40 and wider.
 - **Neck:** ball 24 to 10, traps 26 to 16, and neck-based balls sort at most 8 behind the head, never in front of the face.
+
+## V17 stance and single-joint drives, pelvis, free camera
+
+Reported: moving an elbow, shoulder or knee made the whole fighter fly, as if weightless. Gravity is on (about 7.9 m/s2 effective: -178 / 36 truncates to -4 per substep, 19 percent light; rounding it to -5 gives 9.9 but the held stance then falls within 600 steps, so it stays at -4). The flight was joint reaction: a planted leg hinge turned the whole body above it about the knee, so one knee contract slid the pelvis 1.5 units and lifted both feet.
+
+- Leg hinges anchor the planted foot only when extending, when the other leg is driven alike (squat), or at a limit; driven alone, the shin swings and the foot lifts.
+- Arm joints give the torso only a quarter of their reaction (SB_ARM_SH 192; an arm is 20 percent of the point-mass table, a real one about 12). The jump lost its arm-swing push; its landing is now reported, not required.
+- Measured by sweeping every joint, both directions, five settle times, 90 steps each from the held stance (180 runs, "fall" = head under 1.0): v17 start 83 falls, now 47. Arms 25 to 11, knees 17 to 11. Leg extend (knee, ankle, hip), glute contract and shoulder extend still often topple: a straight held knee chatters at its limit, and the point-foot body has no ankle torque. A balance assist (torso column eased toward the support centre) was tried and did not help reliably. Next: a stance controller or a mass table closer to a human.
+- Pelvis 50 to 25, butt balls 40 to 20, lumbar-pelvis fill 45 to 28, the two neck balls 16 to 8.
+- Title menu item FREE CAM: no forced orbit; Left/Right turn, Mode/Z cycle angles (including top view), X zoom out, Y zoom in (0.4x to 1.3x).

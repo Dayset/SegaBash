@@ -96,7 +96,7 @@ typedef struct {
 #define O(p, d, fw, up, lt, c) { p, 0, d, 5, fw, up, lt, 0, c }
 static const draw_def draw_defs[DRAW_COUNT] = {
     J(SB_HEAD, 46, U), J(SB_NECK, 10, U), J(SB_CHEST, 55, U),
-    J(SB_LUMBAR, 42, U), J(SB_PELVIS, 50, L),
+    J(SB_LUMBAR, 42, U), J(SB_PELVIS, 25, L),
     J(SB_R_SHOULDER, 28, U), J(SB_R_ELBOW, 28, U), J(SB_R_HAND, 30, G),
     J(SB_L_SHOULDER, 28, U), J(SB_L_ELBOW, 28, U), J(SB_L_HAND, 30, G),
     J(SB_R_HIP, 34, L), J(SB_R_KNEE, 28, L),
@@ -104,10 +104,10 @@ static const draw_def draw_defs[DRAW_COUNT] = {
     J(SB_L_HIP, 34, L), J(SB_L_KNEE, 28, L),
     J(SB_L_ANKLE, 22, L), J(SB_L_FOOT, 28, G),
     /* torso fill, pecs, traps, glutes */
-    F(SB_CHEST, SB_LUMBAR, 4, 50, U), F(SB_LUMBAR, SB_PELVIS, 4, 45, L),
+    F(SB_CHEST, SB_LUMBAR, 4, 50, U), F(SB_LUMBAR, SB_PELVIS, 4, 28, L),
     O(SB_CHEST, 42, 3, -1, -16, U), O(SB_CHEST, 42, 3, -1, 16, U),
-    O(SB_NECK, 16, -1, -3, -9, U), O(SB_NECK, 16, -1, -3, 9, U),
-    O(SB_PELVIS, 40, -9, 1, -9, L), O(SB_PELVIS, 40, -9, 1, 9, L),
+    O(SB_NECK, 8, -1, -3, -7, U), O(SB_NECK, 8, -1, -3, 7, U),
+    O(SB_PELVIS, 20, -6, 1, -6, L), O(SB_PELVIS, 20, -6, 1, 6, L),
     /* arms: upper 28/27/26 biceps taper, forearm 26/24/22 */
     F(SB_R_SHOULDER, SB_R_ELBOW, 2, 28, U),
     F(SB_R_SHOULDER, SB_R_ELBOW, 4, 27, U),
@@ -324,6 +324,8 @@ static bool title = TRUE;    /* attract replay behind title */
 /* V15 options, set in the title menu: stats HUD (the old Y debug
  * HUD) and skeleton lines, both off by default. */
 static bool show_bones;
+static bool free_cam;       /* title: no forced orbit, X/Y zoom */
+static s16 cam_zoom = 256;  /* 8.8, free cam only */
 /* Planning frames the fighter right of the joint list. */
 #define VIEW_CX (title ? 160 : 226)
 #define VIEW_W  (title ? 304 : 180)
@@ -537,8 +539,9 @@ static void compute_proj(u16 interp, bool update_framing)
         target_h = (s16)divu(m16(title && !snap_framing ? 164 : 182, sc),
                              (u16)(max_y - min_y + marg));
         if (target_h < target) target = target_h;
-        if (target > 340) target = 340;
-        if (target < 128) target = 128;
+        target = (s16)(m16(target, cam_zoom) >> 8);
+        if (target > 540) target = 540;
+        if (target < 80) target = 80;
         mx = cam_cx + divs((s32)(((min_x + max_x) >> 1) - VIEW_CX) << 12, sc);
         my = cam_cy + divs((s32)(((min_y + max_y) >> 1) - 120) << 12, sc);
         if (snap_framing)
@@ -1412,13 +1415,13 @@ static void draw_joint_list(u16 sel_joint)
 /* V15 title menu, rows 22..24 right of the fighter: start, stats
  * and bones toggles. Up/Down pick, A/B/C toggle, Start or A on
  * START GAME begins. */
-#define MENU_ITEMS 3
+#define MENU_ITEMS 4
 static u16 menu_sel;
 static void draw_menu(void)
 {
-    static const char *item[MENU_ITEMS] = { "START GAME", "STATS", "BONES" };
-    bool val[MENU_ITEMS] = { FALSE, debug_hud, show_bones };
-    char buf[16];
+    static const char *item[MENU_ITEMS] = { "START GAME", "STATS", "BONES", "FREE CAM" };
+    bool val[MENU_ITEMS] = { FALSE, debug_hud, show_bones, free_cam };
+    char buf[20];
     u16 i;
     for (i = 0; i < MENU_ITEMS; i++)
     {
@@ -1426,12 +1429,12 @@ static void draw_menu(void)
         p = put_s(p, item[i]);
         if (i > 0)
         {
-            while (p < buf + 8) *p++ = ' ';
+            while (p < buf + 10) *p++ = ' ';
             p = put_s(p, val[i] ? "ON" : "OFF");
         }
         *p = 0;
         VDP_setTextPalette(i == menu_sel ? PAL1 : PAL0);
-        VDP_drawTextFill(buf, 27, 22 + i, 12);
+        VDP_drawTextFill(buf, 27, 22 + i, 13);
     }
     VDP_setTextPalette(PAL0);
 }
@@ -1489,7 +1492,7 @@ static void orbit_yaw(void)
 static void step_hook(void)
 {
     if (!title || vint_flush || vtimer == drawn_vt) return;
-    orbit_yaw();
+    if (!free_cam) orbit_yaw();
     draw_fighter(POSE_PREV, 0, FALSE);
     update_lines(TRUE);
     vint_flush = TRUE;
@@ -1631,7 +1634,13 @@ int main(bool hardReset)
             (pressed & (BUTTON_A | BUTTON_B | BUTTON_C)))
         {
             if (menu_sel == 1) debug_hud = !debug_hud;
-            else show_bones = !show_bones;
+            else if (menu_sel == 2) show_bones = !show_bones;
+            else
+            {
+                free_cam = !free_cam;
+                cam_zoom = 256;
+                orbit_base = cam_yaw - 2 * (u16)vtimer;
+            }
             draw_hud(sel, turn);
         }
         if (pressed & (BUTTON_MODE | BUTTON_Z))
@@ -1664,7 +1673,12 @@ int main(bool hardReset)
             }
             cam_preset = 255;
         }
-        if (title)
+        if (title && free_cam && (pad & (BUTTON_X | BUTTON_Y)))
+        {
+            s16 z = (s16)(cam_zoom + ((pad & BUTTON_Y) ? 3 : -3) * (s16)dt);
+            cam_zoom = z < 100 ? 100 : z > 330 ? 330 : z;
+        }
+        if (title && !free_cam)
         {
             orbit_yaw();
             cam_preset = 255;
