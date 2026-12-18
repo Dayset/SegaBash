@@ -6,7 +6,7 @@
 #include "sphere_tiles.h"
 #include "backdrop.h"
 
-/* One fighter. START advances a turn. Y or START+C opens the
+/* One fighter. START advances a turn. Y or A+B+C opens the
  * sequence menu. The title demo never records player commands. */
 #define BALL_TILE   TILE_USER_INDEX
 #define LINE_TILE   (BALL_TILE + SPHERE_TILE_COUNT)
@@ -156,7 +156,7 @@ static u16 worst_scanline;     /* single fighter worst */
 static u16 sprite_count;       /* sprites in last draw */
 static bool in_playback;
 static sb_sequence sequence;
-static bool replaying, sequence_menu, at_end, saved;
+static bool preparing, replaying, sequence_menu, at_end, saved;
 static u16 replay_pos, choice;
 static bool debug_hud;   /* Y toggles bench/profile HUD (v13) */
 static bool snap_framing;      /* benchmarks: framing target now */
@@ -341,6 +341,9 @@ static inline s32 m16(s16 a, s16 b)
     __asm__("muls.w %1, %0" : "+d"(r) : "d"(b) : "cc");
     return r;
 }
+
+#include "replay.h"
+static sb_replay movie;
 
 /* Lerp 1/8 toward a target, snapping the last unit. */
 static s16 ease8(s16 v, s16 to)
@@ -1169,7 +1172,7 @@ static void draw_hud_line(u16 line, u16 sel_joint, u16 turn)
             VDP_setTextPalette(PAL0);
             VDP_drawTextFill("UD JOINT A CONTRACT B EXTEND C HOLD",
                              1, 26, 38);
-            VDP_drawTextFill("LR VIEW  START STEP  Y/START+C MENU",
+            VDP_drawTextFill("LR VIEW  START STEP  A+B+C MENU",
                              1, 27, 38);
         }
         break;
@@ -1379,7 +1382,11 @@ int main(bool hardReset)
     u16 sel = SB_J_R_ELBOW;
     u16 frame = 0;
     u16 turn = 0;
-    u16 prev_pad = 0;
+    u16 prev_pad = 0, pending_button = 0;
+    const u16 abc = BUTTON_A | BUTTON_B | BUTTON_C;
+    bool wait_release = FALSE;
+    u16 recorded = 0, prep_left = 0;
+    u32 movie_start = 0;
     bool start_used_for_cam = FALSE;
     /* Attract basic moves showcase: punch, noobclap, kick,
      * shovel, suplex, shared table in src/attract.h, each move
@@ -1454,6 +1461,35 @@ int main(bool hardReset)
         last_vt = vtimer;
         if (dt > 8) dt = 8;
         prev_pad = pad;
+
+        /* Defer a joint edit until release: staggered A+B+C must
+         * never alter the pose before the third button arrives.
+         * Swallow the chord until all three buttons are up. */
+        if (wait_release)
+        {
+            pressed &= ~abc;
+            if (!(pad & abc)) wait_release = FALSE;
+        }
+        else if (!title && !sequence_menu && !replaying && !preparing && !play_steps_left)
+        {
+            if ((pad & abc) == abc || (pressed & BUTTON_Y))
+            {
+                pending_button = 0;
+                wait_release = TRUE;
+                pressed = BUTTON_Y;
+            }
+            else
+            {
+                if (!pending_button) pending_button = pressed & abc;
+                pressed &= ~abc;
+                if (pending_button && ((released & pending_button) ||
+                    (pressed & (BUTTON_START | BUTTON_UP | BUTTON_DOWN))))
+                {
+                    pressed = pending_button;
+                    pending_button = 0;
+                }
+            }
+        }
 
         /* Camera: Left/Right rotate, a tap is one 5.625 degree notch,
          * holding keeps turning about 63 degrees/s. Mode or Z cycles
@@ -1562,21 +1598,20 @@ int main(bool hardReset)
             if (released & BUTTON_START) start_used_for_cam = TRUE;
             pressed = 0;
         }
-        else if (!replaying && !play_steps_left &&
-                 ((pressed & BUTTON_Y) || ((pad & BUTTON_START) && (pressed & BUTTON_C))))
+        else if (!preparing && !replaying && !play_steps_left && (pressed & BUTTON_Y))
         {
             sequence_menu = TRUE;
             choice = sequence.count ? 0 : 1;
             draw_sequence_menu();
             pressed = 0;
         }
-        if (sequence_menu || replaying || play_steps_left)
+        if (sequence_menu || preparing || replaying || play_steps_left)
         {
             if (pad & BUTTON_START) start_used_for_cam = TRUE;
         }
         if (released & BUTTON_START)
         {
-            if (!title && !sequence_menu && !replaying && !play_steps_left && !start_used_for_cam && !restart)
+            if (!title && !sequence_menu && !preparing && !replaying && !play_steps_left && !start_used_for_cam && !restart)
             {
                 if (seq_commit(&sequence))
                 {
@@ -1598,12 +1633,23 @@ int main(bool hardReset)
 
         if (restart)
         {
+            bool from_title = title;
             title = sequence_menu = at_end = FALSE;
-            replaying = watch;
+            pending_button = 0;
             replay_pos = 0;
-            if (!watch) sequence.count = 0;
+            if (!watch || from_title)
+            {
+                reset_body();
+                replay_reset(&movie, &body);
+                recorded = 0;
+                if (!watch) sequence.count = 0;
+            }
+            /* Live edits are already applied. Only an unplayed final
+             * turn or a command-only SRAM load needs preparation. */
+            preparing = watch;
+            prep_left = watch && !from_title && recorded < sequence.count ? TURN_STEPS : 0;
+            if (prep_left) recorded = sequence.count;
             start_used_for_cam = (pad & BUTTON_START) != 0;
-            reset_body();
             snapshot_prev();
             turn = 0;
             in_playback = FALSE;
@@ -1621,8 +1667,14 @@ int main(bool hardReset)
             play_phase = 0;
             attract_move_shown = 255;
             draw_hud(sel, turn);
+            if (watch && (prep_left || recorded < sequence.count))
+            {
+                VDP_drawTextFill("PREPARING REPLAY", 1, 26, 38);
+                VDP_drawTextFill("CACHING POSES", 1, 27, 38);
+                SYS_doVBlankProcess();
+            }
         }
-        else if (!title && !sequence_menu && !replaying && play_steps_left == 0 && pressed)
+        else if (!title && !sequence_menu && !preparing && !replaying && play_steps_left == 0 && pressed)
         {
             bool hud = TRUE;
             int code = -1;
@@ -1689,48 +1741,104 @@ int main(bool hardReset)
             }
         }
 
-        /* Preserve the last interpolation frame at a replay boundary.
-         * The next turn starts without a planning pause. */
-        if (replaying && !play_steps_left && !play_phase)
+        if (preparing)
         {
-            if (replay_pos == sequence.count)
+            if (!prep_left && recorded < sequence.count)
             {
+                recorded = seq_next(&sequence, &body, recorded);
+                prep_left = TURN_STEPS;
+            }
+            if (prep_left)
+            {
+                if (prep_left == TURN_STEPS)
+                {
+                    char progress[40];
+                    sprintf(progress, "CACHING TURN %u", (unsigned)(movie.steps / TURN_STEPS + 1));
+                    VDP_drawTextFill(progress, 1, 27, 38);
+                }
+                sb_body_step(&body);
+                replay_append(&movie, &body);
+                --prep_left;
+                SYS_doVBlankProcess();
+                continue;
+            }
+
+            /* Boot benchmarks are finished. Reuse their body for the
+             * exact continuation state, including previous positions,
+             * motor targets and axes. Only the display copy changes. */
+            bench = body;
+            reset_body();
+            preparing = FALSE;
+            replaying = in_playback = TRUE;
+            pv_show = FALSE;
+            draw_joint_list(sel);
+            VDP_drawTextFill(saved ? "FINAL SAVED   REPLAY" : "RAM ONLY   REPLAY", 1, 26, 38);
+            VDP_drawTextFill("LEFT / RIGHT  ROTATE CAMERA", 1, 27, 38);
+            /* Start framed on guard even after a long translation. */
+            snap_framing = TRUE;
+            compute_proj(FRAMES_PER_STEP, TRUE);
+            snap_framing = FALSE;
+            movie_start = vtimer;
+        }
+
+        if (replaying)
+        {
+            u32 elapsed = vtimer - movie_start;
+            u16 duration = movie.steps * 2;
+            u16 tick = elapsed < duration ? (u16)elapsed : duration;
+            u16 current = tick / (TURN_STEPS * 2);
+            /* Follow VBlank time rather than slowing down when a draw
+             * misses a refresh. Commands update only the state icons. */
+            if (turn <= current && replay_pos < sequence.count)
+            {
+                u32 dirty = 0;
+                u16 j;
+                do
+                {
+                    while (replay_pos < sequence.count)
+                    {
+                        u8 code = sequence.code[replay_pos++];
+                        if (code == SEQ_END) break;
+                        if (code < SEQ_MOVE)
+                        {
+                            j = code >> 2;
+                            body.joints[j].state = code & 3;
+                            dirty |= 1UL << j;
+                        }
+                    }
+                    ++turn;
+                } while (turn <= current && replay_pos < sequence.count);
+                for (j = 0; dirty; ++j, dirty >>= 1)
+                    if (dirty & 1) draw_joint_row(j, sel);
+                draw_hud_line(0, sel, turn);
+                draw_hud_line(1, sel, turn);
+            }
+            sim_steps = tick >> 1;
+            turn_frame = sim_steps % TURN_STEPS;
+            prof_mark(PH_IN, &t_mark);
+            if (tick == duration)
+            {
+                body = bench;
+                snapshot_prev();
                 replaying = in_playback = FALSE;
                 sequence_menu = at_end = TRUE;
                 choice = 0;
+                turn_frame = TURN_STEPS;
+                plan_frames = 0;
                 draw_hud_line(0, sel, turn);
                 draw_sequence_menu();
             }
             else
-            {
-                u16 pos = replay_pos;
-                replay_pos = seq_next(&sequence, &body, replay_pos);
-                /* Redraw only edited rows between turns. */
-                while (pos < replay_pos)
-                {
-                    u8 code = sequence.code[pos++];
-                    if (code < SEQ_MOVE) draw_joint_row(code >> 2, sel);
-                }
-                play_steps_left = TURN_STEPS;
-                turn_frame = 0;
-                turn_start = vtimer;
-                in_playback = TRUE;
-                draw_hud_line(0, sel, turn);
-                draw_hud_line(1, sel, turn);
-                if (!turn)
-                {
-                    VDP_drawTextFill(saved ? "FINAL SAVED   REPLAY" : "RAM ONLY   REPLAY", 1, 26, 38);
-                    VDP_drawTextFill("LEFT / RIGHT  ROTATE CAMERA", 1, 27, 38);
-                }
-            }
+                replay_sample(&movie, tick, &body);
+            draw_fighter(FRAMES_PER_STEP, sel, FALSE);
         }
-
-        if (play_steps_left > 0 || (replaying && play_phase))
+        else if (play_steps_left > 0)
         {
             if (play_phase == 0)
             {
                 snapshot_prev();
                 sb_body_step(&body);
+                if (!title) replay_append(&movie, &body);
                 while (vint_flush) ;  /* hook frame not sent yet */
                 sim_steps++;
                 play_steps_left--;
@@ -1739,7 +1847,7 @@ int main(bool hardReset)
                 {
                     turn++;
                     plan_frames = 0;
-                    in_playback = replaying;
+                    in_playback = FALSE;
                     if (title)
                     {
                         demo_turn++;
@@ -1761,11 +1869,9 @@ int main(bool hardReset)
                     {
                         turn_frames = (u16)(vtimer - turn_start);
                         draw_hud_line(1, sel, turn);
-                        if (!replaying)
-                        {
-                            draw_hud_line(0, sel, turn);
-                            draw_hud_line(5, sel, turn);
-                        }
+                        recorded = sequence.count;
+                        draw_hud_line(0, sel, turn);
+                        draw_hud_line(5, sel, turn);
                     }
                 }
             }
@@ -1787,13 +1893,13 @@ int main(bool hardReset)
          * same VBlank: lines never lag or lead the balls. While the
          * planning camera moves, and in attract, the layer is off;
          * in playback it follows every interpolated frame. */
-        if (update_lines(play_steps_left == 0 || title) &&
+        if (update_lines(play_steps_left == 0 || title) && !replaying &&
             (frame % 30) == 0)
             count_scanlines();   /* debug stat, only on still frames */
         prof_mark(PH_LN, &t_mark);
 
         match_frames += dt;
-        if (play_steps_left == 0) plan_frames += dt;
+        if (!replaying && play_steps_left == 0) plan_frames += dt;
         if (vtimer - fps_mark >= 60)
         {
             fps_mark = vtimer;

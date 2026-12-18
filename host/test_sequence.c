@@ -22,6 +22,51 @@ static void SRAM_writeByte(uint32_t address, uint8_t value)
 
 #include "sequence.h"
 
+static int16_t fx8(fx v) { return (int16_t)(v >> 8); }
+static int32_t m16(int16_t a, int16_t b) { return (int32_t)a * b; }
+static uint16_t divu(uint32_t a, uint16_t b) { return (uint16_t)(a / b); }
+#include "replay.h"
+
+static void test_cache(void)
+{
+    static sb_replay movie;
+    sb_body b = {0}, view = {0};
+    uint16_t i, tick;
+    sb_body_init(&b);
+    replay_reset(&movie, &b);
+    assert(sizeof movie < 16384);
+    for (i = 1; i <= SEQ_CAP * SEQ_STEPS; ++i) {
+        /* Linear motion must survive every compaction and partial tail. */
+        b.points[SB_HEAD].x = ((int32_t)i - 2000) * 256;
+        replay_append(&movie, &b);
+        replay_sample(&movie, i * 2, &view);
+        assert(view.points[SB_HEAD].x == b.points[SB_HEAD].x);
+        if (i == 1) {
+            replay_sample(&movie, 1, &view);
+            assert(view.points[SB_HEAD].x ==
+                   ((int32_t)movie.pose[0].xyz[SB_HEAD][0] - 1999) * 128);
+        }
+    }
+    for (tick = 128; tick <= SEQ_CAP * SEQ_STEPS * 2; tick++) {
+        replay_sample(&movie, tick, &view);
+        assert(view.points[SB_HEAD].x == ((int32_t)tick - 4000) * 128);
+    }
+    replay_reset(&movie, &b);
+    for (i = 0; i < 125; ++i) {
+        int j;
+        if (i % 5 == 0)
+            sb_body_set_joint_state(&b, SB_J_L_ELBOW, i % 2 ? SB_CONTRACT : SB_EXTEND);
+        sb_body_step(&b);
+        replay_append(&movie, &b);
+        replay_sample(&movie, 2 * (i + 1), &view);
+        for (j = 0; j < SB_POINT_COUNT; ++j) {
+            assert((view.points[j].x >> 8) == (b.points[j].x >> 8));
+            assert((view.points[j].y >> 8) == (b.points[j].y >> 8));
+            assert((view.points[j].z >> 8) == (b.points[j].z >> 8));
+        }
+    }
+}
+
 static void advance(sb_body *b)
 {
     int i;
@@ -78,6 +123,7 @@ int main(void)
     assert(seq_commit(&record) && !seq_commit(&record));
     assert(seq_finish(&record) && seq_save(&record));
     assert(seq_read(seq_latest(), &copy) && copy.count == SEQ_CAP);
-    puts("Joint order, replay hashes, SRAM recovery and capacity passed");
+    test_cache();
+    puts("Pose cache, joint order, replay hashes, SRAM recovery and capacity passed");
     return 0;
 }
