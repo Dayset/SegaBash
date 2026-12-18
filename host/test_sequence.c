@@ -39,17 +39,16 @@ static void test_cache(void)
         /* Linear motion must survive every compaction and partial tail. */
         b.points[SB_HEAD].x = ((int32_t)i - 2000) * 256;
         replay_append(&movie, &b);
-        replay_sample(&movie, i * 2, &view);
+        replay_sample(&movie, i, &view);
         assert(view.points[SB_HEAD].x == b.points[SB_HEAD].x);
         if (i == 1) {
-            replay_sample(&movie, 1, &view);
-            assert(view.points[SB_HEAD].x ==
-                   ((int32_t)movie.pose[0].xyz[SB_HEAD][0] - 1999) * 128);
+            replay_sample(&movie, 0, &view);
+            assert(fx8(view.points[SB_HEAD].x) == movie.pose[0].xyz[SB_HEAD][0]);
         }
     }
-    for (tick = 128; tick <= SEQ_CAP * SEQ_STEPS * 2; tick++) {
+    for (tick = 128; tick <= SEQ_CAP * SEQ_STEPS; tick++) {
         replay_sample(&movie, tick, &view);
-        assert(view.points[SB_HEAD].x == ((int32_t)tick - 4000) * 128);
+        assert(view.points[SB_HEAD].x == ((int32_t)tick - 2000) * 256);
     }
     replay_reset(&movie, &b);
     for (i = 0; i < 125; ++i) {
@@ -58,7 +57,7 @@ static void test_cache(void)
             sb_body_set_joint_state(&b, SB_J_L_ELBOW, i % 2 ? SB_CONTRACT : SB_EXTEND);
         sb_body_step(&b);
         replay_append(&movie, &b);
-        replay_sample(&movie, 2 * (i + 1), &view);
+        replay_sample(&movie, i + 1, &view);
         for (j = 0; j < SB_POINT_COUNT; ++j) {
             assert((view.points[j].x >> 8) == (b.points[j].x >> 8));
             assert((view.points[j].y >> 8) == (b.points[j].y >> 8));

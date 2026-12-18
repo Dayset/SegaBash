@@ -22,7 +22,7 @@ typedef struct {
 static Pose pose, next;
 static const Basis identity = {{{4096,0,0},{0,4096,0},{0,0,4096}}};
 static const V half[BOX_COUNT] = {
-    {94,78,161}, {76,68,97}, {113,206,174}, {96,108,96},
+    {94,78,161}, {76,68,97}, {106,176,174}, {96,108,96},
     {55,85,54}, {47,164,46}, {61,66,57},
     {55,85,54}, {47,164,46}, {61,66,57},
     {68,185,67}, {56,169,54}, {119,56,61},
@@ -32,8 +32,8 @@ static const V half[BOX_COUNT] = {
 static const I mass[BOX_COUNT] = {18,10,26,10, 4,3,2,4,3,2, 12,8,3,12,8,3};
 typedef struct { I min, max, guard, rate; } Range;
 static const Range range[SB_JOINT_COUNT] = {
-    {-35,50,0,4}, {-28,56,0,4},
-#define ARM { -48,95,12,7 }, {-70,118,19,6}, {0,145,79,8}, {-60,70,10,6}
+    {-35,50,0,4}, {-28,110,0,5},
+#define ARM { -48,95,12,7 }, {-70,180,19,7}, {0,145,79,8}, {-60,70,10,6}
     ARM, ARM,
 #undef ARM
 #define LEG {-9,75,1,5}, {-40,120,5,6}, {0,150,11,7}, {-36,40,6,5}
@@ -115,12 +115,19 @@ static void build(Pose *p,const I *a)
     hinge(p,&root,o,BOX_PITCH,2,1,a[BOX_PITCH],0xffff);
     p->pt[SB_PELVIS]=o;
     place(p,BOX_PELVIS,root,o);
-    j=p->pt[SB_LUMBAR]=offset(o,&root,32,154,0);
-    place(p,BOX_ABDOMEN,root,offset(o,&root,16,91,0));
+    /* Share forward flexion across the lower trunk and chest.
+     * The chest angle is absolute relative to the pelvis. */
+    I bend=a[SB_J_ABS]>0 ? a[SB_J_ABS]*2/5 : 0;
+    r=root;
+    rotate(&r,2,-bend);
+    j=p->pt[SB_LUMBAR]=offset(o,&r,32,154,0);
+    place(p,BOX_ABDOMEN,r,offset(o,&r,16,91,0));
     chest=root;
-    hinge(p,&chest,j,SB_J_ABS,2,-1,a[SB_J_ABS],0x03fc);
+    /* For a 40/60 split the upper body's effective pivot lies
+     * 60% of the way from the pelvis to the lumbar anchor. */
+    hinge(p,&chest,bend ? scale(j,2458) : j,SB_J_ABS,2,-1,a[SB_J_ABS],0x03fc);
     p->pt[SB_CHEST]=offset(j,&chest,51,301,0);
-    place(p,BOX_CHEST,chest,offset(j,&chest,41,234,0));
+    place(p,BOX_CHEST,chest,offset(j,&chest,41,264,0));
     j=p->pt[SB_NECK]=offset(j,&chest,32,494,0);
     r=chest;
     hinge(p,&r,j,SB_J_NECK,2,-1,a[SB_J_NECK],8);
@@ -131,8 +138,14 @@ static void build(Pose *p,const I *a)
         int pt=SB_R_SHOULDER+4*side, k=SB_J_R_PEC+4*side;
         j=p->pt[pt]=offset(p->pt[SB_CHEST],&chest,-19,65,s*224);
         r=chest;
-        hinge(p,&r,j,k,1,s,a[k],7u<<id);
-        rotate(&r,0,-s*14*16);
+        /* Blend out the guard's inward yaw as the arms lift.
+         * Explicit pec adduction still brings the hands together. */
+        I lift=clamp(a[k+1]-20*16,0,60*16);
+        I yaw=a[k]-mul(range[k].guard*16,lift)/(60*16);
+        hinge(p,&r,j,k,1,s,yaw,7u<<id);
+        /* Clear the ribs in guard, then unwind the arm splay
+         * before the extended arm reaches vertical. */
+        rotate(&r,0,-s*clamp((180*16-a[k+1])/6,0,14*16));
         hinge(p,&r,j,k+1,2,1,a[k+1],7u<<id);
         place(p,id,r,offset(j,&r,0,-94,0));
         j=p->pt[pt+1]=offset(j,&r,0,-188,0);
@@ -371,6 +384,24 @@ static V grip(void)
     return n?v(dx/n,0,dz/n):v(0,0,0);
 }
 
+/* Convert loaded knee travel to a bounded takeoff speed. Each planted
+ * foot contributes separately, so kicking a free leg adds no impulse.
+ * A straight knee or a stalled motor contributes nothing. */
+static fx leg_drive(const sb_body *b,const sb_box_motion *m,const I *old)
+{
+    int side;
+    fx drive=0;
+    for(side=0;side<2;side++) {
+        int foot=BOX_R_FOOT+3*side, knee=SB_J_R_KNEE+4*side;
+        if((pose.support & (1u<<foot)) && b->joints[knee].state==SB_EXTEND &&
+           m->speed[knee]<0) {
+            I bend=clamp(old[knee]-20*16,0,70*16);
+            drive+=mul(bend,2); /* up to 2240 Q16 units per foot */
+        }
+    }
+    return drive;
+}
+
 void sb_boxes_step(sb_body *b,sb_box_motion *m)
 {
     int i,changed=0, active=0, grounded;
@@ -434,7 +465,12 @@ void sb_boxes_step(sb_body *b,sb_box_motion *m)
         m->vy=0;
         if(grounded && active) {
             fx rise=floor_y-root->y+(fx)(next.com.y-pose.com.y)*64;
-            if(rise>FX_MILLI(8)) m->vy=rise>FX_MILLI(44)?FX_MILLI(44):rise;
+            fx drive=leg_drive(b,m,old);
+            if(rise>FX_MILLI(8) || (rise>0 && drive)) {
+                fx cap=drive ? FX_MILLI(82) : FX_MILLI(44);
+                m->vy=rise+drive;
+                if(m->vy>cap) m->vy=cap;
+            }
         }
         y=floor_y;
         contacts(&next);

@@ -1783,9 +1783,10 @@ int main(bool hardReset)
         if (replaying)
         {
             u32 elapsed = vtimer - movie_start;
-            u16 duration = movie.steps * 2;
+            /* One cached step per refresh. Live turns keep their own cadence. */
+            u16 duration = movie.steps;
             u16 tick = elapsed < duration ? (u16)elapsed : duration;
-            u16 current = tick / (TURN_STEPS * 2);
+            u16 current = tick / TURN_STEPS;
             /* Follow VBlank time rather than slowing down when a draw
              * misses a refresh. Commands update only the state icons. */
             if (turn <= current && replay_pos < sequence.count)
@@ -1812,7 +1813,7 @@ int main(bool hardReset)
                 draw_hud_line(0, sel, turn);
                 draw_hud_line(1, sel, turn);
             }
-            sim_steps = tick >> 1;
+            sim_steps = tick;
             turn_frame = sim_steps % TURN_STEPS;
             prof_mark(PH_IN, &t_mark);
             if (tick == duration)
