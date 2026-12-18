@@ -1,4 +1,5 @@
 #include <assert.h>
+#include <stdlib.h>
 #include <stdio.h>
 #include <math.h>
 #include "boxes.h"
@@ -144,7 +145,53 @@ static void jump(void)
         assert(motion.vy <= FX_MILLI(82));
     }
     assert(peak > FX_MILLI(800) && peak < FX_MILLI(1300));
-    assert(motion.supported);
+    /* The landing can rock from toes to heels before settling. */
+    run(300);
+    assert(motion.supported && motion.asleep);
+}
+
+static void flip(int forward)
+{
+    int i, side, spin = 0, inverted = 0;
+    sb_boxes_init(&body, &motion);
+    for (side = 0; side < 2; side++) {
+        int leg = 4*side;
+        assert(body.points[SB_R_ANKLE+leg].y - body.points[SB_R_FOOT+leg].y < FX_MILLI(30));
+        sb_body_set_joint_state(&body, SB_J_R_KNEE+leg, SB_CONTRACT);
+        if (!forward) sb_body_set_joint_state(&body, SB_J_R_HIP+leg, SB_CONTRACT);
+    }
+    sb_body_set_joint_state(&body, SB_J_ABS, forward ? SB_CONTRACT : SB_EXTEND);
+    run(forward ? 15 : 10);
+    for (side = 0; side < 2; side++) {
+        int leg = 4*side;
+        sb_body_set_joint_state(&body, SB_J_R_KNEE+leg, SB_EXTEND);
+        sb_body_set_joint_state(&body, SB_J_R_HIP+leg, SB_EXTEND);
+        if (forward) sb_body_set_joint_state(&body, SB_J_R_ANKLE+leg, SB_EXTEND);
+    }
+    for (i = 0; i < 120; i++) {
+        run(1);
+        assert(abs(motion.speed[BOX_PITCH]) <= 128);
+        spin += motion.speed[BOX_PITCH];
+        if (body.points[SB_HEAD].y < body.points[SB_PELVIS].y) inverted = 1;
+    }
+    assert(inverted);
+    assert(forward ? spin < -180*16 : spin > 360*16);
+}
+
+static void rotation_seam(void)
+{
+    int axis, dir;
+    for (axis = BOX_ROLL; axis <= BOX_PITCH; axis++) {
+        for (dir = -1; dir <= 1; dir += 2) {
+            sb_boxes_init(&body, &motion);
+            sb_body_translate(&body, 0, 3*FX_ONE, 0);
+            motion.angle[axis] = dir*179*16;
+            motion.speed[axis] = dir*2*16;
+            run(1);
+            assert(motion.angle[axis] == -dir*179*16);
+            assert(motion.speed[axis] == dir*2*16);
+        }
+    }
 }
 
 int main(void)
@@ -173,6 +220,9 @@ int main(void)
     }
     reach();
     jump();
+    rotation_seam();
+    flip(0);
+    flip(1);
     release_after_motion();
     hash = demo();
     assert(hash == demo());

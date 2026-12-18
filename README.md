@@ -31,6 +31,10 @@ Try these moves from guard, keeping the other joints held.
 - Contract both hips and knees for two turns, then extend all four
   joints. Each planted foot contributes to takeoff according to knee
   bend. A free leg cannot add lift in midair.
+- For a backflip, extend ABS while contracting both hips and knees
+  for two turns. Keep ABS extended and extend both hips and knees.
+  Advance through the jump. Pitch and roll can cross upside down
+  without stopping at 180 degrees.
 
 Run `make -C host test` for both solvers. The box tests include 100
 repeatable move sequences followed by full relaxation.
@@ -39,10 +43,14 @@ repeatable move sequences followed by full relaxation.
 
 The current fighter draws 27 shaded balls. All 21 landmarks remain,
 with one midpoint on each forearm, thigh and shin. The selection ring,
-eyes, belt and shadow bring the maximum to 31 sprites. The older captures
+eyes and shadow bring the maximum to 30 sprites. The older captures
 below show the earlier artwork.
 
-- Up/Down selects a joint. Right and left are adjacent for each pair,
+The floor uses half-metre ticks and metre crosses. Gold marks the world
+origin. DIST measures horizontal displacement of the pelvis from guard.
+HIP HEIGHT measures pelvis height above the floor, including in replay.
+
+- Tap Up/Down to move one row or hold to repeat through joints and menus. Right and left are adjacent for each pair,
   including HIP R, HIP L, KNEE R and KNEE L. Release A to contract, B to extend
   or C to toggle hold/relax. Left/Right rotates the view. Mode/Z cycles views
   or hold Start and tap Left/Right. X applies the debug translation.
@@ -58,8 +66,9 @@ below show the earlier artwork.
   sequences progressively double the sample spacing and keep both ends.
   With no pending edits it ends on the last played turn. To finish on
   an unchanged pose, play a turn before opening the menu.
-- At the end choose Replay Again, Continue from the final pose or New
-  Sequence. Continue restores the full solver state. Starting over leaves
+- Playback loops at the current camera angle. Rotate with Left/Right.
+  Press B, Y or A+B+C to open the replay menu. Choose Replay Again,
+  Continue from the final pose or New Sequence. Continue restores the full solver state. Starting over leaves
   the last SRAM save intact until the next Finish & Play. Select Play Final
   on the title screen after restart. Loading rebuilds the cache once from
   SRAM commands. Replay Again reuses it. Camera rotation stays available.
