@@ -13,7 +13,7 @@ rpl_run: ../src/physics.c ../src/physics.h rpl_run.c
 test_fixed: ../src/physics.c ../src/physics.h test_fixed.c
 	$(CC) $(CFLAGS) -o $@ ../src/physics.c test_fixed.c -lm
 
-test_sequence: ../src/physics.c ../src/physics.h ../src/sequence.h test_sequence.c
+test_sequence: ../src/physics.c ../src/physics.h ../src/sequence.h ../src/replay.h test_sequence.c
 	$(CC) $(CFLAGS) -o $@ ../src/physics.c test_sequence.c -lm
 
 test: test_physics test_fixed test_sequence

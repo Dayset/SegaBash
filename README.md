@@ -18,18 +18,26 @@ eyes, belt and shadow bring the maximum to 31 sprites. The older captures
 below show the earlier artwork.
 
 - Up/Down selects a joint. Right and left are adjacent for each pair,
-  including HIP R, HIP L, KNEE R and KNEE L. A contracts, B extends and
-  C toggles hold/relax. Left/Right rotates the view. Mode/Z cycles views
+  including HIP R, HIP L, KNEE R and KNEE L. Release A to contract, B to extend
+  or C to toggle hold/relax. Left/Right rotates the view. Mode/Z cycles views
   or hold Start and tap Left/Right. X applies the debug translation.
-- Tap Start to play five steps. Open the sequence menu with Y or hold
-  Start and tap C. Choose with Up/Down, confirm with A or return with B.
+- Tap Start to play five steps. Open the sequence menu with **A+B+C** or Y.
+  Release all three buttons before selecting an option. Choose with
+  Up/Down, confirm with A or return with B.
 - **Finish & Play** commits any pending edits as one last five-step turn,
   saves the final and replays all turns from guard without planning pauses.
+  Live play caches each step's coordinates. Playback interpolates on the
+  display clock, targeting 60 Hz on NTSC and 50 Hz on PAL with two refreshes
+  per step. Missed refreshes skip display samples. Physics is idle during
+  playback. The 16 KiB cache holds 128 steps at full resolution. Longer
+  sequences progressively double the sample spacing and keep both ends.
   With no pending edits it ends on the last played turn. To finish on
   an unchanged pose, play a turn before opening the menu.
 - At the end choose Replay Again, Continue from the final pose or New
-  Sequence. Starting over leaves the last SRAM save intact until the
-  next Finish & Play. Select Play Final on the title screen after restart.
+  Sequence. Continue restores the full solver state. Starting over leaves
+  the last SRAM save intact until the next Finish & Play. Select Play Final
+  on the title screen after restart. Loading rebuilds the cache once from
+  SRAM commands. Replay Again reuses it. Camera rotation stays available.
 - Each joint edit, X press and turn boundary takes one byte of the
   1,024-byte recording. One byte is reserved to finish the current turn.
   At capacity the menu opens instead of losing an input silently.
