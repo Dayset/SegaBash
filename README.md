@@ -10,34 +10,62 @@ each joint (contract, extend, hold, relax), then a fixed number of
 frames plays out under physics. Single-fighter sandbox for now:
 plan a move, watch it play out, plan the next.
 
-## Experimental box physics
+## Physics
 
-This branch starts from PR #14. The visible balls follow 16 oriented
-boxes. The head, chest, abdomen and pelvis have one box each. Each arm
-and leg has three. Forward ABS flexion is shared between the abdomen
-and chest, reaching 110 degrees relative to the pelvis. Shared anchors keep limb lengths fixed. Relaxing
-every joint lets gravity fold the warrior to the floor. Once supported
-and settled, it sleeps until a command changes or it is lifted.
+The visible balls follow 16 oriented boxes: head, chest, abdomen and
+pelvis, plus three for each arm and leg. ABS flexion is shared between
+the abdomen and chest. `src/boxes.c` solves the whole figure as one body
+whose shape the joints change.
 
-The solver approximates rotational inertia per hinge. It supports root
-pitch and roll, uses static floor grip and limits joint travel on
-self-contact. A blocked movement can stop short of its target. A saved
-command sequence can produce different poses on PR #14 and this branch.
-Try these moves from guard, keeping the other joints held.
+- **Weight:** each box has a human share of the body mass and its own
+  inertia. The centre of mass is worked out from the pose every step.
+  Standing in guard it sits just below the navel, about 55% of the way
+  up. A deep fold or a pike moves it outside the body. Once it passes
+  the edge of the feet the warrior tips over.
+- **Momentum:** speed and spin carry on until something stops them. In
+  the air angular momentum is kept, so tucking the limbs spins the
+  warrior faster and opening out slows the spin. Swinging one limb
+  turns the rest of the body the other way.
+- **Ground:** up to eight floor contacts push back with friction equal
+  to the load on them. A planted foot holds while the leg drives the
+  hips over it, and slips when pushed harder than its load allows.
+- **Muscles:** every joint has a top speed and a torque limit, so a
+  loaded knee opens much slower than a free one.
+- **Air:** still air presses equally from all sides, so its pressure
+  cancels out. What remains is drag, read from a 64-entry table by
+  speed and scaled by how spread out the body is. It is about four
+  times real air, to make it noticeable.
 
-- Contract ABS for five turns to fold forward past 90 degrees.
-- Contract both shoulders and extend both elbows for five turns to
-  reach straight overhead with the hands.
-- Contract both hips and knees for two turns, then extend all four
-  joints. Each planted foot contributes to takeoff according to knee
-  bend. A free leg cannot add lift in midair.
-- For a backflip, extend ABS while contracting both hips and knees
-  for two turns. Keep ABS extended and extend both hips and knees.
-  Advance through the jump. Pitch and roll can cross upside down
-  without stopping at 180 degrees.
+Relaxing every joint lets the warrior collapse and settle, then sleep
+until a command changes. Arms and legs stop on contact with the body,
+so a blocked movement can end short of its target.
 
-Run `make -C host test` for both solvers. The box tests include 100
-repeatable move sequences followed by full relaxation.
+Try these from guard. Joints not named stay on hold, and one turn is
+five steps.
+
+| Move | Turns | Commands |
+| --- | --- | --- |
+| Stride, about 1 m | 2 | Contract GLUTE R |
+| | 6 | Hold GLUTE R, extend HIP R, contract HIP L |
+| | | Hold everything |
+| Step forward, about 0.5 m | 1 | Contract ANKLE R and HIP L |
+| | 1 | Hold HIP L |
+| | 3 | Extend HIP R and ANKLE R |
+| | | Hold everything |
+| Step back, about 0.35 m | 1 | Extend GLUTE L |
+| | 3 | Hold GLUTE L |
+| | 1 | Contract HIP R, extend ANKLE R and HIP L |
+| | | Hold everything |
+| Jump, about 0.7 m | 4 | Contract ABS, both HIPS, KNEES and ANKLES |
+| | | Extend all of them |
+| Flip | 3 | Contract ABS, both KNEES and ANKLES |
+| | 2 | Extend both HIPS |
+| | 3 | Extend both KNEES |
+| | 4 | Contract both HIPS and KNEES |
+
+Run `make -C host test` for the box solver and the older point solver.
+A sequence saved with an earlier ROM plays out differently here, because
+the save holds commands, not poses.
 
 ## Warrior and sequence controls
 
@@ -52,8 +80,10 @@ HIP HEIGHT measures pelvis height above the floor, including in replay.
 
 - Tap Up/Down to move one row or hold to repeat through joints and menus. Right and left are adjacent for each pair,
   including HIP R, HIP L, KNEE R and KNEE L. Release A to contract, B to extend
-  or C to toggle hold/relax. Left/Right rotates the view. Mode/Z cycles views
-  or hold Start and tap Left/Right. X applies the debug translation.
+  or C to toggle hold/relax. Left/Right jumps between the upper body
+  (row 1) and the lower body (row 11). Hold B and use the D-pad to turn
+  and tilt the view. Mode/Z cycles views or hold Start and tap Left/Right.
+  X applies the debug translation.
 - Tap Start to play five steps. Open the sequence menu with **A+B+C** or Y.
   Release all three buttons before selecting an option. Choose with
   Up/Down, confirm with A or return with B.
@@ -66,8 +96,8 @@ HIP HEIGHT measures pelvis height above the floor, including in replay.
   sequences progressively double the sample spacing and keep both ends.
   With no pending edits it ends on the last played turn. To finish on
   an unchanged pose, play a turn before opening the menu.
-- Playback loops at the current camera angle. Rotate with Left/Right.
-  Press B, Y or A+B+C to open the replay menu. Choose Replay Again,
+- Playback loops at the current camera angle. Rotate with Left/Right,
+  or hold B and use the D-pad. Tap B, Y or A+B+C to open the replay menu. Choose Replay Again,
   Continue from the final pose or New Sequence. Continue restores the full solver state. Starting over leaves
   the last SRAM save intact until the next Finish & Play. Select Play Final
   on the title screen after restart. Loading rebuilds the cache once from

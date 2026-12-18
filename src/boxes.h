@@ -9,13 +9,30 @@ enum { BOX_PELVIS, BOX_ABDOMEN, BOX_CHEST, BOX_HEAD,
        BOX_L_UPPER, BOX_L_FORE, BOX_L_HAND,
        BOX_R_THIGH, BOX_R_SHIN, BOX_R_FOOT,
        BOX_L_THIGH, BOX_L_SHIN, BOX_L_FOOT, BOX_COUNT };
-enum { BOX_ROLL = SB_JOINT_COUNT, BOX_PITCH, BOX_DOF };
+#define BOX_DEG 64        /* joint angle units per degree */
+#define BOX_CONTACTS 8
+
+/* One loaded floor corner and the push it gave in the last tick:
+ * world axes, Q16 m/tick per unit of body mass, so 178 vertically
+ * carries the whole body. */
 typedef struct {
-    int16_t angle[BOX_DOF], speed[BOX_DOF]; /* 1/16 degree per tick */
-    fx vy, rest_y;
+    int16_t push[3];
+    uint8_t box, corner;
+} sb_box_contact;
+
+typedef struct {
+    int16_t angle[SB_JOINT_COUNT], speed[SB_JOINT_COUNT]; /* BOX_DEG, per tick */
+    int32_t turn[4];      /* root orientation, quaternion w x y z, Q30 */
+    int16_t vel[3];       /* mass centre, world, Q16 m/tick */
+    int16_t spin[3];      /* angular momentum about the mass centre,
+                             world, per unit mass, Q18 m^2/tick */
+    int16_t gap;          /* lowest corner above the floor, 1/4096 m */
+    sb_box_contact contact[BOX_CONTACTS];
+    fx rest_y;
     uint16_t quiet;
-    uint8_t asleep, supported;
+    uint8_t contacts, asleep, supported;
     uint8_t last[SB_JOINT_COUNT];
+    uint8_t jam[SB_JOINT_COUNT]; /* stopped by the body in the last tick */
 } sb_box_motion;
 
 void sb_boxes_init(sb_body *body, sb_box_motion *motion);
@@ -24,4 +41,6 @@ int sb_boxes_preview(const sb_body *body, const sb_box_motion *motion,
                      int joint, fx out[][3]);
 /* Lowest corner, in world coordinates. */
 fx sb_boxes_bottom(const sb_body *body, const sb_box_motion *motion);
+/* Mass centre, in world coordinates. */
+void sb_boxes_com(const sb_body *body, const sb_box_motion *motion, fx out[3]);
 #endif

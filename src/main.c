@@ -213,12 +213,14 @@ static u32 plan_frames;      /* VBlank frames planning this turn */
  * toward cam_yaw_t every frame, so taps, holds and presets all move
  * smoothly; the attract orbit sets it from the clock (orbit_yaw).
  * v3..v9 used 64 steps advanced every 6th (hold) or 8th (orbit)
- * loop, so the view moved a few times a second. Pitch preset 0
- * normal, 1 high. */
+ * loop, so the view moved a few times a second. Pitch runs from 0
+ * (level) to CAM_HIGH and eases the same way. */
 #define YAW_MASK 1023
 static u16 cam_yaw = 64;     /* 22.5 degrees, angled default */
 static u16 cam_yaw_t = 64;
+#define CAM_HIGH 16
 static u8 cam_pitch = 0;
+static u8 cam_pitch_t = 0;
 static u8 cam_preset = 1;    /* index into preset table, 255 custom */
 /* Auto-framing: scale 8.8 (256 = 1.0), clamped 0.5..1.33 (v10), smoothed
  * with 4 extra bits (scale_q >> 4 = scale); center in 1/16 px. The
@@ -276,7 +278,7 @@ static s16 yaw_sin(u16 a)
 }
 static const struct { u16 yaw; u8 pitch; const char *name; } cam_presets[5] = {
     { 0, 0, "side" }, { 64, 0, "angled" }, { 256, 0, "front" },
-    { 960, 0, "angled2" }, { 64, 1, "high" }
+    { 960, 0, "angled2" }, { 64, CAM_HIGH, "high" }
 };
 
 /* Skeleton line layer state. Pool tiles are allocated per redraw to
@@ -369,8 +371,8 @@ static void compute_proj(u16 interp, bool update_framing)
     u16 i;
     s16 c = yaw_sin(cam_yaw + 256);
     s16 sn = yaw_sin(cam_yaw);
-    s16 y_scale = cam_pitch ? 52 : 88;
-    s16 d_scale = cam_pitch ? 44 : 20;
+    s16 y_scale = 88 - ((36 * cam_pitch) >> 4);
+    s16 d_scale = 20 + ((24 * cam_pitch) >> 4);
     s16 sc = cam_scale;
     /* sx = (x8*ax + z8*az) >> 16 + kx, sy = (x8*yx + y8*yy + z8*yz)
      * >> 16 + ky, rz = (z8*c - x8*sn) >> 14. */
@@ -433,6 +435,7 @@ static void compute_proj(u16 interp, bool update_framing)
          * back to unzoomed 1/16 px. divu/divs are the 68000
          * 32/16 divides. */
         static u16 last_yaw;
+        static u8 last_pitch;
         s16 target, target_h, mx, my;
         s16 q = cam_scale_q, ocx = cam_cx, ocy = cam_cy;
         s16 top = shadow_y - (s16)(m16(136 << 4, sc) >> 12);
@@ -468,8 +471,10 @@ static void compute_proj(u16 interp, bool update_framing)
         }
         cam_scale = cam_scale_q >> 4;
         view_moving = q != cam_scale_q || ocx != cam_cx ||
-                      ocy != cam_cy || last_yaw != cam_yaw;
+                      ocy != cam_cy || last_yaw != cam_yaw ||
+                      last_pitch != cam_pitch;
         last_yaw = cam_yaw;
+        last_pitch = cam_pitch;
     }
 }
 
@@ -701,6 +706,7 @@ static void bench_physics(void)
     if ((++bench_count & 31) == 0) {
         bench = body;
         bench_motion = motion;
+        sb_body_set_all_joint_states(&bench, SB_CONTRACT);
     }
 }
 static void bench_proj(void) { compute_proj(FRAMES_PER_STEP, TRUE); }
@@ -728,6 +734,8 @@ static void run_benchmarks(void)
 {
     bench = body;
     bench_motion = motion;
+    /* Every motor running: a held pose costs next to nothing. */
+    sb_body_set_all_joint_states(&bench, SB_CONTRACT);
     SYS_setVIntCallback(vint_cb);
     SYS_doVBlankProcess();
     /* Physics over 60 frames for 1/s resolution, one articulated warrior. */
@@ -762,7 +770,7 @@ static void run_benchmarks(void)
         }
         snap_framing = FALSE;
         cam_yaw = cam_yaw_t = cam_presets[1].yaw;
-        cam_pitch = cam_presets[1].pitch;
+        cam_pitch = cam_pitch_t = cam_presets[1].pitch;
         worst_scanline = scan_bench[1];
         draw_fighter(FRAMES_PER_STEP, 0, TRUE);
         DMA_clearQueue();
@@ -1221,9 +1229,9 @@ static void draw_hud_line(u16 line, u16 sel_joint, u16 turn)
         else
         {
             VDP_setTextPalette(PAL0);
-            VDP_drawTextFill("UD JOINT A CONTRACT B EXTEND C HOLD",
+            VDP_drawTextFill("UD JOINT LR UP/LOW B+PAD VIEW START GO",
                              1, 26, 38);
-            VDP_drawTextFill("LR VIEW  START STEP  A+B+C MENU",
+            VDP_drawTextFill("A CONTRACT B EXTEND C HOLD ABC MENU",
                              1, 27, 38);
         }
         break;
@@ -1235,6 +1243,7 @@ static void draw_hud_line(u16 line, u16 sel_joint, u16 turn)
  * cursor, number, name, state icon in the state colour. The
  * selected row is white with a cursor, the rest gray. */
 #define LIST_ROW0 4
+#define LEG_ROW 10     /* GLUTE R, number 11 on screen */
 static u16 list_row[16];
 static void draw_joint_row(u16 j, u16 sel_joint)
 {
@@ -1436,6 +1445,8 @@ int main(bool hardReset)
     u16 repeat_wait = 0;
     u16 prev_pad = 0, pending_button = 0;
     const u16 abc = BUTTON_A | BUTTON_B | BUTTON_C;
+    const u16 dpad = BUTTON_UP | BUTTON_DOWN | BUTTON_LEFT | BUTTON_RIGHT;
+    bool b_turned = FALSE;   /* this B press steered the camera */
     bool wait_release = FALSE;
     u16 recorded = 0, prep_left = 0;
     u32 movie_start = 0;
@@ -1501,7 +1512,7 @@ int main(bool hardReset)
 
     while (TRUE)
     {
-        bool restart = FALSE, watch = FALSE;
+        bool restart = FALSE, watch = FALSE, orbit, b_tap;
         u16 pad = JOY_readJoypad(JOY_1);
         u16 pressed = pad & ~prev_pad;
         u16 released = prev_pad & ~pad;
@@ -1514,10 +1525,17 @@ int main(bool hardReset)
         if (dt > 8) dt = 8;
         prev_pad = pad;
 
+        /* Hold B and use the D-pad to move the camera. Only a B press
+         * that never did so counts as a button press, on release. */
+        orbit = !title && (pad & BUTTON_B) && (pad & dpad);
+        if (pressed & BUTTON_B) b_turned = FALSE;
+        if (orbit) b_turned = TRUE;
+        b_tap = (released & BUTTON_B) && !b_turned;
+
         /* D-pad repeat is timed in VBlanks, independent of render cost. */
         {
             u16 nav = pad & (BUTTON_UP | BUTTON_DOWN);
-            if (!nav || nav == (BUTTON_UP | BUTTON_DOWN) || preparing ||
+            if (!nav || nav == (BUTTON_UP | BUTTON_DOWN) || preparing || orbit ||
                 replaying || (!title && play_steps_left) || (pressed & nav))
                 repeat_wait = 16;
             else if (dt >= repeat_wait)
@@ -1548,6 +1566,11 @@ int main(bool hardReset)
             {
                 if (!pending_button) pending_button = pressed & abc;
                 pressed &= ~abc;
+                if (orbit)
+                {
+                    pending_button = 0;
+                    wait_release = TRUE;
+                }
                 if (pending_button && ((released & pending_button) ||
                     (pressed & (BUTTON_START | BUTTON_UP | BUTTON_DOWN))))
                 {
@@ -1557,8 +1580,10 @@ int main(bool hardReset)
             }
         }
 
-        /* Camera: Left/Right rotate, a tap is one 5.625 degree notch,
-         * holding keeps turning about 63 degrees/s. Mode or Z cycles
+        /* Camera: B plus Left/Right rotates, a tap is one 5.625 degree
+         * notch, holding keeps turning about 63 degrees/s. B plus Up/Down
+         * raises and lowers it. The title and replays have no joint list
+         * to steer, so there Left/Right needs no B. Mode or Z cycles
          * presets. On a 3-button pad, hold Start and tap Left/Right
          * to cycle presets; the turn then starts on Start release
          * only if Start was not used for the camera. The view eases
@@ -1586,7 +1611,7 @@ int main(bool hardReset)
         {
             cam_preset = (cam_preset + 1) % 5;
             cam_yaw_t = cam_presets[cam_preset].yaw;
-            cam_pitch = cam_presets[cam_preset].pitch;
+            cam_pitch_t = cam_presets[cam_preset].pitch;
             if (!title) draw_hud_line(1, sel, turn);
         }
         else if ((pad & BUTTON_START) && !title &&
@@ -1595,11 +1620,12 @@ int main(bool hardReset)
             cam_preset = (pressed & BUTTON_RIGHT) ?
                 (cam_preset + 1) % 5 : (cam_preset + 4) % 5;
             cam_yaw_t = cam_presets[cam_preset].yaw;
-            cam_pitch = cam_presets[cam_preset].pitch;
+            cam_pitch_t = cam_presets[cam_preset].pitch;
             start_used_for_cam = TRUE;
             draw_hud_line(1, sel, turn);
         }
-        else if (pad & (BUTTON_LEFT | BUTTON_RIGHT))
+        else if ((pad & (BUTTON_LEFT | BUTTON_RIGHT)) &&
+                 (orbit || title || replaying))
         {
             s16 v = (pressed & (BUTTON_LEFT | BUTTON_RIGHT)) ? 16 : 3 * dt;
             if (pad & BUTTON_LEFT) v = -v;
@@ -1611,6 +1637,12 @@ int main(bool hardReset)
                 draw_hud_line(1, sel, turn);
             }
             cam_preset = 255;
+        }
+        if (orbit)
+        {
+            if ((pad & BUTTON_UP) && cam_pitch_t < CAM_HIGH) cam_pitch_t++;
+            if ((pad & BUTTON_DOWN) && cam_pitch_t) cam_pitch_t--;
+            pressed &= ~dpad;
         }
         if (title && free_cam && (pad & (BUTTON_X | BUTTON_Y)))
         {
@@ -1624,6 +1656,7 @@ int main(bool hardReset)
         }
         else
             ease_yaw();
+        cam_pitch += (cam_pitch_t > cam_pitch) - (cam_pitch_t < cam_pitch);
         if (title)
         {
             if ((pressed & BUTTON_START) ||
@@ -1729,10 +1762,10 @@ int main(bool hardReset)
             {
                 cam_preset = 1;
                 cam_yaw_t = cam_presets[1].yaw;
-                cam_pitch = cam_presets[1].pitch;
+                cam_pitch_t = cam_presets[1].pitch;
             }
             for (play_phase = 21; play_phase < 27; play_phase++)
-                VDP_drawTextFill("", 1, play_phase, 38);
+                VDP_drawTextFill("", 1, play_phase, 39);
             play_phase = 0;
             attract_move_shown = 255;
             draw_hud(sel, turn);
@@ -1752,6 +1785,8 @@ int main(bool hardReset)
                 sel = joint_rows[(joint_row(sel) + 1) % SB_JOINT_COUNT];
             else if (pressed & BUTTON_UP)
                 sel = joint_rows[(joint_row(sel) + SB_JOINT_COUNT - 1) % SB_JOINT_COUNT];
+            else if ((pressed & (BUTTON_LEFT | BUTTON_RIGHT)) && !(pad & BUTTON_START))
+                sel = joint_rows[joint_row(sel) < LEG_ROW ? LEG_ROW : 0];
             else if (pressed & BUTTON_A)
                 code = sel * 4 + SB_CONTRACT;
             else if (pressed & BUTTON_B)
@@ -1856,7 +1891,7 @@ int main(bool hardReset)
             u32 elapsed = vtimer - movie_start;
             /* One cached step per refresh. Live turns keep their own cadence. */
             u16 duration = movie.steps;
-            bool stop = !duration || (pressed & (BUTTON_B | BUTTON_Y)) ||
+            bool stop = !duration || b_tap || (pressed & BUTTON_Y) ||
                         (pad & abc) == abc;
             u16 tick;
             /* Include the final pose for one refresh. Wrap the display

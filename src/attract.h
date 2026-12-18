@@ -34,14 +34,23 @@ typedef struct {
 } sb_attract_phase;
 
 static const sb_attract_phase sb_attract_phases[] = {
-    /* Punch: right elbow extends, pec pulls it across. */
+    /* Punch: the arm comes up to shoulder height, then the right
+     * elbow extends while the pec pulls it across. */
+    { SB_MOVE_PUNCH, 1, {
+        { SB_J_R_SHOULDER, SB_CONTRACT },
+        { 255, 0 } } },
     { SB_MOVE_PUNCH, 4, {
+        { SB_J_R_SHOULDER, SB_HOLD },
         { SB_J_R_ELBOW, SB_EXTEND }, { SB_J_R_PEC, SB_CONTRACT },
         { 255, 0 } } },
     /* Noobclap: contract both pecs, hands meet in front. V16
      * Toribash pecs swing the arm horizontally; from guard the
      * elbows open (extend) as the pecs close, so the hands meet. */
+    { SB_MOVE_NOOBCLAP, 1, {
+        { SB_J_R_SHOULDER, SB_CONTRACT }, { SB_J_L_SHOULDER, SB_CONTRACT },
+        { 255, 0 } } },
     { SB_MOVE_NOOBCLAP, 4, {
+        { SB_J_R_SHOULDER, SB_HOLD }, { SB_J_L_SHOULDER, SB_HOLD },
         { SB_J_R_PEC, SB_CONTRACT }, { SB_J_L_PEC, SB_CONTRACT },
         { SB_J_R_ELBOW, SB_EXTEND }, { SB_J_L_ELBOW, SB_EXTEND },
         { 255, 0 } } },
@@ -52,15 +61,15 @@ static const sb_attract_phase sb_attract_phases[] = {
     { SB_MOVE_KICK, 2, {
         { SB_J_R_KNEE, SB_EXTEND }, { SB_J_R_ANKLE, SB_EXTEND },
         { 255, 0 } } },
-    /* Shovel: lower shoulders, contract pecs/elbows/wrists, then
-     * raise shoulders and extend hips. V16: the guide's abs and
+    /* Shovel: lower shoulders, contract elbows/wrists, then raise
+     * shoulders and extend hips. The pecs stay put: pressed together
+     * the hands would stop each other on the way up. V16: the guide's abs and
      * ankle extension tip a lone fighter onto its face without an
      * opponent's hands to hold, and so does the hip extension
      * (it throws the torso back with nothing to push against),
      * so they are left out here. */
     { SB_MOVE_SHOVEL, 4, {
         { SB_J_R_SHOULDER, SB_EXTEND }, { SB_J_L_SHOULDER, SB_EXTEND },
-        { SB_J_R_PEC, SB_CONTRACT }, { SB_J_L_PEC, SB_CONTRACT },
         { SB_J_R_ELBOW, SB_CONTRACT }, { SB_J_L_ELBOW, SB_CONTRACT },
         { SB_J_R_WRIST, SB_CONTRACT }, { SB_J_L_WRIST, SB_CONTRACT },
         { 255, 0 } } },
