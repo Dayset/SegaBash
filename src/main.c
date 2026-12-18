@@ -97,8 +97,8 @@ typedef struct {
 static const draw_def draw_defs[DRAW_COUNT] = {
     J(SB_HEAD, 46, U), J(SB_NECK, 24, U), J(SB_CHEST, 44, U),
     J(SB_LUMBAR, 34, U), J(SB_PELVIS, 40, L),
-    J(SB_R_SHOULDER, 38, U), J(SB_R_ELBOW, 28, U), J(SB_R_HAND, 30, G),
-    J(SB_L_SHOULDER, 38, U), J(SB_L_ELBOW, 28, U), J(SB_L_HAND, 30, G),
+    J(SB_R_SHOULDER, 28, U), J(SB_R_ELBOW, 28, U), J(SB_R_HAND, 30, G),
+    J(SB_L_SHOULDER, 28, U), J(SB_L_ELBOW, 28, U), J(SB_L_HAND, 30, G),
     J(SB_R_HIP, 34, L), J(SB_R_KNEE, 28, L),
     J(SB_R_ANKLE, 22, L), J(SB_R_FOOT, 28, G),
     J(SB_L_HIP, 34, L), J(SB_L_KNEE, 28, L),
@@ -108,16 +108,16 @@ static const draw_def draw_defs[DRAW_COUNT] = {
     O(SB_CHEST, 34, 2, -1, -13, U), O(SB_CHEST, 34, 2, -1, 13, U),
     O(SB_NECK, 26, -1, -3, -10, U), O(SB_NECK, 26, -1, -3, 10, U),
     O(SB_PELVIS, 32, -7, 1, -7, L), O(SB_PELVIS, 32, -7, 1, 7, L),
-    /* arms: upper 32/30/28 biceps taper, forearm 26/24/22 */
-    F(SB_R_SHOULDER, SB_R_ELBOW, 2, 32, U),
-    F(SB_R_SHOULDER, SB_R_ELBOW, 4, 30, U),
-    F(SB_R_SHOULDER, SB_R_ELBOW, 6, 28, U),
+    /* arms: upper 28/27/26 biceps taper, forearm 26/24/22 */
+    F(SB_R_SHOULDER, SB_R_ELBOW, 2, 28, U),
+    F(SB_R_SHOULDER, SB_R_ELBOW, 4, 27, U),
+    F(SB_R_SHOULDER, SB_R_ELBOW, 6, 26, U),
     F(SB_R_ELBOW, SB_R_WRIST, 2, 26, U),
     F(SB_R_ELBOW, SB_R_WRIST, 4, 24, U),
     F(SB_R_ELBOW, SB_R_WRIST, 6, 22, U),
-    F(SB_L_SHOULDER, SB_L_ELBOW, 2, 32, U),
-    F(SB_L_SHOULDER, SB_L_ELBOW, 4, 30, U),
-    F(SB_L_SHOULDER, SB_L_ELBOW, 6, 28, U),
+    F(SB_L_SHOULDER, SB_L_ELBOW, 2, 28, U),
+    F(SB_L_SHOULDER, SB_L_ELBOW, 4, 27, U),
+    F(SB_L_SHOULDER, SB_L_ELBOW, 6, 26, U),
     F(SB_L_ELBOW, SB_L_WRIST, 2, 26, U),
     F(SB_L_ELBOW, SB_L_WRIST, 4, 24, U),
     F(SB_L_ELBOW, SB_L_WRIST, 6, 22, U),
@@ -881,8 +881,8 @@ static u8 eyes_variant(void)
     s16 sn = yaw_sin(cam_yaw);
     s16 screen = (s16)((m16(fx_, c) + m16(fz_, sn)) >> 14);
     s16 toward = (s16)((m16(fz_, c) - m16(fx_, sn)) >> 14);
-    if (toward < -150 && screen > -90 && screen < 90)
-        return 255; /* back of head to camera */
+    if (toward < -20)
+        return 255; /* back half of the head to camera */
     if (screen < -70) return 0;
     if (screen > 70) return 2;
     return 1;
