@@ -38,31 +38,34 @@ static const sb_attract_phase sb_attract_phases[] = {
     { SB_MOVE_PUNCH, 4, {
         { SB_J_R_ELBOW, SB_EXTEND }, { SB_J_R_PEC, SB_CONTRACT },
         { 255, 0 } } },
-    /* Noobclap: contract both pecs and wrists, hands meet. */
+    /* Noobclap: contract both pecs, hands meet in front. V16
+     * Toribash pecs swing the arm horizontally; from guard the
+     * elbows open (extend) as the pecs close, so the hands meet. */
     { SB_MOVE_NOOBCLAP, 4, {
         { SB_J_R_PEC, SB_CONTRACT }, { SB_J_L_PEC, SB_CONTRACT },
-        { SB_J_R_WRIST, SB_CONTRACT }, { SB_J_L_WRIST, SB_CONTRACT },
+        { SB_J_R_ELBOW, SB_EXTEND }, { SB_J_L_ELBOW, SB_EXTEND },
         { 255, 0 } } },
     /* Basic kick: lift knee, then extend shin. */
     { SB_MOVE_KICK, 2, {
         { SB_J_R_HIP, SB_CONTRACT }, { SB_J_R_KNEE, SB_CONTRACT },
-        { SB_J_L_HIP, SB_EXTEND }, { 255, 0 } } },
+        { 255, 0 } } },
     { SB_MOVE_KICK, 2, {
         { SB_J_R_KNEE, SB_EXTEND }, { SB_J_R_ANKLE, SB_EXTEND },
         { 255, 0 } } },
-    /* Shovel: lower shoulders, contract pecs/elbows/wrists,
-     * extend abs/ankles, then raise shoulders and extend hips. */
+    /* Shovel: lower shoulders, contract pecs/elbows/wrists, then
+     * raise shoulders and extend hips. V16: the guide's abs and
+     * ankle extension tip a lone fighter onto its face without an
+     * opponent's hands to hold, and so does the hip extension
+     * (it throws the torso back with nothing to push against),
+     * so they are left out here. */
     { SB_MOVE_SHOVEL, 4, {
         { SB_J_R_SHOULDER, SB_EXTEND }, { SB_J_L_SHOULDER, SB_EXTEND },
         { SB_J_R_PEC, SB_CONTRACT }, { SB_J_L_PEC, SB_CONTRACT },
         { SB_J_R_ELBOW, SB_CONTRACT }, { SB_J_L_ELBOW, SB_CONTRACT },
         { SB_J_R_WRIST, SB_CONTRACT }, { SB_J_L_WRIST, SB_CONTRACT },
-        { SB_J_ABS, SB_EXTEND },
-        { SB_J_R_ANKLE, SB_EXTEND }, { SB_J_L_ANKLE, SB_EXTEND },
         { 255, 0 } } },
     { SB_MOVE_SHOVEL, 4, {
         { SB_J_R_SHOULDER, SB_CONTRACT }, { SB_J_L_SHOULDER, SB_CONTRACT },
-        { SB_J_R_HIP, SB_EXTEND }, { SB_J_L_HIP, SB_EXTEND },
         { SB_J_R_ELBOW, SB_EXTEND }, { SB_J_L_ELBOW, SB_EXTEND },
         { 255, 0 } } },
     /* Suplex opener pose from the Aikido guide. */
