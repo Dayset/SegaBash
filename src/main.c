@@ -1,45 +1,13 @@
 #include "genesis.h"
 #include "physics.h"
 #include "attract.h"
+#include <sram.h>
+#include "sequence.h"
 #include "sphere_tiles.h"
 #include "backdrop.h"
 
-/*
- * SegaBash ROM v14 Toribash alignment, v13 looks (part palettes, arena backdrop, contact
- * shadow, clean HUD, gold logo; v11 merge of v10 plus PR #3
- * camera pass, attract
- * basic moves showcase): ONE ball-man in guard pose, pad joint
- * control, turn advance with interpolated playback, attract demo,
- * boot benchmarks. Dayset ordered the second player removed
- * completely to free resources; the host physics core stays
- * two-body capable for replay work, removal is ROM layer only.
- * V10 spends the sprite budget to 90-95 percent: 67 balls plus
- * 6 detail overlays plus selection ring = 74 of 80 sprites,
- * split L/R pec chest, torso surface and muscle belly balls
- * offset in the body frame, tighter framing with compact HUD.
- *
- * Readability pass after Dayset feedback on v1 (folded column of
- * balls, head not identifiable): guard pose with limbs clear of the
- * torso, 27 balls per fighter including mid-limb balls, thin
- * skeleton lines rasterised into a BG plane under the balls, head
- * ball larger with a headband, selected joint marked by a ring
- * sprite over the ball instead of recoloring it, demo script that
- * punches and returns to guard instead of folding the body.
- *
- * Controls (pad 1): Up/Down select joint, Left/Right camera,
- * A contract, B extend, C hold/relax toggle, Start plays one
- * turn (5 steps) then back to planning. Boot title screen plays
- * the demo script as a single-fighter attract replay with
- * orbiting camera; Start begins planning.
- *
- * Issue #1 render pass: yaw in 1/1024 turns eased every frame (orbit
- * set from the clock), projection folded into one affine map with
- * 16-bit multiplies, framing that settles exactly, lines rebuilt
- * only when the projection changed (off while the planning camera
- * moves), sprites and lines DMA queued for the same VBlank, attract
- * frames drawn inside physics steps. See docs/spike.md issue #1.
- */
-
+/* One fighter. START advances a turn. Y or START+C opens the
+ * sequence menu. The title demo never records player commands. */
 #define BALL_TILE   TILE_USER_INDEX
 #define LINE_TILE   (BALL_TILE + SPHERE_TILE_COUNT)
 #define LINE_POOL   192
@@ -49,94 +17,30 @@
  * 1440, 7 tiles free (v12: 86 free, floor tiles removed). */
 #define LINE_Y0     3               /* first tile row of line layer */
 #define LINE_ROWS   22              /* rows 3..24, above floor row 25 */
-#define DRAW_COUNT  51
-/* Single fighter: 67 balls + 6 detail overlays + selection ring
- * + contact shadow = 75 of 80 sprites (93.8 percent). Eyes hide
- * facing away, so the back view is 74. */
-#define NUM_SPRITES (DRAW_COUNT + 4)
-#define TURN_STEPS  5   /* Dayset 2026-12-17: 4x shorter turns */
-#define FRAMES_PER_STEP 2   /* interp frames per physics step, v9: one body, faster steps */
+#define TURN_STEPS SEQ_STEPS
+#define FRAMES_PER_STEP 2
 
-/* Drawn balls. kind 0: physics point a. kind 1: midpoint
- * of points a and b (mid-limb fill). kind 2: head variant of point a.
- * dia is the base diameter in half px at zoom 1.0 and neutral depth
- * (32 = 16 px), so proportion tweaks under 1 px are expressible.
- * V5: actual diameter is continuous, base times zoom times a depth
- * factor, rounded to the nearest of the 1 px sprite sizes 5..32.
- * The old 5-size set (8/12/16/24/32) jumped 33 to 50 percent when
- * rotation or zoom crossed a threshold.
- * V6 proportions (Dayset): shoulders +20% (16 to 19 px), elbows
- * -10% (16 to 14.5), hands/fists +5% (16 to 17), knees -10%
- * (16 to 14.5), feet/toes -10% (16 to 14.5). Mid-limb fill balls
- * unchanged at 12 px: they are filler, not joint balls, and
- * shrinking them with the endpoints would thin the limb chain. */
-/* kind 5: point a plus body-frame offset. kind 6: segment a..b
- * at frac8/8 plus body-frame offset. Offsets are centimetres
- * along frame fwd/up/lat, applied in screen space through a
- * per-draw basis (projection is linear), so surface balls rotate
- * with the body and camera at mul16 cost, no new tiles. */
-typedef struct {
-    u8 a, b, dia, kind;
-    s8 off_fwd, off_up, off_lat;
-    u8 frac8, pal;
-} draw_def;
-/* V15 sphere figure (Dayset: v14 warrior looked bad). Ballz style:
- * every limb is one smooth chain, joint ball plus three evenly
- * spaced fill balls per segment tapering joint to joint, so a limb
- * reads as one rounded volume instead of a lumpy column. Colour by
- * region, not per ball: U crimson top (head, torso, arms), L indigo
- * pants (pelvis, glutes, legs), G gold gloves and boots. Abs,
- * obliques, pelvis sides and head volume balls are gone: they made
- * the lumps and cost 16 sprites. 51 balls, was 67. */
-#define U PAL1
-#define L PAL2
-#define G PAL3
-#define J(p, d, c)           { p, 0, d, 0, 0, 0, 0, 0, c }
-#define F(a, b, f, d, c)     { a, b, d, 6, 0, 0, 0, f, c }
-#define O(p, d, fw, up, lt, c) { p, 0, d, 5, fw, up, lt, 0, c }
-static const draw_def draw_defs[DRAW_COUNT] = {
-    J(SB_HEAD, 46, U), J(SB_NECK, 10, U), J(SB_CHEST, 55, U),
-    J(SB_LUMBAR, 42, U), J(SB_PELVIS, 25, L),
-    J(SB_R_SHOULDER, 28, U), J(SB_R_ELBOW, 28, U), J(SB_R_HAND, 30, G),
-    J(SB_L_SHOULDER, 28, U), J(SB_L_ELBOW, 28, U), J(SB_L_HAND, 30, G),
-    J(SB_R_HIP, 34, L), J(SB_R_KNEE, 28, L),
-    J(SB_R_ANKLE, 22, L), J(SB_R_FOOT, 28, G),
-    J(SB_L_HIP, 34, L), J(SB_L_KNEE, 28, L),
-    J(SB_L_ANKLE, 22, L), J(SB_L_FOOT, 28, G),
-    /* torso fill, pecs, traps, glutes */
-    F(SB_CHEST, SB_LUMBAR, 4, 50, U), F(SB_LUMBAR, SB_PELVIS, 4, 28, L),
-    O(SB_CHEST, 42, 3, -1, -16, U), O(SB_CHEST, 42, 3, -1, 16, U),
-    O(SB_NECK, 8, -1, -3, -7, U), O(SB_NECK, 8, -1, -3, 7, U),
-    O(SB_PELVIS, 20, -6, 1, -6, L), O(SB_PELVIS, 20, -6, 1, 6, L),
-    /* arms: upper 28/27/26 biceps taper, forearm 26/24/22 */
-    F(SB_R_SHOULDER, SB_R_ELBOW, 2, 28, U),
-    F(SB_R_SHOULDER, SB_R_ELBOW, 4, 27, U),
-    F(SB_R_SHOULDER, SB_R_ELBOW, 6, 26, U),
-    F(SB_R_ELBOW, SB_R_WRIST, 2, 26, U),
-    F(SB_R_ELBOW, SB_R_WRIST, 4, 24, U),
-    F(SB_R_ELBOW, SB_R_WRIST, 6, 22, U),
-    F(SB_L_SHOULDER, SB_L_ELBOW, 2, 28, U),
-    F(SB_L_SHOULDER, SB_L_ELBOW, 4, 27, U),
-    F(SB_L_SHOULDER, SB_L_ELBOW, 6, 26, U),
-    F(SB_L_ELBOW, SB_L_WRIST, 2, 26, U),
-    F(SB_L_ELBOW, SB_L_WRIST, 4, 24, U),
-    F(SB_L_ELBOW, SB_L_WRIST, 6, 22, U),
-    /* legs: thigh 34/32/30, shin 28/26/22 calf taper */
-    F(SB_R_HIP, SB_R_KNEE, 2, 34, L), F(SB_R_HIP, SB_R_KNEE, 4, 32, L),
-    F(SB_R_HIP, SB_R_KNEE, 6, 30, L),
-    F(SB_R_KNEE, SB_R_ANKLE, 2, 28, L), F(SB_R_KNEE, SB_R_ANKLE, 4, 26, L),
-    F(SB_R_KNEE, SB_R_ANKLE, 6, 22, L),
-    F(SB_L_HIP, SB_L_KNEE, 2, 34, L), F(SB_L_HIP, SB_L_KNEE, 4, 32, L),
-    F(SB_L_HIP, SB_L_KNEE, 6, 30, L),
-    F(SB_L_KNEE, SB_L_ANKLE, 2, 28, L), F(SB_L_KNEE, SB_L_ANKLE, 4, 26, L),
-    F(SB_L_KNEE, SB_L_ANKLE, 6, 22, L)
+/* One shaded sphere per physics point. Only the six long segments
+ * need a midpoint. Diameters are half-pixels at neutral depth. */
+typedef struct { u8 a, b, dia, pal; } draw_def;
+#define J(p, d, c) { p, p, d, c }
+#define LIMBS(side) \
+    J(SB_##side##_SHOULDER, 34, PAL1), J(SB_##side##_ELBOW, 30, PAL1), \
+    { SB_##side##_ELBOW, SB_##side##_WRIST, 32, PAL1 }, \
+    J(SB_##side##_WRIST, 28, PAL1), J(SB_##side##_HAND, 32, PAL3), \
+    J(SB_##side##_HIP, 36, PAL2), \
+    { SB_##side##_HIP, SB_##side##_KNEE, 36, PAL2 }, \
+    J(SB_##side##_KNEE, 32, PAL2), \
+    { SB_##side##_KNEE, SB_##side##_ANKLE, 34, PAL2 }, \
+    J(SB_##side##_ANKLE, 28, PAL2), J(SB_##side##_FOOT, 30, PAL3)
+static const draw_def draw_defs[] = {
+    J(SB_HEAD, 46, PAL1), J(SB_NECK, 20, PAL1), J(SB_CHEST, 60, PAL1),
+    J(SB_LUMBAR, 50, PAL1), J(SB_PELVIS, 40, PAL2),
+    LIMBS(R), LIMBS(L)
 };
-#undef U
-#undef L
-#undef G
+#undef LIMBS
 #undef J
-#undef F
-#undef O
+#define DRAW_COUNT (sizeof(draw_defs) / sizeof(draw_defs[0]))
 
 /* Skeleton segments drawn as thin lines under the balls. */
 static const u8 segments[][2] = {
@@ -156,26 +60,26 @@ static const u8 segments[][2] = {
 /* Joint names and the point the selection ring sits on. */
 static const char *joint_name[SB_JOINT_COUNT] = {
     "neck", "abs",
-    "R pec", "R shoulder", "R elbow", "R wrist",
-    "L pec", "L shoulder", "L elbow", "L wrist",
-    "R glute", "R hip", "R knee", "R ankle",
-    "L glute", "L hip", "L knee", "L ankle"
+    "pec R", "shoulder R", "elbow R", "wrist R",
+    "pec L", "shoulder L", "elbow L", "wrist L",
+    "glute R", "hip R", "knee R", "ankle R",
+    "glute L", "hip L", "knee L", "ankle L"
 };
 static const u8 joint_ring_point[SB_JOINT_COUNT] = {
     SB_HEAD, SB_PELVIS,
-    SB_R_SHOULDER, SB_R_SHOULDER, SB_R_ELBOW, SB_R_HAND,
-    SB_L_SHOULDER, SB_L_SHOULDER, SB_L_ELBOW, SB_L_HAND,
-    SB_R_HIP, SB_R_KNEE, SB_R_KNEE, SB_R_ANKLE,
-    SB_L_HIP, SB_L_KNEE, SB_L_KNEE, SB_L_ANKLE
+    SB_R_SHOULDER, SB_R_SHOULDER, SB_R_ELBOW, SB_R_WRIST,
+    SB_L_SHOULDER, SB_L_SHOULDER, SB_L_ELBOW, SB_L_WRIST,
+    SB_R_HIP, SB_R_HIP, SB_R_KNEE, SB_R_ANKLE,
+    SB_L_HIP, SB_L_HIP, SB_L_KNEE, SB_L_ANKLE
 };
 /* Base diameter (half px, as draw_defs) of the ball each selection
  * ring sits on, so the ring can be sized to the ball. */
 static const u8 joint_ring_dia[SB_JOINT_COUNT] = {
     46, 40,
-    34, 36, 28, 30,
-    34, 36, 28, 30,
-    32, 34, 28, 22,
-    32, 34, 28, 22
+    34, 34, 30, 28,
+    34, 34, 30, 28,
+    36, 36, 32, 28,
+    36, 36, 32, 28
 };
 static const char *state_name[4] = { "relax", "hold", "contract", "extend" };
 
@@ -251,6 +155,9 @@ static u16 bench_hud_lines;    /* one timed HUD line redraw, /s */
 static u16 worst_scanline;     /* single fighter worst */
 static u16 sprite_count;       /* sprites in last draw */
 static bool in_playback;
+static sb_sequence sequence;
+static bool replaying, sequence_menu, at_end, saved;
+static u16 replay_pos, choice;
 static bool debug_hud;   /* Y toggles bench/profile HUD (v13) */
 static bool snap_framing;      /* benchmarks: framing target now */
 static u16 scan_bench[4];      /* side, angled, front, back */
@@ -916,59 +823,7 @@ static void init_dia_tables(void)
     }
 }
 
-/* Screen-space body-frame basis for offset balls (v10). Projection
- * is linear, so a world offset along frame fwd/up/lat maps to a
- * fixed screen dx/dy/depth per centimetre at a given camera.
- * Basis is recomputed once per draw from body frame and yaw;
- * each offset ball then costs three mul16 per component.
- * basis_dx/dy: framed px per cm in 8.8. basis_dz: depth (proj_z
- * 8.8 units) per cm. Axes order fwd, up, lat. Merge note: yaw is
- * PR 1/1024 turns with Q14 sin, proj_z is 8.8 not fx, so the
- * rotation shift is 14 and basis_dz divides by 100 (41/4096),
- * where v10 used 64-step Q8 tables and fx depth. */
-static s16 basis_dx[3], basis_dy[3], basis_dz[3];
-static void compute_basis(void)
-{
-    const fx *axes[3];
-    s16 c = yaw_sin(cam_yaw + 256);
-    s16 sn = yaw_sin(cam_yaw);
-    s16 y_scale = cam_pitch ? 52 : 88;
-    s16 d_scale = cam_pitch ? 44 : 20;
-    u16 i;
-    axes[0] = body.frame_fwd;
-    axes[1] = body.frame_up;
-    axes[2] = body.frame_lat;
-    for (i = 0; i < 3; i++)
-    {
-        /* Volatile copies force full 32-bit loads. Plain fx>>8
-         * lets the compiler emit a word load at an odd address,
-         * which traps on 68000 (measured ADDRESS ERROR here,
-         * same trap class as v4 plane_offset). */
-        volatile fx ax = axes[i][0];
-        volatile fx ay = axes[i][1];
-        volatile fx az = axes[i][2];
-        s16 vx8 = (s16)(ax >> 8);
-        s16 vy8 = (s16)(ay >> 8);
-        s16 vz8 = (s16)(az >> 8);
-        s16 rx8 = (s16)((m16(vx8, c) + m16(vz8, sn)) >> 14);
-        s16 rz8 = (s16)((m16(vz8, c) - m16(vx8, sn)) >> 14);
-        /* px per metre, 8.8, framed, then per cm. Reciprocal
-         * multiply instead of /100: __divsi3 nine times per draw
-         * is measurable at 74 sprites. 41/4096 = 0.01001. */
-        basis_dx[i] = (s16)((((s32)rx8 * 84 * cam_scale) >> 8) * 41 >> 12);
-        basis_dy[i] = (s16)((((-(s32)vy8 * y_scale +
-                                (s32)rz8 * d_scale) * cam_scale)
-                              >> 8) * 41 >> 12);
-        basis_dz[i] = (s16)(((s32)rz8 * 41) >> 12);
-    }
-}
-
-/* Draw slots: 67 balls, then eyes, belt, 4 rings, fixed, so the
- * depth order is kept between frames and the insertion sort is
- * nearly linear (v9 sorted 12-byte structs from scratch, about 650
- * moves a frame). Each slot's sprite words are made once here and
- * copied in depth order; v9 looked tiles and offsets up again in
- * the write loop through a 12-byte stride. */
+/* Stable slots for spheres, eyes, belt and contact shadow. */
 #define NSLOT (DRAW_COUNT + 3)
 #define SLOT_EYES DRAW_COUNT
 #define SLOT_SHADOW (DRAW_COUNT + 2)
@@ -1030,81 +885,29 @@ static void draw_fighter(u16 interp, u16 sel_joint, bool ring_on)
     VDPSprite *spr = vdpSpriteCache;
 
     compute_proj(interp, TRUE);
-    compute_basis();
     for (d = 0; d < DRAW_COUNT; d++)
     {
         const draw_def *def = &draw_defs[d];
         s16 x = proj_x[def->a], y = proj_y[def->a], z = proj_z[def->a];
         u8 dia;
         u16 tile;
-        if (def->kind == 6)
-        {
-            /* v10 muscle belly: segment a..b at frac8/8, offset
-             * applied below with the kind 5 surface balls. */
-            x = (s16)(x + (((proj_x[def->b] - x) * def->frac8) >> 3));
-            y = (s16)(y + (((proj_y[def->b] - y) * def->frac8) >> 3));
-            z = (s16)(z + (((proj_z[def->b] - z) * def->frac8) >> 3));
-        }
-        else if (def->kind == 1)
+        if (def->a != def->b)
         {
             x = (x + proj_x[def->b]) >> 1;
             y = (y + proj_y[def->b]) >> 1;
             z = (z + proj_z[def->b]) >> 1;
         }
-        else if (def->kind == 3 || def->kind == 4)
-        {
-            /* kind 3 quarter, 4 three-quarter of the way a to b. v9
-             * multiplied by kind, which put "quarter" balls at 3/4
-             * and "three-quarter" balls exactly on joint b. */
-            s16 dx = proj_x[def->b] - x, dy = proj_y[def->b] - y;
-            s16 dz = proj_z[def->b] - z;
-            if (def->kind == 3)
-            {
-                x += dx >> 2; y += dy >> 2; z += dz >> 2;
-            }
-            else
-            {
-                x += dx - (dx >> 2); y += dy - (dy >> 2);
-                z += dz - (dz >> 2);
-            }
-        }
-        if (def->kind >= 5 &&
-            (def->off_fwd | def->off_up | def->off_lat))
-        {
-            /* v10 surface ball: body-frame offset in cm through
-             * the per-draw screen basis. Split pecs, abs, traps,
-             * glutes, muscle bellies, jaw and skull. */
-            x = (s16)(x + ((basis_dx[0] * def->off_fwd +
-                            basis_dx[1] * def->off_up +
-                            basis_dx[2] * def->off_lat) >> 8));
-            y = (s16)(y + ((basis_dy[0] * def->off_fwd +
-                            basis_dy[1] * def->off_up +
-                            basis_dy[2] * def->off_lat) >> 8));
-            z = (s16)(z + basis_dz[0] * def->off_fwd +
-                          basis_dz[1] * def->off_up +
-                          basis_dz[2] * def->off_lat);
-        }
-        /* neck and trap balls never sort in front of the face */
         if (def->a == SB_NECK && z > proj_z[SB_HEAD] - 8) z = proj_z[SB_HEAD] - 8;
         dia = desired_dia(def->dia, z);
         tile = (z < FAR_Z) ? sphere_tile_dark[dia - BALL_DIA_MIN]
                                : sphere_tile[dia - BALL_DIA_MIN];
-        /* Joint balls sort ahead of fill balls: on the T-pose arm
-         * scanline the hardware 20 sprite limit otherwise drops
-         * the far hand and forearm, fill is expendable, joints
-         * are the figure. */
-        /* V15: plain depth order, no joint bias: with 51 balls the
-         * scanline load is lower and a true painter's order is what
-         * makes the figure read as solid 3D. */
         set_slot(d, x, y, z,
                  dia_off[dia - BALL_DIA_MIN],
                  dia_size[dia - BALL_DIA_MIN],
                  TILE_ATTR_FULL(def->pal, TRUE, FALSE, FALSE,
                            BALL_TILE + tile));
     }
-    /* Detail overlays, information first: eyes show facing, belt
-     * marks pelvis, teal rings mark hands and feet. Eyes facing
-     * away keep their slot and are skipped below. */
+    /* Eyes show facing. The belt marks the pelvis. */
     eyes = eyes_variant();
     add_detail(SLOT_EYES, SB_HEAD, 1, eyes == 255 ? 1 : eyes, 46);
     if (eyes == 255) slot_z[SLOT_EYES] = -32768;
@@ -1310,7 +1113,7 @@ static void draw_hud_line(u16 line, u16 sel_joint, u16 turn)
         else
         {
             p = put_u(put_s(p, "TURN "), turn);
-            p = put_s(p, in_playback ? "  PLAYING  " : "  PLAN  ");
+            p = put_s(p, replaying ? "  REPLAY  " : in_playback ? "  PLAYING  " : "  PLAN  ");
             p = put_s(p, cam_preset < 5 ?
                       cam_presets[cam_preset].name : "custom");
         }
@@ -1366,7 +1169,7 @@ static void draw_hud_line(u16 line, u16 sel_joint, u16 turn)
             VDP_setTextPalette(PAL0);
             VDP_drawTextFill("UD JOINT A CONTRACT B EXTEND C HOLD",
                              1, 26, 38);
-            VDP_drawTextFill("LR CAMERA  MODE VIEW  START PLAY",
+            VDP_drawTextFill("LR VIEW  START STEP  Y/START+C MENU",
                              1, 27, 38);
         }
         break;
@@ -1382,13 +1185,14 @@ static u16 list_row[16];
 static void draw_joint_row(u16 j, u16 sel_joint)
 {
     char t[17];
+    u16 row = joint_row(j);
     u8 st = body.joints[j].state;
     bool on = j == sel_joint;
     u16 i, pal = on ? PAL0 : PAL3;
     const char *n = joint_name[j];
     t[0] = on ? '>' : ' ';
-    t[1] = (j + 1) >= 10 ? '1' : ' ';
-    t[2] = '0' + (j + 1) % 10;
+    t[1] = (row + 1) >= 10 ? '1' : ' ';
+    t[2] = '0' + (row + 1) % 10;
     t[3] = ' ';
     for (i = 4; i < 14; i++)
     {
@@ -1403,7 +1207,7 @@ static void draw_joint_row(u16 j, u16 sel_joint)
                                      TILE_FONT_INDEX + (t[i] - 32));
     /* Immediate: list rows are redrawn one or two at a time on a
      * key press, the shared buffer must not be queued twice. */
-    VDP_setTileMapDataRow(BG_A, list_row, LIST_ROW0 + j, 1, 16, CPU);
+    VDP_setTileMapDataRow(BG_A, list_row, LIST_ROW0 + row, 1, 16, CPU);
 }
 static void draw_joint_list(u16 sel_joint)
 {
@@ -1412,29 +1216,55 @@ static void draw_joint_list(u16 sel_joint)
         draw_joint_row(j, sel_joint);
 }
 
-/* V15 title menu, rows 22..24 right of the fighter: start, stats
- * and bones toggles. Up/Down pick, A/B/C toggle, Start or A on
- * START GAME begins. */
-#define MENU_ITEMS 4
+/* The sequence menu temporarily occupies the joint list panel. */
+static void draw_sequence_menu(void)
+{
+    u16 i;
+    const char *items[3] = {
+        at_end ? "REPLAY AGAIN" : "FINISH & PLAY",
+        "CONTINUE", "NEW SEQUENCE"
+    };
+    for (i = 0; i < SB_JOINT_COUNT; i++)
+        VDP_drawTextFill("", 1, LIST_ROW0 + i, 16);
+    VDP_setTextPalette(PAL2);
+    VDP_drawTextFill(at_end ? "REPLAY COMPLETE" : "SEQUENCE", 1, 5, 16);
+    VDP_setTextPalette(PAL0);
+    VDP_drawTextFill(at_end ? (saved ? "FINAL SAVED" : "RAM ONLY") :
+                     !sequence.count ? "NO STEPS YET" :
+                     sequence.count >= SEQ_CAP - 1 ? "RECORDING FULL" :
+                     "SAVES FINAL", 1, 7, 16);
+    for (i = 0; i < (at_end ? 3 : 2); i++)
+    {
+        VDP_setTextPalette(i == choice ? PAL1 : PAL0);
+        VDP_drawText(i == choice ? ">" : " ", 1, 10 + i * 2);
+        VDP_drawTextFill(items[i], 3, 10 + i * 2, 14);
+    }
+    VDP_setTextPalette(PAL0);
+    VDP_drawTextFill("UP/DOWN SELECT   A OK   B BACK", 1, 26, 38);
+    VDP_drawTextFill(at_end ? "CONTINUE FROM THE LAST POSE" :
+                     "FINISH SAVES AND REPLAYS ALL TURNS", 1, 27, 38);
+}
+
+#define MENU_ITEMS (saved ? 5 : 4)
 static u16 menu_sel;
 static void draw_menu(void)
 {
-    static const char *item[MENU_ITEMS] = { "START GAME", "STATS", "BONES", "FREE CAM" };
-    bool val[MENU_ITEMS] = { FALSE, debug_hud, show_bones, free_cam };
+    static const char *item[5] = { "START GAME", "STATS", "BONES", "FREE CAM", "PLAY FINAL" };
+    bool val[4] = { FALSE, debug_hud, show_bones, free_cam };
     char buf[20];
     u16 i;
     for (i = 0; i < MENU_ITEMS; i++)
     {
         char *p = put_s(buf, i == menu_sel ? ">" : " ");
         p = put_s(p, item[i]);
-        if (i > 0)
+        if (i > 0 && i < 4)
         {
             while (p < buf + 10) *p++ = ' ';
             p = put_s(p, val[i] ? "ON" : "OFF");
         }
         *p = 0;
         VDP_setTextPalette(i == menu_sel ? PAL1 : PAL0);
-        VDP_drawTextFill(buf, 27, 22 + i, 13);
+        VDP_drawTextFill(buf, 27, 21 + i, 13);
     }
     VDP_setTextPalette(PAL0);
 }
@@ -1599,6 +1429,12 @@ int main(bool hardReset)
     sb_substep_hook = step_hook;
     orbit_base = cam_yaw - 2 * (u16)vtimer;
 
+    SRAM_enableRO();
+    {
+        int bank = seq_latest();
+        saved = bank >= 0 && seq_read((u16)bank, &sequence);
+    }
+    SRAM_disable();
     sel = apply_attract_phase(0, TRUE);
     demo_phase = 15;
     draw_hud(sel, turn);
@@ -1606,6 +1442,7 @@ int main(bool hardReset)
 
     while (TRUE)
     {
+        bool restart = FALSE, watch = FALSE;
         u16 pad = JOY_readJoypad(JOY_1);
         u16 pressed = pad & ~prev_pad;
         u16 released = prev_pad & ~pad;
@@ -1630,7 +1467,7 @@ int main(bool hardReset)
                 : (menu_sel + MENU_ITEMS - 1) % MENU_ITEMS;
             draw_menu();
         }
-        if (title && menu_sel > 0 &&
+        if (title && menu_sel > 0 && menu_sel < 4 &&
             (pressed & (BUTTON_A | BUTTON_B | BUTTON_C)))
         {
             if (menu_sel == 1) debug_hud = !debug_hud;
@@ -1685,25 +1522,87 @@ int main(bool hardReset)
         }
         else
             ease_yaw();
+        if (title)
+        {
+            if ((pressed & BUTTON_START) ||
+                ((menu_sel == 0 || menu_sel == 4) && (pressed & BUTTON_A)))
+            {
+                restart = TRUE;
+                watch = menu_sel == 4;
+            }
+        }
+        else if (sequence_menu)
+        {
+            u16 count = at_end ? 3 : 2;
+            if (pressed & (BUTTON_UP | BUTTON_DOWN))
+            {
+                choice = (choice + ((pressed & BUTTON_DOWN) ? 1 : count - 1)) % count;
+                draw_sequence_menu();
+            }
+            else if ((pressed & BUTTON_B) || ((pressed & BUTTON_A) && choice == 1))
+            {
+                sequence_menu = at_end = FALSE;
+                draw_hud(sel, turn);
+            }
+            else if (pressed & BUTTON_A)
+            {
+                if (choice == 2)
+                    restart = TRUE;
+                else if (seq_finish(&sequence))
+                {
+                    if (!at_end)
+                    {
+                        SRAM_enable();
+                        saved = seq_save(&sequence);
+                        SRAM_disable();
+                    }
+                    watch = restart = TRUE;
+                }
+            }
+            if (released & BUTTON_START) start_used_for_cam = TRUE;
+            pressed = 0;
+        }
+        else if (!replaying && !play_steps_left &&
+                 ((pressed & BUTTON_Y) || ((pad & BUTTON_START) && (pressed & BUTTON_C))))
+        {
+            sequence_menu = TRUE;
+            choice = sequence.count ? 0 : 1;
+            draw_sequence_menu();
+            pressed = 0;
+        }
+        if (sequence_menu || replaying || play_steps_left)
+        {
+            if (pad & BUTTON_START) start_used_for_cam = TRUE;
+        }
         if (released & BUTTON_START)
         {
-            if (!title && play_steps_left == 0 && !start_used_for_cam)
+            if (!title && !sequence_menu && !replaying && !play_steps_left && !start_used_for_cam && !restart)
             {
-                in_playback = TRUE;
-                play_steps_left = TURN_STEPS;
-                play_phase = 0;
-                turn_frame = 0;
-                turn_start = vtimer;
-                draw_hud_line(1, sel, turn);
+                if (seq_commit(&sequence))
+                {
+                    in_playback = TRUE;
+                    play_steps_left = TURN_STEPS;
+                    play_phase = turn_frame = 0;
+                    turn_start = vtimer;
+                    draw_hud_line(0, sel, turn);
+                }
+                else
+                {
+                    sequence_menu = TRUE;
+                    choice = 0;
+                    draw_sequence_menu();
+                }
             }
             start_used_for_cam = FALSE;
         }
 
-        if (title && ((pressed & BUTTON_START) ||
-                      (menu_sel == 0 && (pressed & BUTTON_A))))
+        if (restart)
         {
-            title = FALSE;
-            start_used_for_cam = TRUE; /* ignore this Start release */
+            title = sequence_menu = at_end = FALSE;
+            replaying = watch;
+            replay_pos = 0;
+            if (!watch) sequence.count = 0;
+            start_used_for_cam = (pad & BUTTON_START) != 0;
             reset_body();
             snapshot_prev();
             turn = 0;
@@ -1717,38 +1616,47 @@ int main(bool hardReset)
             cam_preset = 1;
             cam_yaw_t = cam_presets[1].yaw;
             cam_pitch = cam_presets[1].pitch;
-            for (play_phase = 22; play_phase < 27; play_phase++)
+            for (play_phase = 21; play_phase < 27; play_phase++)
                 VDP_drawTextFill("", 1, play_phase, 38);
             play_phase = 0;
             attract_move_shown = 255;
             draw_hud(sel, turn);
         }
-        else if (!title && play_steps_left == 0 && pressed)
+        else if (!title && !sequence_menu && !replaying && play_steps_left == 0 && pressed)
         {
             bool hud = TRUE;
+            int code = -1;
             u16 old_sel = sel;
             if (pressed & BUTTON_DOWN)
-                sel = (sel + 1) % SB_JOINT_COUNT;
+                sel = joint_rows[(joint_row(sel) + 1) % SB_JOINT_COUNT];
             else if (pressed & BUTTON_UP)
-                sel = (sel + SB_JOINT_COUNT - 1) % SB_JOINT_COUNT;
+                sel = joint_rows[(joint_row(sel) + SB_JOINT_COUNT - 1) % SB_JOINT_COUNT];
             else if (pressed & BUTTON_A)
-                sb_body_set_joint_state(&body, sel, SB_CONTRACT);
+                code = sel * 4 + SB_CONTRACT;
             else if (pressed & BUTTON_B)
-                sb_body_set_joint_state(&body, sel, SB_EXTEND);
+                code = sel * 4 + SB_EXTEND;
             else if (pressed & BUTTON_X)
             {
-                /* Debug: shove fighter right, zoom/framing test. */
-                sb_body_translate(&body, FX_MILLI(500), 0, 0);
-                snapshot_prev();
+                code = SEQ_MOVE;
             }
             else if (pressed & BUTTON_C)
             {
                 u8 st = body.joints[sel].state;
-                sb_body_set_joint_state(&body, sel,
-                    (st == SB_HOLD) ? SB_RELAX : SB_HOLD);
+                code = sel * 4 + ((st == SB_HOLD) ? SB_RELAX : SB_HOLD);
             }
             else
                 hud = FALSE;
+            if (code >= 0)
+            {
+                if (!seq_edit(&sequence, &body, (u8)code))
+                {
+                    hud = FALSE;
+                    choice = 0;
+                    sequence_menu = TRUE;
+                    draw_sequence_menu();
+                }
+                else if (code == SEQ_MOVE) snapshot_prev();
+            }
             if (hud)
             {
                 draw_hud_line(1, sel, turn);
@@ -1781,7 +1689,43 @@ int main(bool hardReset)
             }
         }
 
-        if (play_steps_left > 0)
+        /* Preserve the last interpolation frame at a replay boundary.
+         * The next turn starts without a planning pause. */
+        if (replaying && !play_steps_left && !play_phase)
+        {
+            if (replay_pos == sequence.count)
+            {
+                replaying = in_playback = FALSE;
+                sequence_menu = at_end = TRUE;
+                choice = 0;
+                draw_hud_line(0, sel, turn);
+                draw_sequence_menu();
+            }
+            else
+            {
+                u16 pos = replay_pos;
+                replay_pos = seq_next(&sequence, &body, replay_pos);
+                /* Redraw only edited rows between turns. */
+                while (pos < replay_pos)
+                {
+                    u8 code = sequence.code[pos++];
+                    if (code < SEQ_MOVE) draw_joint_row(code >> 2, sel);
+                }
+                play_steps_left = TURN_STEPS;
+                turn_frame = 0;
+                turn_start = vtimer;
+                in_playback = TRUE;
+                draw_hud_line(0, sel, turn);
+                draw_hud_line(1, sel, turn);
+                if (!turn)
+                {
+                    VDP_drawTextFill(saved ? "FINAL SAVED   REPLAY" : "RAM ONLY   REPLAY", 1, 26, 38);
+                    VDP_drawTextFill("LEFT / RIGHT  ROTATE CAMERA", 1, 27, 38);
+                }
+            }
+        }
+
+        if (play_steps_left > 0 || (replaying && play_phase))
         {
             if (play_phase == 0)
             {
@@ -1795,7 +1739,7 @@ int main(bool hardReset)
                 {
                     turn++;
                     plan_frames = 0;
-                    in_playback = FALSE;
+                    in_playback = replaying;
                     if (title)
                     {
                         demo_turn++;
@@ -1817,7 +1761,11 @@ int main(bool hardReset)
                     {
                         turn_frames = (u16)(vtimer - turn_start);
                         draw_hud_line(1, sel, turn);
-                        draw_hud_line(5, sel, turn);
+                        if (!replaying)
+                        {
+                            draw_hud_line(0, sel, turn);
+                            draw_hud_line(5, sel, turn);
+                        }
                     }
                 }
             }
@@ -1828,11 +1776,11 @@ int main(bool hardReset)
         }
         else
         {
-            pv_show = !title && sb_preview_pose(&body, sel, pv_pos) &&
+            pv_show = !title && !sequence_menu && sb_preview_pose(&body, sel, pv_pos) &&
                       ((frame >> 4) & 1);
             prof_mark(PH_IN, &t_mark);
             draw_fighter(FRAMES_PER_STEP, sel,
-                         !title && ((frame >> 3) & 1));
+                         !title && !sequence_menu && ((frame >> 3) & 1));
         }
         prof_mark(PH_DR, &t_mark);
         /* Balls and lines from one projection, both queued for the

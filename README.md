@@ -10,6 +10,35 @@ each joint (contract, extend, hold, relax), then a fixed number of
 frames plays out under physics. Single-fighter sandbox for now:
 plan a move, watch it play out, plan the next.
 
+## Warrior and sequence controls
+
+The current fighter draws 27 shaded balls. All 21 physics points remain,
+with one midpoint on each forearm, thigh and shin. The selection ring,
+eyes, belt and shadow bring the maximum to 31 sprites. The older captures
+below show the earlier artwork.
+
+- Up/Down selects a joint. Right and left are adjacent for each pair,
+  including HIP R, HIP L, KNEE R and KNEE L. A contracts, B extends and
+  C toggles hold/relax. Left/Right rotates the view. Mode/Z cycles views
+  or hold Start and tap Left/Right. X applies the debug translation.
+- Tap Start to play five steps. Open the sequence menu with Y or hold
+  Start and tap C. Choose with Up/Down, confirm with A or return with B.
+- **Finish & Play** commits any pending edits as one last five-step turn,
+  saves the final and replays all turns from guard without planning pauses.
+  With no pending edits it ends on the last played turn. To finish on
+  an unchanged pose, play a turn before opening the menu.
+- At the end choose Replay Again, Continue from the final pose or New
+  Sequence. Starting over leaves the last SRAM save intact until the
+  next Finish & Play. Select Play Final on the title screen after restart.
+- Each joint edit, X press and turn boundary takes one byte of the
+  1,024-byte recording. One byte is reserved to finish the current turn.
+  At capacity the menu opens instead of losing an input silently.
+  The save stores gameplay commands, excluding camera motion and pauses.
+  It uses two alternating SRAM banks for one final. If verification fails,
+  RAM ONLY means the replay is available for this session only.
+
+## Earlier captures and benchmarks
+
 ![SegaBash attract mode rendering, 5 seconds](docs/render-5s.gif)
 
 Attract mode orbit with basic moves, 5 second capture from
@@ -54,14 +83,7 @@ between ROM and host tests (`src/physics.c`, `make -C host test`),
 BlastEm for verification. Build with `tools/build.sh`, screenshot
 with `tools/screenshot.sh docs/spike.png`.
 
-Controls (pad 1): the title has a menu (Up/Down pick, A/B/C
-toggle): START GAME, STATS (fps, profile and bench HUD, off by
-default) and BONES (skeleton lines, off by default). Start begins.
-In planning the 18 joints are a numbered list on the left (cursor,
-number, name, state icon); Up/Down move the cursor, A contract,
-B extend, C hold/relax, Left/Right rotate camera, Mode/Z camera
-presets (3-button: hold Start, tap Left/Right), Start (on release)
-plays the 5-step turn, X debug shove.
+Title options include stats, skeleton lines and free camera.
 
 V16 physics: Toribash-style joints. Limb joints are hinges with
 hard angle ranges (no backward bending), contract/extend drive to
