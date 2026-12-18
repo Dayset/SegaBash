@@ -1,0 +1,129 @@
+#include <assert.h>
+#include <stdio.h>
+#include <math.h>
+#include "boxes.h"
+#include "attract.h"
+
+static sb_body body;
+static sb_box_motion motion;
+
+static void length(int a, int b, double units)
+{
+    const sb_point *p = &body.points[a], *q = &body.points[b];
+    double x = (p->x-q->x)/64., y = (p->y-q->y)/64., z = (p->z-q->z)/64.;
+    assert(fabs(sqrt(x*x+y*y+z*z)-units) < 4.);
+}
+
+static void run(int ticks)
+{
+    while (ticks--) {
+        int side;
+        sb_boxes_step(&body, &motion);
+        assert(sb_boxes_bottom(&body, &motion) >= 0);
+        length(SB_NECK, SB_HEAD, 101);
+        length(SB_PELVIS, SB_LUMBAR, 157);
+        length(SB_LUMBAR, SB_CHEST, 305);
+        for (side = 0; side < 2; side++) {
+            int arm = SB_R_SHOULDER + 4*side, leg = SB_R_HIP + 4*side;
+            int knee = motion.angle[SB_J_R_KNEE + 4*side];
+            assert(knee >= 0 && knee <= 150*16);
+            length(arm, arm+1, 188);
+            length(arm+1, arm+2, 352);
+            length(arm+2, arm+3, 84);
+            length(leg, leg+1, 384);
+            length(leg+1, leg+2, 352);
+            length(leg+2, leg+3, 136);
+        }
+    }
+}
+
+static void settle(int drop, int roll)
+{
+    uint32_t hash;
+    sb_boxes_init(&body, &motion);
+    sb_body_set_all_joint_states(&body, SB_RELAX);
+    motion.angle[BOX_ROLL] = roll*16;
+    sb_body_translate(&body, 0, drop*FX_ONE, 0);
+    if (drop) {
+        run(10);
+        assert(!motion.supported && motion.vy == 10*body.gravity_step);
+    }
+    run(600);
+    assert(motion.asleep && motion.supported);
+    assert(body.points[SB_PELVIS].y < FX_MILLI(450));
+    hash = sb_body_hash(&body);
+    run(1200);
+    assert(hash == sb_body_hash(&body));
+    sb_body_set_joint_state(&body, SB_J_NECK, SB_EXTEND);
+    run(1);
+    assert(!motion.asleep);
+}
+
+static uint32_t demo(void)
+{
+    unsigned i;
+    uint32_t hash = 0;
+    for (i = 0; i < SB_ATTRACT_PHASE_COUNT; i++) {
+        const sb_attract_phase *p = &sb_attract_phases[i];
+        int j;
+        if (!i || p->move != sb_attract_phases[i-1].move)
+            sb_boxes_init(&body, &motion);
+        for (j = 0; j < SB_ATTRACT_MAX_JOINTS && p->joints[j][0] != 255; j++)
+            sb_body_set_joint_state(&body, p->joints[j][0], p->joints[j][1]);
+        run(p->turns*5);
+        hash = hash*31u + sb_body_hash(&body);
+    }
+    return hash;
+}
+
+/* Six mixed turns, then release every joint. Keep the seed fixed so
+ * contact chatter in any of these poses is reproducible. */
+static void release_after_motion(void)
+{
+    uint32_t seed = 721;
+    int i, turn, j;
+    for (i = 0; i < 100; i++) {
+        sb_boxes_init(&body, &motion);
+        for (turn = 0; turn < 6; turn++) {
+            for (j = 0; j < SB_JOINT_COUNT; j++) {
+                seed = seed*1664525u + 1013904223u;
+                sb_body_set_joint_state(&body, j, seed >> 30);
+            }
+            run(5);
+        }
+        sb_body_set_all_joint_states(&body, SB_RELAX);
+        run(1000);
+        assert(motion.asleep && motion.supported);
+    }
+}
+
+int main(void)
+{
+    int j, state;
+    uint32_t hash;
+    sb_boxes_init(&body, &motion);
+    hash = sb_body_hash(&body);
+    run(600);
+    assert(hash == sb_body_hash(&body));
+    settle(0, 0);
+    settle(2, 0);
+    settle(0, 50);
+    for (j = 0; j < SB_JOINT_COUNT; j++) {
+        for (state = SB_CONTRACT; state <= SB_EXTEND; state++) {
+            int start;
+            sb_boxes_init(&body, &motion);
+            start = motion.angle[j];
+            sb_body_set_joint_state(&body, j, state);
+            run(20);
+            if (motion.angle[j] == start) printf("blocked %d %d\n", j, state);
+            assert(motion.angle[j] != start);
+            run(180);
+            assert(motion.speed[j] == 0);
+        }
+    }
+    release_after_motion();
+    hash = demo();
+    assert(hash == demo());
+    puts("Box rig, drops, sleep, wake, motor limits and demo passed");
+    return 0;
+}

@@ -1,5 +1,6 @@
 #include "genesis.h"
 #include "physics.h"
+#include "boxes.h"
 #include "attract.h"
 #include <sram.h>
 #include "sequence.h"
@@ -144,6 +145,7 @@ static const u16 pal_bg[16] = {
 };
 
 static sb_body body;
+static sb_box_motion motion, bench_motion;
 /* Previous step positions for interpolation, [point][xyz]. */
 static fx prev_pos[SB_POINT_COUNT][3];
 
@@ -292,15 +294,7 @@ static u32 line_prev_row_mask; /* rows queued last build, to clear */
 
 static void reset_body(void)
 {
-    sb_body_init(&body);
-    /* ROM solver budget v9: one body, so 6 substeps x 1 iteration
-     * costs about 1.5x the old per-body 4x1 and still steps faster
-     * than the old pair. Host measured: demo 3 loops end head
-     * 1.620, min head-pelvis 0.632 (4x1: 1.493, 0.613); hold-all
-     * 600 steps head 1.607 (4x1 falls to 1.037). 4x2 was stabler
-     * still (drift 2.0 vs 5.2 units) but steps at the old pair
-     * rate, so 6x1 is the rate/stability balance. */
-    body.substeps = 6; body.iterations = 1;
+    sb_boxes_init(&body, &motion);
 }
 
 static void snapshot_prev(void)
@@ -365,7 +359,7 @@ static s16 ease8(s16 v, s16 to)
  * pass. */
 #define POSE_PREV 255
 /* Planning preview: pose after the selected joint's drive, flipped
- * with the current pose every 16 frames (see sb_preview_pose). */
+ * with the current pose every 16 frames (see sb_boxes_preview). */
 static fx pv_pos[SB_POINT_COUNT][3];
 static bool pv_show;
 static void compute_proj(u16 interp, bool update_framing)
@@ -668,8 +662,11 @@ static sb_body bench;
 static u16 bench_count;
 static void bench_physics(void)
 {
-    sb_body_step(&bench);
-    if ((++bench_count & 31) == 0) bench = body;
+    sb_boxes_step(&bench, &bench_motion);
+    if ((++bench_count & 31) == 0) {
+        bench = body;
+        bench_motion = motion;
+    }
 }
 static void bench_proj(void) { compute_proj(FRAMES_PER_STEP, TRUE); }
 static void bench_lines(void) { build_lines(); }
@@ -695,9 +692,10 @@ static u16 bench_run(void (*fn)(void), u16 n)
 static void run_benchmarks(void)
 {
     bench = body;
+    bench_motion = motion;
     SYS_setVIntCallback(vint_cb);
     SYS_doVBlankProcess();
-    /* Physics over 60 frames for 1/s resolution, single body 6x1. */
+    /* Physics over 60 frames for 1/s resolution, one articulated warrior. */
     bench_steps = bench_run(bench_physics, 60);
     bench_proj_builds = bench_run(bench_proj, 30);
     bench_line_builds = bench_run(bench_lines, 30);
@@ -1317,7 +1315,7 @@ static void orbit_yaw(void)
     cam_yaw = cam_yaw_t = (orbit_base + 2 * (u16)(vtimer + 1)) & YAW_MASK;
 }
 
-/* Called after each physics substep (6 per step). In attract, once
+/* Called between box integration and contact resolution. In attract, once
  * per VBlank at most, draw a frame from the pre-step snapshot so the
  * orbit keeps turning through the step instead of freezing for it.
  * The VInt sends it. Player turns do not use it: that would slow
@@ -1756,7 +1754,7 @@ int main(bool hardReset)
                     sprintf(progress, "CACHING TURN %u", (unsigned)(movie.steps / TURN_STEPS + 1));
                     VDP_drawTextFill(progress, 1, 27, 38);
                 }
-                sb_body_step(&body);
+                sb_boxes_step(&body, &motion);
                 replay_append(&movie, &body);
                 --prep_left;
                 SYS_doVBlankProcess();
@@ -1767,6 +1765,7 @@ int main(bool hardReset)
              * exact continuation state, including previous positions,
              * motor targets and axes. Only the display copy changes. */
             bench = body;
+            bench_motion = motion;
             reset_body();
             preparing = FALSE;
             replaying = in_playback = TRUE;
@@ -1819,6 +1818,7 @@ int main(bool hardReset)
             if (tick == duration)
             {
                 body = bench;
+                motion = bench_motion;
                 snapshot_prev();
                 replaying = in_playback = FALSE;
                 sequence_menu = at_end = TRUE;
@@ -1837,7 +1837,7 @@ int main(bool hardReset)
             if (play_phase == 0)
             {
                 snapshot_prev();
-                sb_body_step(&body);
+                sb_boxes_step(&body, &motion);
                 if (!title) replay_append(&movie, &body);
                 while (vint_flush) ;  /* hook frame not sent yet */
                 sim_steps++;
@@ -1882,8 +1882,8 @@ int main(bool hardReset)
         }
         else
         {
-            pv_show = !title && !sequence_menu && sb_preview_pose(&body, sel, pv_pos) &&
-                      ((frame >> 4) & 1);
+            pv_show = !title && !sequence_menu && ((frame >> 4) & 1) &&
+                      sb_boxes_preview(&body, &motion, sel, pv_pos);
             prof_mark(PH_IN, &t_mark);
             draw_fighter(FRAMES_PER_STEP, sel,
                          !title && !sequence_menu && ((frame >> 3) & 1));
