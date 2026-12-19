@@ -1,6 +1,7 @@
 #include "genesis.h"
 #include "physics.h"
 #include "boxes.h"
+#include "samples.h"
 #include "attract.h"
 #include <sram.h>
 #include "sequence.h"
@@ -158,6 +159,16 @@ static u16 worst_scanline;     /* single fighter worst */
 static u16 sprite_count;       /* sprites in last draw */
 static bool in_playback;
 static sb_sequence sequence;
+static u8 rules = 1;  /* default: double strength, normal gravity */
+static sb_combo combos[COMBO_COUNT], draft;
+static u16 slot;
+static bool editing;
+
+static void sound(u8 events)
+{
+    if (events & SB_LAND) XGM_startPlayPCM(64, 8, SOUND_PCM_CH2);
+    if (events & SB_BLOCK) XGM_startPlayPCM(65, 8, SOUND_PCM_CH3);
+}
 static bool preparing, replaying, sequence_menu, at_end, saved;
 static u16 replay_pos, choice;
 static bool debug_hud;   /* Y toggles bench/profile HUD (v13) */
@@ -297,6 +308,8 @@ static u32 line_prev_row_mask; /* rows queued last build, to clear */
 static void reset_body(void)
 {
     sb_boxes_init(&body, &motion);
+    motion.double_power = rules & 1;
+    if (rules & 2) body.gravity_step /= 2;
 }
 
 static void snapshot_prev(void)
@@ -342,6 +355,42 @@ static inline s32 m16(s16 a, s16 b)
 
 #include "replay.h"
 static sb_replay movie;
+/* Two bits per step. Audio keeps exact timing even after pose compaction. */
+static u8 cues[(SEQ_CAP * SEQ_STEPS + 3) / 4];
+
+static void capture_step(bool audible)
+{
+    u16 i = movie.steps >> 2, shift = (movie.steps & 3) * 2;
+    cues[i] = (cues[i] & ~(3 << shift)) | (motion.events << shift);
+    replay_append(&movie, &body);
+    if (audible) sound(motion.events);
+}
+
+typedef struct {
+    sb_box_motion state;
+    fx x, y, z;
+    u16 steps;
+} checkpoint;
+static checkpoint boundary, undo;
+
+static void remember_pose(void)
+{
+    const sb_point *p = &body.points[SB_PELVIS];
+    undo = boundary;
+    boundary.state = motion;
+    boundary.x = p->x; boundary.y = p->y; boundary.z = p->z;
+    boundary.steps = movie.steps;
+}
+
+static void restore_pose(void)
+{
+    motion = boundary.state;
+    sb_boxes_restore(&body, &motion, boundary.x, boundary.y, boundary.z);
+    body.step_count = movie.steps = boundary.steps;
+    /* A compacted cache may need its last partial key replaced. */
+    replay_capture(&movie.pose[(movie.steps + (1 << movie.shift) - 1) >> movie.shift], &body);
+    snapshot_prev();
+}
 
 /* Lerp 1/8 toward a target, snapping the last unit. */
 static s16 ease8(s16 v, s16 to)
@@ -1111,12 +1160,15 @@ static char *put_metres(char *p, u16 value)
 
 static void draw_measures(void)
 {
-    char buf[38];
+    char buf[48];
     const sb_point *p = &body.points[SB_PELVIS];
     s16 x = fx8(p->x) - movie.pose[0].xyz[SB_PELVIS][0];
     s16 z = fx8(p->z) - movie.pose[0].xyz[SB_PELVIS][2];
     char *end = put_metres(put_s(buf, "DIST "), ground_distance(x,z));
     end = put_metres(put_s(end, "   HIP HEIGHT "), fx8(p->y));
+    end = put_s(end, "  C");
+    *end++ = '1' + slot;
+    if (editing) end = put_s(end, " REC");
     *end = 0;
     hud_text(2, buf);
 }
@@ -1229,9 +1281,9 @@ static void draw_hud_line(u16 line, u16 sel_joint, u16 turn)
         else
         {
             VDP_setTextPalette(PAL0);
-            VDP_drawTextFill("UD JOINT LR UP/LOW B+PAD VIEW START GO",
+            VDP_drawTextFill("UD JOINT LR VIEW B+LR BODY B+UD EXTRA",
                              1, 26, 38);
-            VDP_drawTextFill("A CONTRACT B EXTEND C HOLD ABC MENU",
+            VDP_drawTextFill("A FLEX B EXT C HOLD ABC MENU START GO",
                              1, 27, 38);
         }
         break;
@@ -1243,7 +1295,7 @@ static void draw_hud_line(u16 line, u16 sel_joint, u16 turn)
  * cursor, number, name, state icon in the state colour. The
  * selected row is white with a cursor, the rest gray. */
 #define LIST_ROW0 4
-#define LEG_ROW 10     /* GLUTE R, number 11 on screen */
+
 static u16 list_row[16];
 static void draw_joint_row(u16 j, u16 sel_joint)
 {
@@ -1279,14 +1331,62 @@ static void draw_joint_list(u16 sel_joint)
         draw_joint_row(j, sel_joint);
 }
 
-/* The sequence menu temporarily occupies the joint list panel. */
+/* Presets store simultaneous joint commands, independent of pose. */
+static void combo_action(u16 key, u16 sel)
+{
+    char label[48];
+    const char *status = "EMPTY";
+    if (key & BUTTON_DOWN)
+    {
+        /* Prefer an unused slot. Never overwrite until an explicit save. */
+        for (u16 n = 0; n < COMBO_COUNT; ++n)
+        {
+            u16 candidate = (slot + n) % COMBO_COUNT;
+            if (!combos[candidate].mask) { slot = candidate; break; }
+        }
+        draft.mask = 0;
+        editing = TRUE;
+        status = "NEW - EDIT JOINTS THEN C+RIGHT";
+    }
+    else if (key & BUTTON_RIGHT)
+    {
+        if (editing && draft.mask)
+        {
+            combos[slot] = draft;
+            editing = FALSE;
+            SRAM_enable();
+            status = combo_store(slot, &draft) ? "SAVED - C+UP TO DEPLOY" : "RAM ONLY";
+            SRAM_disable();
+        }
+        else status = "NO EDITS";
+    }
+    else if (combos[slot].mask)
+    {
+        if (!combo_apply(&combos[slot], &sequence, &body)) status = "RECORDING FULL";
+        else
+        {
+            editing = (key & BUTTON_LEFT) != 0;
+            if (editing) draft = combos[slot];
+            status = editing ? "EDIT - C+RIGHT TO SAVE" : "APPLIED";
+            draw_joint_list(sel);
+            draw_hud_line(1, sel, 0);
+        }
+    }
+    sprintf(label, "COMBO %u %s", (unsigned)slot+1, status);
+    VDP_drawTextFill(label, 1, 27, 38);
+    sound(SB_LAND);
+}
+
 static void draw_sequence_menu(void)
 {
     u16 i;
-    const char *items[3] = {
+    char combo_label[] = "COMBO 1 EMPTY";
+    const char *items[5] = {
         at_end ? "REPLAY AGAIN" : "FINISH & PLAY",
-        "CONTINUE", "NEW SEQUENCE"
+        "CONTINUE", combo_label, "UNDO TURN", "NEW SEQUENCE"
     };
+    combo_label[6] += slot;
+    if (combos[slot].mask) combo_label[7] = 0;
     for (i = 0; i < SB_JOINT_COUNT; i++)
         VDP_drawTextFill("", 1, LIST_ROW0 + i, 16);
     VDP_setTextPalette(PAL2);
@@ -1296,7 +1396,7 @@ static void draw_sequence_menu(void)
                      !sequence.count ? "NO STEPS YET" :
                      sequence.count >= SEQ_CAP - 1 ? "RECORDING FULL" :
                      "SAVES FINAL", 1, 7, 16);
-    for (i = 0; i < (at_end ? 3 : 2); i++)
+    for (i = 0; i < (at_end ? 5 : movie.steps ? 4 : 3); i++)
     {
         VDP_setTextPalette(i == choice ? PAL1 : PAL0);
         VDP_drawText(i == choice ? ">" : " ", 1, 10 + i * 2);
@@ -1304,15 +1404,18 @@ static void draw_sequence_menu(void)
     }
     VDP_setTextPalette(PAL0);
     VDP_drawTextFill("UP/DOWN SELECT   A OK   B BACK", 1, 26, 38);
-    VDP_drawTextFill(at_end ? "CONTINUE FROM THE LAST POSE" :
+    VDP_drawTextFill(choice == 2 ? "LR SLOT   A SELECT   C+UP DEPLOY" :
+                     choice == 3 ? "DROP LAST TURN AND PENDING EDITS" :
+                     at_end ? "CONTINUE FROM THE LAST POSE" :
                      "FINISH SAVES AND REPLAYS ALL TURNS", 1, 27, 38);
 }
 
-#define MENU_ITEMS (saved ? 5 : 4)
+#define MENU_ITEMS (saved ? 7 : 6)
 static u16 menu_sel;
 static void draw_menu(void)
 {
-    static const char *item[5] = { "START GAME", "STATS", "BONES", "FREE CAM", "PLAY FINAL" };
+    static const char *item[7] = { "START GAME", "STATS", "BONES", "FREE CAM",
+                                   "POWER ", "GRAVITY ", "PLAY FINAL" };
     bool val[4] = { FALSE, debug_hud, show_bones, free_cam };
     char buf[20];
     u16 i;
@@ -1320,6 +1423,8 @@ static void draw_menu(void)
     {
         char *p = put_s(buf, i == menu_sel ? ">" : " ");
         p = put_s(p, item[i]);
+        if (i == 4) p = put_s(p, rules & 1 ? "2X" : "1X");
+        if (i == 5) p = put_s(p, rules & 2 ? "50%" : "100%");
         if (i > 0 && i < 4)
         {
             while (p < buf + 10) *p++ = ' ';
@@ -1327,7 +1432,7 @@ static void draw_menu(void)
         }
         *p = 0;
         VDP_setTextPalette(i == menu_sel ? PAL1 : PAL0);
-        VDP_drawTextFill(buf, 27, 21 + i, 13);
+        VDP_drawTextFill(buf, 27, 19 + i, 13);
     }
     VDP_setTextPalette(PAL0);
 }
@@ -1446,9 +1551,10 @@ int main(bool hardReset)
     u16 prev_pad = 0, pending_button = 0;
     const u16 abc = BUTTON_A | BUTTON_B | BUTTON_C;
     const u16 dpad = BUTTON_UP | BUTTON_DOWN | BUTTON_LEFT | BUTTON_RIGHT;
-    bool b_turned = FALSE;   /* this B press steered the camera */
+    bool b_turned = FALSE;   /* B was used as a modifier */
     bool wait_release = FALSE;
-    u16 recorded = 0, prep_left = 0;
+    u16 recorded = 0, prep_left = 0, cue_pos = 0;
+    bool rewinding = FALSE;
     u32 movie_start = 0;
     bool start_used_for_cam = FALSE;
     /* Attract basic moves showcase: punch, noobclap, kick,
@@ -1496,12 +1602,15 @@ int main(bool hardReset)
     VDP_drawText("SEGABASH", 1, 1);
     VDP_drawText("benchmarking...", 1, 2);
     run_benchmarks();
+    XGM_setPCM(64, pcm_land, sizeof pcm_land);
+    XGM_setPCM(65, pcm_block, sizeof pcm_block);
     sb_substep_hook = step_hook;
     orbit_base = cam_yaw - 2 * (u16)vtimer;
 
     SRAM_enableRO();
     {
         int bank = seq_latest();
+        for (u16 i = 0; i < COMBO_COUNT; i++) combo_load(i, &combos[i]);
         saved = bank >= 0 && seq_read((u16)bank, &sequence);
     }
     SRAM_disable();
@@ -1513,6 +1622,7 @@ int main(bool hardReset)
     while (TRUE)
     {
         bool restart = FALSE, watch = FALSE, orbit, b_tap;
+        bool planning, group, combo;
         u16 pad = JOY_readJoypad(JOY_1);
         u16 pressed = pad & ~prev_pad;
         u16 released = prev_pad & ~pad;
@@ -1525,17 +1635,19 @@ int main(bool hardReset)
         if (dt > 8) dt = 8;
         prev_pad = pad;
 
-        /* Hold B and use the D-pad to move the camera. Only a B press
-         * that never did so counts as a button press, on release. */
-        orbit = !title && (pad & BUTTON_B) && (pad & dpad);
+        planning = !title && !sequence_menu && !replaying && !preparing && !play_steps_left;
+        group = planning && (pad & abc) == BUTTON_B && (pad & dpad);
+        combo = planning && (pad & abc) == BUTTON_C && (pad & dpad);
+        orbit = (replaying && (pad & BUTTON_B) && (pad & dpad)) ||
+                (planning && (pad & abc) == BUTTON_A && (pad & (BUTTON_UP | BUTTON_DOWN)));
         if (pressed & BUTTON_B) b_turned = FALSE;
-        if (orbit) b_turned = TRUE;
+        if (orbit || group) b_turned = TRUE;
         b_tap = (released & BUTTON_B) && !b_turned;
 
         /* D-pad repeat is timed in VBlanks, independent of render cost. */
         {
             u16 nav = pad & (BUTTON_UP | BUTTON_DOWN);
-            if (!nav || nav == (BUTTON_UP | BUTTON_DOWN) || preparing || orbit ||
+            if (!nav || nav == (BUTTON_UP | BUTTON_DOWN) || preparing || orbit || group || combo ||
                 replaying || (!title && play_steps_left) || (pressed & nav))
                 repeat_wait = 16;
             else if (dt >= repeat_wait)
@@ -1549,7 +1661,15 @@ int main(bool hardReset)
         /* Defer a joint edit until release: staggered A+B+C must
          * never alter the pose before the third button arrives.
          * Swallow the chord until all three buttons are up. */
-        if (wait_release)
+        if (group || combo || (planning && orbit))
+        {
+            pending_button = 0;
+            wait_release = TRUE;
+            pressed &= ~abc;
+            if (combo && (pressed & dpad)) combo_action(pressed, sel);
+            if (combo || orbit) pressed &= ~dpad;
+        }
+        else if (wait_release)
         {
             pressed &= ~abc;
             if (!(pad & abc)) wait_release = FALSE;
@@ -1566,11 +1686,6 @@ int main(bool hardReset)
             {
                 if (!pending_button) pending_button = pressed & abc;
                 pressed &= ~abc;
-                if (orbit)
-                {
-                    pending_button = 0;
-                    wait_release = TRUE;
-                }
                 if (pending_button && ((released & pending_button) ||
                     (pressed & (BUTTON_START | BUTTON_UP | BUTTON_DOWN))))
                 {
@@ -1580,25 +1695,25 @@ int main(bool hardReset)
             }
         }
 
-        /* Camera: B plus Left/Right rotates, a tap is one 5.625 degree
-         * notch, holding keeps turning about 63 degrees/s. B plus Up/Down
-         * raises and lowers it. The title and replays have no joint list
-         * to steer, so there Left/Right needs no B. Mode or Z cycles
-         * presets. On a 3-button pad, hold Start and tap Left/Right
-         * to cycle presets; the turn then starts on Start release
-         * only if Start was not used for the camera. The view eases
-         * to every new target, presets included. */
+        /* Plain Left/Right rotates. Modifiers consume their directions. */
+        if (title || sequence_menu)
+        {
+            if (pressed & (BUTTON_UP | BUTTON_DOWN | BUTTON_B)) sound(SB_BLOCK);
+            else if (pressed & (BUTTON_A | BUTTON_START | BUTTON_C)) sound(SB_LAND);
+        }
         if (title && (pressed & (BUTTON_UP | BUTTON_DOWN)))
         {
             menu_sel = (pressed & BUTTON_DOWN) ? (menu_sel + 1) % MENU_ITEMS
                 : (menu_sel + MENU_ITEMS - 1) % MENU_ITEMS;
             draw_menu();
         }
-        if (title && menu_sel > 0 && menu_sel < 4 &&
+        if (title && menu_sel > 0 && menu_sel < 6 &&
             (pressed & (BUTTON_A | BUTTON_B | BUTTON_C)))
         {
             if (menu_sel == 1) debug_hud = !debug_hud;
             else if (menu_sel == 2) show_bones = !show_bones;
+            else if (menu_sel == 4) rules ^= 1;
+            else if (menu_sel == 5) rules ^= 2;
             else
             {
                 free_cam = !free_cam;
@@ -1625,7 +1740,7 @@ int main(bool hardReset)
             draw_hud_line(1, sel, turn);
         }
         else if ((pad & (BUTTON_LEFT | BUTTON_RIGHT)) &&
-                 (orbit || title || replaying))
+                 !group && !combo && !sequence_menu && !(pad & BUTTON_START))
         {
             s16 v = (pressed & (BUTTON_LEFT | BUTTON_RIGHT)) ? 16 : 3 * dt;
             if (pad & BUTTON_LEFT) v = -v;
@@ -1660,29 +1775,59 @@ int main(bool hardReset)
         if (title)
         {
             if ((pressed & BUTTON_START) ||
-                ((menu_sel == 0 || menu_sel == 4) && (pressed & BUTTON_A)))
+                ((menu_sel == 0 || menu_sel == 6) && (pressed & BUTTON_A)))
             {
                 restart = TRUE;
-                watch = menu_sel == 4;
+                watch = menu_sel == 6;
             }
         }
         else if (sequence_menu)
         {
-            u16 count = at_end ? 3 : 2;
+            u16 count = at_end ? 5 : movie.steps ? 4 : 3;
             if (pressed & (BUTTON_UP | BUTTON_DOWN))
             {
                 choice = (choice + ((pressed & BUTTON_DOWN) ? 1 : count - 1)) % count;
                 draw_sequence_menu();
             }
-            else if ((pressed & BUTTON_B) || ((pressed & BUTTON_A) && choice == 1))
+            else if (choice == 2 && (pressed & (BUTTON_LEFT | BUTTON_RIGHT)))
+            {
+                slot = (slot + ((pressed & BUTTON_RIGHT) ? 1 : COMBO_COUNT-1)) % COMBO_COUNT;
+                editing = FALSE;
+                sound(SB_BLOCK);
+                draw_sequence_menu();
+            }
+            else if ((pressed & BUTTON_B) || ((pressed & BUTTON_A) && (choice == 1 || choice == 2)))
             {
                 sequence_menu = at_end = FALSE;
                 draw_hud(sel, turn);
             }
             else if (pressed & BUTTON_A)
             {
-                if (choice == 2)
+                if (choice == 4)
                     restart = TRUE;
+                else if (choice == 3 && recorded)
+                {
+                    sequence.count = seq_before_turn(&sequence, recorded);
+                    sequence_menu = at_end = editing = FALSE;
+                    if (movie.steps == undo.steps + TURN_STEPS)
+                    {
+                        boundary = undo;
+                        restore_pose();
+                        recorded = sequence.count;
+                        sim_steps = movie.steps;
+                        turn = movie.steps / TURN_STEPS;
+                        draw_hud(sel, turn);
+                    }
+                    else
+                    {
+                        /* Deeper undo rebuilds silently from commands. */
+                        reset_body();
+                        replay_reset(&movie, &body);
+                        remember_pose();
+                        recorded = prep_left = 0;
+                        preparing = rewinding = TRUE;
+                    }
+                }
                 else if (seq_finish(&sequence))
                 {
                     if (!at_end)
@@ -1738,8 +1883,12 @@ int main(bool hardReset)
             replay_pos = 0;
             if (!watch || from_title)
             {
+                if (watch) rules = sequence.rules;
+                else sequence.rules = rules;
+                editing = FALSE;
                 reset_body();
                 replay_reset(&movie, &body);
+                remember_pose();
                 recorded = 0;
                 if (!watch) sequence.count = 0;
             }
@@ -1764,7 +1913,7 @@ int main(bool hardReset)
                 cam_yaw_t = cam_presets[1].yaw;
                 cam_pitch_t = cam_presets[1].pitch;
             }
-            for (play_phase = 21; play_phase < 27; play_phase++)
+            for (play_phase = 19; play_phase < 27; play_phase++)
                 VDP_drawTextFill("", 1, play_phase, 39);
             play_phase = 0;
             attract_move_shown = 255;
@@ -1781,12 +1930,21 @@ int main(bool hardReset)
             bool hud = TRUE;
             int code = -1;
             u16 old_sel = sel;
-            if (pressed & BUTTON_DOWN)
-                sel = joint_rows[(joint_row(sel) + 1) % SB_JOINT_COUNT];
-            else if (pressed & BUTTON_UP)
-                sel = joint_rows[(joint_row(sel) + SB_JOINT_COUNT - 1) % SB_JOINT_COUNT];
-            else if ((pressed & (BUTTON_LEFT | BUTTON_RIGHT)) && !(pad & BUTTON_START))
-                sel = joint_rows[joint_row(sel) < LEG_ROW ? LEG_ROW : 0];
+            if (group && (pressed & dpad))
+            {
+                u16 row = pressed & BUTTON_LEFT ? UPPER_ROW :
+                          pressed & BUTTON_RIGHT ? LOWER_ROW : EXTRA_ROW;
+                sel = joint_rows[row];
+            }
+            else if (pressed & (BUTTON_UP | BUTTON_DOWN))
+            {
+                u16 row = joint_row(sel);
+                u16 start = row < LOWER_ROW ? UPPER_ROW : row < EXTRA_ROW ? LOWER_ROW : EXTRA_ROW;
+                u16 end = row < LOWER_ROW ? LOWER_ROW : row < EXTRA_ROW ? EXTRA_ROW : SB_JOINT_COUNT;
+                if (pressed & BUTTON_DOWN) row = row+1 == end ? start : row+1;
+                else row = row == start ? end-1 : row-1;
+                sel = joint_rows[row];
+            }
             else if (pressed & BUTTON_A)
                 code = sel * 4 + SB_CONTRACT;
             else if (pressed & BUTTON_B)
@@ -1812,6 +1970,11 @@ int main(bool hardReset)
                     draw_sequence_menu();
                 }
                 else if (code == SEQ_MOVE) snapshot_prev();
+                else if (editing)
+                {
+                    draft.mask |= (u32)1 << sel;
+                    draft.state[sel] = code & 3;
+                }
             }
             if (hud)
             {
@@ -1861,8 +2024,19 @@ int main(bool hardReset)
                     VDP_drawTextFill(progress, 1, 27, 38);
                 }
                 sb_boxes_step(&body, &motion);
-                replay_append(&movie, &body);
-                --prep_left;
+                capture_step(FALSE);
+                if (!--prep_left) remember_pose();
+                SYS_doVBlankProcess();
+                continue;
+            }
+
+            if (rewinding)
+            {
+                preparing = rewinding = FALSE;
+                sim_steps = movie.steps;
+                turn = movie.steps / TURN_STEPS;
+                snapshot_prev();
+                draw_hud(sel, turn);
                 SYS_doVBlankProcess();
                 continue;
             }
@@ -1883,6 +2057,7 @@ int main(bool hardReset)
             snap_framing = TRUE;
             compute_proj(FRAMES_PER_STEP, TRUE);
             snap_framing = FALSE;
+            cue_pos = 0;
             movie_start = vtimer;
         }
 
@@ -1901,6 +2076,7 @@ int main(bool hardReset)
             {
                 elapsed %= (u32)duration + 1;
                 movie_start = vtimer - elapsed;
+                cue_pos = 0;
                 replay_pos = turn = 0;
                 for (u16 j = 0; j < SB_JOINT_COUNT; j++)
                     body.joints[j].state = SB_HOLD;
@@ -1938,6 +2114,16 @@ int main(bool hardReset)
                 draw_hud_line(0, sel, turn);
                 draw_hud_line(1, sel, turn);
             }
+            if (!stop)
+            {
+                u8 events = 0;
+                while (cue_pos < tick)
+                {
+                    events |= (cues[cue_pos >> 2] >> ((cue_pos & 3) * 2)) & 3;
+                    ++cue_pos;
+                }
+                sound(events);
+            }
             sim_steps = tick;
             turn_frame = sim_steps % TURN_STEPS;
             prof_mark(PH_IN, &t_mark);
@@ -1965,7 +2151,7 @@ int main(bool hardReset)
             {
                 snapshot_prev();
                 sb_boxes_step(&body, &motion);
-                if (!title) replay_append(&movie, &body);
+                if (!title) capture_step(TRUE);
                 while (vint_flush) ;  /* hook frame not sent yet */
                 sim_steps++;
                 play_steps_left--;
@@ -1997,6 +2183,7 @@ int main(bool hardReset)
                         turn_frames = (u16)(vtimer - turn_start);
                         draw_hud_line(1, sel, turn);
                         recorded = sequence.count;
+                        remember_pose();
                         draw_hud_line(0, sel, turn);
                         draw_hud_line(5, sel, turn);
                     }

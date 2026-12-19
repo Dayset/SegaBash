@@ -272,12 +272,14 @@ static uint32_t demo(void)
 
 /* Six mixed turns, then release every joint. Keep the seed fixed so
  * contact chatter in any of these poses is reproducible. */
-static void release_after_motion(void)
+static void release_after_motion(int profile)
 {
     uint32_t seed = 721;
     int i, turn, j;
     for (i = 0; i < 100; i++) {
         sb_boxes_init(&body, &motion);
+        motion.double_power = profile & 1;
+        if (profile & 2) body.gravity_step /= 2;
         for (turn = 0; turn < 6; turn++) {
             for (j = 0; j < SB_JOINT_COUNT; j++) {
                 seed = seed*1664525u + 1013904223u;
@@ -383,6 +385,70 @@ static void arms(void)
     assert(body.points[SB_L_HAND].z - body.points[SB_R_HAND].z < FX_MILLI(250));
 }
 
+static void checkpoint_turn(void)
+{
+    sb_box_motion saved;
+    fx x, y, z;
+    uint32_t expected;
+    sb_boxes_init(&body, &motion);
+    motion.double_power = 1;
+    body.gravity_step /= 2;
+    one(SB_J_L_HIP, SB_CONTRACT);
+    run(5);
+    saved = motion;
+    x = body.points[SB_PELVIS].x;
+    y = body.points[SB_PELVIS].y;
+    z = body.points[SB_PELVIS].z;
+    one(SB_J_R_ELBOW, SB_EXTEND);
+    run(5);
+    expected = sb_body_hash(&body);
+    motion = saved;
+    sb_boxes_restore(&body, &motion, x, y, z);
+    assert(body.joints[SB_J_R_ELBOW].state == SB_HOLD);
+    one(SB_J_R_ELBOW, SB_EXTEND);
+    run(5);
+    assert(sb_body_hash(&body) == expected);
+}
+
+static void profiles(void)
+{
+    int p, i, j, hits, blocks;
+    double height[4];
+    for (p=0;p<4;p++) {
+        sb_boxes_init(&body,&motion);
+        motion.double_power=p&1;
+        if(p&2) body.gravity_step/=2;
+        one(SB_J_ABS, SB_CONTRACT);
+        for (j=0;j<3;j++) both(SB_J_R_HIP+j,SB_CONTRACT);
+        run(20);
+        one(SB_J_ABS, SB_EXTEND);
+        for (j=0;j<3;j++) both(SB_J_R_HIP+j,SB_EXTEND);
+        double peak = 0;
+        hits=blocks=0;
+        for(i=0;i<250;i++) {
+            run(1);
+            if(motion.events&SB_LAND) hits++;
+            if(motion.events&SB_BLOCK) blocks++;
+            double gap=at(sb_boxes_bottom(&body,&motion));
+            if(gap>peak)peak=gap;
+        }
+        height[p] = peak;
+        assert(hits >= 1);
+        sb_boxes_init(&body,&motion);
+        motion.double_power=p&1;
+        if(p&2) body.gravity_step/=2;
+        sb_body_translate(&body,0,FX_ONE,0);
+        hits=0;
+        for(i=0;i<200;i++){run(1); if(motion.events&SB_LAND)hits++;}
+        assert(hits == 1);
+        both(SB_J_R_ELBOW, SB_EXTEND); both(SB_J_R_PEC, SB_CONTRACT);
+        blocks=0;
+        for(i=0;i<200;i++){run(1);if(motion.events&SB_BLOCK)blocks++;}
+        assert(blocks == 1);
+    }
+    assert(height[1] > height[0] && height[2] > height[0] && height[3] > height[2]);
+}
+
 int main(void)
 {
     int j, state;
@@ -415,7 +481,9 @@ int main(void)
     jump();
     flip();
     arms();
-    release_after_motion();
+    for (j = 0; j < 4; j++) release_after_motion(j);
+    checkpoint_turn();
+    profiles();
     hash = demo();
     assert(hash == demo());
     puts("Mass centre, flight, steps, load, drops, sleep, limits and demo passed");
