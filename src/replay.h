@@ -52,6 +52,26 @@ static inline fx replay_axis(int16_t a, int16_t b, int16_t weight)
     return (fx)a * 256 + m16((int16_t)(b - a), weight);
 }
 
+/* Live turns use a separate full-resolution pose strip. Index zero
+ * is the first midpoint and the last sample lands on the final pose. */
+#define TURN_SAMPLES_PER_STEP 2
+static inline void replay_turn_sample(const sb_pose *poses, uint16_t index,
+                                      sb_point *out, uint16_t pelvis_only)
+{
+    const sb_pose *a = &poses[index / TURN_SAMPLES_PER_STEP];
+    const sb_pose *b = a + 1;
+    int16_t w = ((index % TURN_SAMPLES_PER_STEP) + 1) * 256 / TURN_SAMPLES_PER_STEP;
+    uint16_t i = pelvis_only ? SB_PELVIS : 0;
+    uint16_t end = pelvis_only ? SB_PELVIS + 1 : SB_POINT_COUNT;
+    for (; i < end; i++)
+    {
+        sb_point *p = &out[i];
+        p->x = replay_axis(a->xyz[i][0], b->xyz[i][0], w);
+        p->y = replay_axis(a->xyz[i][1], b->xyz[i][1], w);
+        p->z = replay_axis(a->xyz[i][2], b->xyz[i][2], w);
+    }
+}
+
 /* One display tick per step. The last interval may be shorter. */
 static void replay_sample(const sb_replay *r, uint16_t tick, sb_body *view)
 {

@@ -113,7 +113,7 @@ HIP measures pelvis height above the floor, including in replay.
   steps and any pending edits. The most recent turn has an exact physics
   checkpoint. Further undos rebuild from the remaining commands.
   Undo leaves the saved final intact until Finish & Play.
-- Tap Start to play five steps. Open the sequence menu with **A+B+C** or Y.
+- Tap Start to calculate five steps, then watch the ten-frame move. Open the sequence menu with **A+B+C** or Y.
   Release all three buttons before selecting an option. Choose with
   Up/Down, confirm with A or return with B.
 - **Finish & Play** commits any pending edits as one last five-step turn,
@@ -157,7 +157,27 @@ average. With affected tilemap rows the extra transfer averaged 1,047
 bytes per frame. Dropping six sprite entries saves 48 bytes. These are
 transfer counts, not measured console FPS. The six sprites remain.
 With bones off the floor is reused whenever its projection and centre
-cell match. Live turn playback and saved replay keep their previous cadence.
+cell match.
+
+### Live turn playback
+
+Start holds the current pose under CALCULATING while all five steps run.
+The game saves the starting pose and every endpoint separately from the
+long replay so its compression never removes a step from a live move.
+For a settled camera with bones off it also prepares ten sprite attribute
+tables, each with matching floor projection and camera framing. Playback
+queues one table per refresh, alternating midpoints and endpoints. Impact
+sounds play at the corresponding endpoints. A missed refresh stretches
+the move. The ten samples take about 167 ms at 60 Hz or 200 ms at 50 Hz
+if all deadlines are met, plus the initial calculation time.
+
+Each table has room for 30 eight-byte entries. The ten tables, framing
+data and six poses occupy 3,356 bytes in the host layout and share storage
+with the full replay backup. The sprite artwork stays in VRAM. The floor
+and HUD still update during playback. Turning the camera switches the
+rest of that move to drawing from the saved poses. Moving cameras and
+skeleton lines use that path from the start. Neither path advances physics.
+Finish & Play retains its independent display clock.
 
 ## Earlier captures and benchmarks
 
