@@ -56,19 +56,28 @@ BlastEm works).
    including makefile.gen. GCC otherwise merges adjacent byte stores
    into a word store, which is an address error at odd addresses on
    the 68000.
-4. **Native tools.** SGDK's `bin/` tools sjasm and bintos ship as
+4. **Truncated fx load.** `(int16_t)(fx_value >> 8)` read straight
+   from memory compiles to a word load at address+1, odd, address
+   error on the 68000. Force a 32-bit load first, `hi16_of` in
+   physics.c and the same pattern in target_capture. It bit v4, v16
+   and the training ball in #23, whose first simulated step crashed
+   in capture_step. `tools/build.sh` now runs
+   `tools/check_alignment.py` over the linked ROM and fails the
+   build on any word/long access to an odd absolute RAM address,
+   because host tests cannot see 68000 codegen.
+5. **Native tools.** SGDK's `bin/` tools sjasm and bintos ship as
    Windows .exe. The setup script builds them from `SGDK/tools/` and
    drops them in `SGDK/bin/`, plus m68k tool symlinks there because
    SGDK recipes call them bare and gcc uses `-B$(BIN)`.
-5. **BlastEm vsync dialog.** BlastEm 0.6.3 under Xvfb pops a modal
+6. **BlastEm vsync dialog.** BlastEm 0.6.3 under Xvfb pops a modal
    "Failed to set vsync to off" dialog and blocks. `tools/screenshot.sh`
    LD_PRELOADs a tiny shim making SDL_GL_SetSwapInterval report
    success. Without it, headless screenshots hang on the dialog.
-6. **Sprite links.** `VDP_setSprite` leaves the link field at 0, which
+7. **Sprite links.** `VDP_setSprite` leaves the link field at 0, which
    ends the sprite chain, so only sprite 0 draws. Use
    `VDP_setSpriteFull` with link = next index. Caught by the first
    screenshot, one ball instead of ten.
-7. **llvmpipe crash.** Under Xvfb, Mesa's threaded llvmpipe crashed
+8. **llvmpipe crash.** Under Xvfb, Mesa's threaded llvmpipe crashed
    BlastEm ("stack smashing detected", backtrace in libgallium) in
    about half of the runs. `tools/screenshot.sh` and
    `tools/scenario.sh` set `LP_NUM_THREADS=0`, which fixes it at

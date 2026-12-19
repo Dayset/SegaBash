@@ -8,5 +8,10 @@ export PATH="$HOME/workspace/toolchain/jre/bin:$HOME/workspace/toolchain/bin:$GD
 python3 tools/gen_sphere.py
 python3 tools/gen_backdrop.py
 make release "$@"
+# 68000 traps on word/long access at odd addresses, and GCC can emit
+# one for (int16_t)(fx >> 8) read from memory. Host tests cannot see
+# that codegen, so check the linked ROM every build.
+m68k-elf-objdump -d out/rom.out > out/rom.asm
+python3 tools/check_alignment.py < out/rom.asm
 ls -l out/rom.bin
 md5sum out/rom.bin
