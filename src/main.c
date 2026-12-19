@@ -1038,11 +1038,14 @@ static void sample_turn(u16 index, bool pelvis_only)
     view_points = display.live;
 }
 
-static bool prepare_turn(u16 sel)
+/* Simulate one chunk of at most TURN_STEPS and cache its samples.
+ * A run of any length plays as consecutive chunks, so the ten
+ * sprite tables never grow. */
+static bool prepare_chunk(u16 sel, u16 chunk)
 {
     u16 i;
     replay_capture(&scratch.live.pose[0], &body);
-    for (i = 1; i <= TURN_STEPS; i++)
+    for (i = 1; i <= chunk; i++)
     {
         sb_boxes_step(&body, &motion);
         capture_step();
@@ -1053,7 +1056,7 @@ static bool prepare_turn(u16 sel)
 
     /* Advance automatic framing in display order. Frame zero restores
      * the first camera state immediately on return. */
-    for (i = 0; i < TURN_FRAMES; i++)
+    for (i = 0; i < chunk * TURN_SAMPLES_PER_STEP; i++)
     {
         turn_frame_data *f = &scratch.live.frame[i];
         sample_turn(i, FALSE);
@@ -1211,6 +1214,19 @@ static void draw_measures(void)
     hud_text(2, buf);
 }
 
+static void draw_run_prompt(u16 amount, u16 max)
+{
+    static char buf[48] __attribute__((aligned(2)));
+    char *end = put_u(put_s(buf, "RUN "), amount);
+    end = put_s(end, amount == 1 ? " STEP" : " STEPS");
+    *end = 0;
+    hud_text(0, buf);
+    hud_text(3, "UP/DN AMOUNT  RELEASE START");
+    end = put_u(put_s(buf, "0 CANCEL   MAX "), max);
+    *end = 0;
+    hud_text(4, buf);
+}
+
 /* Row with a colored tail: head in white, tail in pal, for the
  * joint state word. Head is padded to col chars. */
 static void hud_text_tail(u16 row, const char *head, u16 col,
@@ -1318,7 +1334,7 @@ static void draw_hud_line(u16 line, u16 sel_joint, u16 turn)
         else
         {
             VDP_setTextPalette(PAL0);
-            hud_text(3, "START STEP    ABC MENU");
+            hud_text(3, "START STEP  HOLD RUN  ABC MENU");
             hud_text(4, "");
         }
         break;
@@ -1439,7 +1455,7 @@ static void draw_sequence_menu(void)
         panel_row(10+2*i, label, i == choice ? PAL1 : PAL0, i == choice, -1);
     }
     hud_text(3, "A SELECT   B BACK");
-    hud_text(4, choice == 2 ? "L/R SLOT" : choice == 3 ? "UNDO TURN AND PENDING EDITS" :
+    hud_text(4, choice == 2 ? "L/R SLOT" : choice == 3 ? "UNDO SEGMENT AND PENDING EDITS" :
                      choice == 0 && !at_end ? "SAVE FINAL AND PLAY" : "");
 }
 
@@ -1563,6 +1579,13 @@ int main(bool hardReset)
     bool start_used_for_cam = FALSE;
     u16 demo_tick = 0;
     u16 play_steps_left = 0;
+    u16 chunk_left = 0, chunk_steps = 0;
+    bool chunk_pending = FALSE;
+    bool start_armed = FALSE, run_prompt = FALSE;
+    u16 start_hold = 0, run_amount = 1, run_max_amt = 0;
+    u16 dir_held = 0;
+    s16 dir_wait = 0;
+    u16 replay_seg_end = 0, prep_total = 0;
     u16 play_phase = 0;
     bool cached_turn = FALSE;
     u16 turn_yaw = 0, turn_pitch = 0;
@@ -1632,19 +1655,80 @@ int main(bool hardReset)
         prev_pad = pad;
 
         planning = !title && !sequence_menu && !replaying && !preparing && !play_steps_left;
-        group = planning && (pad & abc) == BUTTON_B && (pad & dpad);
-        combo = planning && (pad & abc) == BUTTON_C && (pad & dpad);
+        group = planning && !run_prompt && (pad & abc) == BUTTON_B && (pad & dpad);
+        combo = planning && !run_prompt && (pad & abc) == BUTTON_C && (pad & dpad);
         orbit = (replaying && (pad & BUTTON_B) && (pad & dpad)) ||
-                (planning && (pad & abc) == BUTTON_A && (pad & (BUTTON_UP | BUTTON_DOWN)));
+                (planning && !run_prompt && (pad & abc) == BUTTON_A && (pad & (BUTTON_UP | BUTTON_DOWN)));
         if (pressed & BUTTON_B) b_turned = FALSE;
         if (orbit || group) b_turned = TRUE;
         b_tap = (released & BUTTON_B) && !b_turned;
+
+        /* Hold Start in planning to run N steps with the current
+         * commands. A tap still advances one normal turn on release.
+         * The prompt starts at 1 step; Up adds, Down subtracts,
+         * releasing Start runs, 0 cancels. Start+Left/Right view
+         * cycling and any other button disarm the hold. */
+        if (pressed & BUTTON_START)
+        {
+            start_armed = planning && !(pad & abc);
+            start_hold = 0;
+        }
+        if (!planning && !run_prompt) start_armed = FALSE;
+        if (start_armed && !run_prompt &&
+            (pressed & (abc | BUTTON_LEFT | BUTTON_RIGHT | BUTTON_X | BUTTON_Y)))
+            start_armed = FALSE;
+        if (start_armed && planning && !run_prompt && (pad & BUTTON_START))
+        {
+            start_hold += dt;
+            if (start_hold >= 18)
+            {
+                run_prompt = TRUE;
+                run_max_amt = seq_run_max(&sequence);
+                run_amount = run_max_amt ? 1 : 0;
+                dir_held = 0;
+                dir_wait = 16;
+                start_used_for_cam = TRUE;
+                pv_show = FALSE;
+                draw_run_prompt(run_amount, run_max_amt);
+                sound(SB_BLOCK);
+            }
+        }
+        if (run_prompt && (pad & BUTTON_START))
+        {
+            int dir = (pad & BUTTON_UP) && !(pad & BUTTON_DOWN) ? 1 :
+                      (pad & BUTTON_DOWN) && !(pad & BUTTON_UP) ? -1 : 0;
+            u16 before = run_amount;
+            if (dir && (pressed & (BUTTON_UP | BUTTON_DOWN)))
+            {
+                run_amount = run_amount_adjust(run_amount, dir, 0, run_max_amt);
+                dir_held = 0;
+                dir_wait = 16;
+            }
+            else if (dir)
+            {
+                dir_held += dt;
+                if (dir_held >= 16)
+                {
+                    dir_wait -= dt;
+                    if (dir_wait <= 0)
+                    {
+                        run_amount = run_amount_adjust(run_amount, dir,
+                                                       dir_held, run_max_amt);
+                        dir_wait = 4;
+                    }
+                }
+            }
+            else dir_held = 0;
+            if (run_amount != before)
+                draw_run_prompt(run_amount, run_max_amt);
+        }
 
         /* D-pad repeat is timed in VBlanks, independent of render cost. */
         {
             u16 nav = pad & (BUTTON_UP | BUTTON_DOWN);
             if (!nav || nav == (BUTTON_UP | BUTTON_DOWN) || preparing || orbit || group || combo ||
-                replaying || (!title && play_steps_left) || (pressed & nav))
+                replaying || (!title && play_steps_left) || (pressed & nav) ||
+                (planning && (pad & BUTTON_START)))
                 repeat_wait = 16;
             else if (dt >= repeat_wait)
             {
@@ -1670,7 +1754,7 @@ int main(bool hardReset)
             pressed &= ~abc;
             if (!(pad & abc)) wait_release = FALSE;
         }
-        else if (!title && !sequence_menu && !replaying && !preparing && !play_steps_left)
+        else if (!title && !sequence_menu && !replaying && !preparing && !play_steps_left && !run_prompt)
         {
             if ((pad & abc) == abc || (pressed & BUTTON_Y))
             {
@@ -1683,7 +1767,8 @@ int main(bool hardReset)
                 if (!pending_button) pending_button = pressed & abc;
                 pressed &= ~abc;
                 if (pending_button && ((released & pending_button) ||
-                    (pressed & (BUTTON_START | BUTTON_UP | BUTTON_DOWN))))
+                    (pressed & BUTTON_START) ||
+                    ((pressed & (BUTTON_UP | BUTTON_DOWN)) && !(pad & BUTTON_START))))
                 {
                     pressed = pending_button;
                     pending_button = 0;
@@ -1741,14 +1826,14 @@ int main(bool hardReset)
             }
             draw_hud(sel, turn);
         }
-        if (pressed & (BUTTON_MODE | BUTTON_Z))
+        if (!run_prompt && (pressed & (BUTTON_MODE | BUTTON_Z)))
         {
             cam_preset = (cam_preset + 1) % 5;
             cam_yaw_t = cam_presets[cam_preset].yaw;
             cam_pitch_t = cam_presets[cam_preset].pitch;
             if (!title) draw_hud_line(1, sel, turn);
         }
-        else if ((pad & BUTTON_START) && !title &&
+        else if ((pad & BUTTON_START) && !title && !run_prompt &&
                  (pressed & (BUTTON_LEFT | BUTTON_RIGHT)))
         {
             cam_preset = (pressed & BUTTON_RIGHT) ?
@@ -1829,13 +1914,13 @@ int main(bool hardReset)
                 {
                     sequence.count = seq_before_turn(&sequence, recorded);
                     sequence_menu = at_end = editing = FALSE;
-                    if (movie.steps == undo.steps + TURN_STEPS)
+                    if (movie.steps == boundary.steps && undo.steps < movie.steps)
                     {
                         boundary = undo;
                         restore_pose();
                         recorded = sequence.count;
                         sim_steps = movie.steps;
-                        turn = movie.steps / TURN_STEPS;
+                        turn = seq_segments(&sequence, recorded);
                         draw_hud(sel, turn);
                     }
                     else
@@ -1862,7 +1947,7 @@ int main(bool hardReset)
             if (released & BUTTON_START) start_used_for_cam = TRUE;
             pressed = 0;
         }
-        else if (!preparing && !replaying && !play_steps_left && (pressed & BUTTON_Y))
+        else if (!preparing && !replaying && !play_steps_left && !run_prompt && (pressed & BUTTON_Y))
         {
             sequence_menu = TRUE;
             choice = sequence.count ? 0 : 1;
@@ -1875,31 +1960,43 @@ int main(bool hardReset)
         }
         if (released & BUTTON_START)
         {
-            if (!title && !sequence_menu && !preparing && !replaying && !play_steps_left && !start_used_for_cam && !restart)
+            u16 total = 0;
+            bool attempted = FALSE;
+            if (run_prompt)
             {
-                if (seq_commit(&sequence))
-                {
-                    in_playback = TRUE;
-                    play_steps_left = TURN_STEPS;
-                    play_phase = turn_frame = 0;
-                    pv_show = FALSE;
-                    hud_text(0, "CALCULATING");
-                    draw_fighter(sel, FALSE);
-                    update_lines(TRUE);
-                    SYS_doVBlankProcess();
-                    turn_yaw = cam_yaw;
-                    turn_pitch = cam_pitch;
-                    cached_turn = prepare_turn(sel);
-                    last_vt = vtimer;
-                    turn_start = vtimer;
-                    draw_hud_line(0, sel, turn);
-                }
-                else
-                {
-                    sequence_menu = TRUE;
-                    choice = 0;
-                    draw_sequence_menu();
-                }
+                run_prompt = FALSE;
+                start_armed = FALSE;
+                attempted = run_amount > 0;
+                if (attempted && seq_run_commit(&sequence, run_amount))
+                    total = run_amount;
+                else if (!attempted)
+                    draw_hud(sel, turn);   /* 0 cancels, pose untouched */
+            }
+            else if (!title && !sequence_menu && !preparing && !replaying && !play_steps_left && !start_used_for_cam && !restart)
+            {
+                attempted = TRUE;
+                if (seq_commit(&sequence)) total = TURN_STEPS;
+            }
+            if (total)
+            {
+                in_playback = TRUE;
+                play_steps_left = total;
+                chunk_left = chunk_steps = 0;
+                chunk_pending = TRUE;
+                play_phase = turn_frame = 0;
+                pv_show = FALSE;
+                hud_text(0, "CALCULATING");
+                draw_fighter(sel, FALSE);
+                update_lines(TRUE);
+                SYS_doVBlankProcess();
+                turn_start = vtimer;
+                draw_hud_line(0, sel, turn);
+            }
+            else if (attempted)
+            {
+                sequence_menu = TRUE;
+                choice = 0;
+                draw_sequence_menu();
             }
             start_used_for_cam = FALSE;
         }
@@ -1910,6 +2007,10 @@ int main(bool hardReset)
             title = sequence_menu = at_end = FALSE;
             pending_button = 0;
             replay_pos = 0;
+            replay_seg_end = 0;
+            run_prompt = start_armed = FALSE;
+            chunk_pending = FALSE;
+            chunk_left = chunk_steps = 0;
             if (!watch || from_title)
             {
                 if (watch) { power10 = sequence.power10; gravity10 = sequence.gravity10; }
@@ -1925,6 +2026,7 @@ int main(bool hardReset)
              * turn or a command-only SRAM load needs preparation. */
             preparing = watch;
             prep_left = watch && !from_title && recorded < sequence.count ? TURN_STEPS : 0;
+            prep_total = prep_left;
             if (prep_left) recorded = sequence.count;
             start_used_for_cam = (pad & BUTTON_START) != 0;
             turn = 0;
@@ -1952,7 +2054,7 @@ int main(bool hardReset)
                 SYS_doVBlankProcess();
             }
         }
-        else if (!title && !sequence_menu && !preparing && !replaying && play_steps_left == 0 && pressed)
+        else if (!title && !sequence_menu && !preparing && !replaying && play_steps_left == 0 && !run_prompt && pressed)
         {
             bool hud = TRUE;
             int code = -1;
@@ -1963,7 +2065,7 @@ int main(bool hardReset)
                           pressed & BUTTON_DOWN ? LOWER_ROW : EXTRA_ROW;
                 sel = joint_rows[row];
             }
-            else if (pressed & (BUTTON_UP | BUTTON_DOWN))
+            else if ((pressed & (BUTTON_UP | BUTTON_DOWN)) && !(pad & BUTTON_START))
             {
                 u16 delta = pressed & BUTTON_DOWN ? 1 : SB_JOINT_COUNT-1;
                 sel = joint_rows[(joint_row(sel) + delta) % SB_JOINT_COUNT];
@@ -2017,15 +2119,16 @@ int main(bool hardReset)
         {
             if (!prep_left && recorded < sequence.count)
             {
-                recorded = seq_next(&sequence, &body, recorded);
-                prep_left = TURN_STEPS;
+                recorded = seq_next_steps(&sequence, &body, recorded, &prep_left);
+                prep_total = prep_left;
             }
             if (prep_left)
             {
-                if (prep_left == TURN_STEPS)
+                if (prep_left == prep_total)
                 {
                     char progress[40];
-                    sprintf(progress, "CACHING TURN %u", (unsigned)(movie.steps / TURN_STEPS + 1));
+                    sprintf(progress, "CACHING TURN %u",
+                            (unsigned)seq_segments(&sequence, recorded));
                     VDP_drawTextFill(progress, 1, 27, 38);
                 }
                 sb_boxes_step(&body, &motion);
@@ -2039,7 +2142,7 @@ int main(bool hardReset)
             {
                 preparing = rewinding = FALSE;
                 sim_steps = movie.steps;
-                turn = movie.steps / TURN_STEPS;
+                turn = seq_segments(&sequence, recorded);
                 draw_hud(sel, turn);
                 SYS_doVBlankProcess();
                 continue;
@@ -2062,6 +2165,9 @@ int main(bool hardReset)
             compute_proj(TRUE);
             snap_framing = FALSE;
             cue_pos = 0;
+            replay_pos = 0;
+            replay_seg_end = 0;
+            turn = 0;
             movie_start = vtimer;
         }
 
@@ -2082,6 +2188,7 @@ int main(bool hardReset)
                 movie_start = vtimer - elapsed;
                 cue_pos = 0;
                 replay_pos = turn = 0;
+                replay_seg_end = 0;
                 for (u16 j = 0; j < SB_JOINT_COUNT; j++)
                     body.joints[j].state = SB_HOLD;
                 draw_joint_list(sel);
@@ -2091,28 +2198,37 @@ int main(bool hardReset)
                 snap_framing = FALSE;
             }
             tick = stop ? duration : (u16)elapsed;
-            u16 current = tick / TURN_STEPS;
             /* Follow VBlank time rather than slowing down when a draw
-             * misses a refresh. Commands update only the state icons. */
-            if (turn <= current && replay_pos < sequence.count)
+             * misses a refresh. Commands update only the state icons.
+             * Segment lengths vary, so track the tick each segment
+             * ends instead of dividing by the turn length. */
+            while (tick >= replay_seg_end && replay_pos < sequence.count)
             {
                 u32 dirty = 0;
                 u16 j;
-                do
+                while (replay_pos < sequence.count)
                 {
-                    while (replay_pos < sequence.count)
+                    u8 code = sequence.code[replay_pos++];
+                    if (code == SEQ_END)
                     {
-                        u8 code = sequence.code[replay_pos++];
-                        if (code == SEQ_END) break;
-                        if (code < SEQ_MOVE)
-                        {
-                            j = code >> 2;
-                            body.joints[j].state = code & 3;
-                            dirty |= 1UL << j;
-                        }
+                        replay_seg_end += TURN_STEPS;
+                        break;
                     }
-                    ++turn;
-                } while (turn <= current && replay_pos < sequence.count);
+                    if (code == SEQ_RUN)
+                    {
+                        replay_seg_end += 1 + sequence.code[replay_pos] +
+                                          73 * sequence.code[replay_pos+1];
+                        replay_pos += 3;
+                        break;
+                    }
+                    if (code < SEQ_MOVE)
+                    {
+                        j = code >> 2;
+                        body.joints[j].state = code & 3;
+                        dirty |= 1UL << j;
+                    }
+                }
+                ++turn;
                 for (j = 0; dirty; ++j, dirty >>= 1)
                     if (dirty & 1) draw_joint_row(j, sel);
                 draw_hud_line(0, sel, turn);
@@ -2150,17 +2266,32 @@ int main(bool hardReset)
         }
         else if (play_steps_left > 0)
         {
+            if (chunk_pending)
+            {
+                /* Calculate the next chunk while the previous final
+                 * pose stays on screen, then play its samples. */
+                chunk_steps = play_steps_left > TURN_STEPS ?
+                              TURN_STEPS : play_steps_left;
+                chunk_left = chunk_steps;
+                chunk_pending = FALSE;
+                play_phase = 0;
+                turn_yaw = cam_yaw;
+                turn_pitch = cam_pitch;
+                cached_turn = prepare_chunk(sel, chunk_steps);
+                last_vt = vtimer;
+            }
             if (cam_yaw != turn_yaw || cam_pitch != turn_pitch)
                 cached_turn = FALSE;
             prof_mark(PH_IN, &t_mark);
             display_turn(play_phase++, sel, cached_turn);
             if (play_phase % TURN_SAMPLES_PER_STEP == 0)
             {
-                u16 step = movie.steps - play_steps_left;
+                u16 step = movie.steps - chunk_left;
                 sound((cues[step >> 2] >> ((step & 3) * 2)) & 3);
                 sim_steps++;
                 play_steps_left--;
-                turn_frame = TURN_STEPS - play_steps_left;
+                chunk_left--;
+                turn_frame = chunk_steps - chunk_left;
                 if (play_steps_left == 0)
                 {
                     turn++;
@@ -2173,15 +2304,17 @@ int main(bool hardReset)
                     draw_hud_line(0, sel, turn);
                     draw_hud_line(5, sel, turn);
                 }
+                else if (chunk_left == 0)
+                    chunk_pending = TRUE;
             }
         }
         else
         {
-            pv_show = !title && !sequence_menu && ((frame >> 4) & 1) &&
+            pv_show = !title && !sequence_menu && !run_prompt && ((frame >> 4) & 1) &&
                       sb_boxes_preview(&body, &motion, sel, display.preview);
             prof_mark(PH_IN, &t_mark);
             draw_fighter(sel,
-                         !title && !sequence_menu && ((frame >> 3) & 1));
+                         !title && !sequence_menu && !run_prompt && ((frame >> 3) & 1));
         }
         prof_mark(PH_DR, &t_mark);
         /* Queue the floor, optional bones and sprites for the same VBlank. */
@@ -2201,7 +2334,7 @@ int main(bool hardReset)
             frames_drawn = 0;
             memcpy(prof_show, prof_max, sizeof(prof_max));
             memset(prof_max, 0, sizeof(prof_max));
-            if (!title) draw_hud_line(0, sel, turn);   /* not over the logo */
+            if (!title && !run_prompt) draw_hud_line(0, sel, turn);   /* not over the logo */
         }
         if (!title && debug_hud && (frame % 6) == 0)
             draw_hud_line(3, sel, turn);    /* clocks, staggered */

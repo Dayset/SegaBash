@@ -109,11 +109,19 @@ HIP measures pelvis height above the floor, including in replay.
   Untouched joints keep their state. C1 through C4 shows the selected
   slot and REC indicates a draft. Select the COMBO menu row, use Left/Right
   to switch slots and press A to return. Switching slots discards a draft.
-- **Undo Turn** in the sequence or replay menu removes the last five
-  steps and any pending edits. The most recent turn has an exact physics
+- **Undo Turn** in the sequence or replay menu removes the last segment,
+  a five-step turn or a whole run, and any pending edits. The most recent segment has an exact physics
   checkpoint. Further undos rebuild from the remaining commands.
   Undo leaves the saved final intact until Finish & Play.
-- Tap Start to calculate five steps, then watch the ten-frame move. Open the sequence menu with **A+B+C** or Y.
+- Tap Start to calculate five steps, then watch the ten-frame move.
+  Hold Start to run a chosen number of steps with the current joint
+  commands. The prompt starts at 1 step. Tap Up or Down for exactly
+  one more or fewer, hold either to accelerate up to 500 steps, and
+  release Start to run. Setting 0 and releasing cancels. A run is one
+  recorded segment, so replay, Finish & Play and Undo Turn reproduce
+  or remove exactly those steps. The recording holds 5,120 steps in
+  total, and the prompt maximum drops when less room remains.
+  Open the sequence menu with **A+B+C** or Y.
   Release all three buttons before selecting an option. Choose with
   Up/Down, confirm with A or return with B.
 - **Finish & Play** commits any pending edits as one last five-step turn,
@@ -132,7 +140,7 @@ HIP measures pelvis height above the floor, including in replay.
   on the title screen after restart. Loading rebuilds the cache once from
   SRAM commands. Replay Again reuses it. Camera rotation stays available.
 - Each joint edit, X press and turn boundary takes one byte of the
-  1,024-byte recording. One byte is reserved to finish the current turn.
+  1,024-byte recording. A run boundary takes four bytes. One byte is reserved to finish the current turn.
   At capacity the menu opens instead of losing an input silently.
   The save stores gameplay commands, excluding camera motion and pauses.
   It uses two alternating SRAM banks for one final. If verification fails,
@@ -161,7 +169,9 @@ cell match.
 
 ### Live turn playback
 
-Start holds the current pose under CALCULATING while all five steps run.
+Start holds the current pose under CALCULATING while the first chunk
+of up to five steps runs. Longer runs calculate and play in five-step
+chunks, holding each chunk final pose while the next is calculated.
 The game saves the starting pose and every endpoint separately from the
 long replay so its compression never removes a step from a live move.
 For a settled camera with bones off it also prepares ten sprite attribute
