@@ -42,11 +42,13 @@ so a blocked movement can end short of its target.
 
 ### Power, gravity and audio
 
-Use A on the title menu to change POWER and GRAVITY independently.
-New games start with 2X power and 100% gravity unless changed. 2X doubles
-motor and holding torque and raises the joint speed cap by 25%. Gravity
-can be reduced to 50%. Floor friction and air drag stay the same.
-Play Final restores the recorded settings. Older saves use 1X and 100%.
+Select POWER or GRAVITY on the title screen and tap or hold Left/Right.
+Both range from 10% to 500% in 10 percentage point steps. A adds one
+step and B subtracts one. Defaults are 200% power and 100% gravity.
+Power scales drive and hold torque. Joint speed ramps up by 25% from
+100% to 200% power and stays capped above that to protect collision
+checks. Floor friction and air drag are unchanged. Play Final restores
+the recorded settings, including older saves with the original toggles.
 
 Up/Down previews the blocked-limb smack. Confirm previews the landing
 thump. The two XGM samples use 5,632 bytes of signed 8-bit mono PCM at
@@ -91,11 +93,12 @@ below show the earlier artwork.
 
 The floor uses half-metre ticks and metre crosses. Gold marks the world
 origin. DIST measures horizontal displacement of the pelvis from guard.
-HIP HEIGHT measures pelvis height above the floor, including in replay.
+HIP measures pelvis height above the floor, including in replay.
 
-- Tap or hold Up/Down to move within a group. B+Left selects ABS,
-  shoulders and elbows. B+Right selects hips and knees. B+Up or B+Down
-  selects neck, pecs, wrists, glutes and ankles.
+- Tap or hold Up/Down to navigate all 18 joints in order, wrapping at
+  the ends. B+Up jumps to UPPER (ABS, shoulders and elbows), B+Down to
+  LOWER (hips and knees), and B+Left or B+Right to EXTRA (neck, pecs,
+  wrists, glutes and ankles).
 - Release A to contract, B to extend or C to toggle hold/relax. Left/Right
   rotates the view. A+Up/Down tilts it during planning. Mode/Z or
   Start+Left/Right cycles views. X applies the debug translation.
@@ -134,6 +137,27 @@ HIP HEIGHT measures pelvis height above the floor, including in replay.
   The save stores gameplay commands, excluding camera motion and pauses.
   It uses two alternating SRAM banks for one final. If verification fails,
   RAM ONLY means the replay is available for this session only.
+
+## Title replay and rendering
+
+The title loops through three recorded acrobatic moves, including a
+double backward rotation. At 60 Hz the loop lasts 12 seconds. Sixteen-bit
+Q8 coordinates occupy 23,058 bytes in ROM. Each display frame interpolates
+two poses. The solver runs for gameplay, a saved final's initial cache
+rebuild and explicit benchmarks. STATS starts those benchmarks on demand.
+
+To regenerate the title data after a physics change, run
+`make -C host bake_attract` and redirect `host/bake_attract` to
+`src/attract_poses.h`. The host generator runs each take once.
+
+A host rendering comparison used all 720 display ticks with yaw advancing
+two units per tick. Drawing the six forearm, thigh and shin segments with
+the current dotted line renderer over the floor added 20.1 tiles on
+average. With affected tilemap rows the extra transfer averaged 1,047
+bytes per frame. Dropping six sprite entries saves 48 bytes. These are
+transfer counts, not measured console FPS. The six sprites remain.
+With bones off the floor is reused whenever its projection and centre
+cell match. Live turn playback and saved replay keep their previous cadence.
 
 ## Earlier captures and benchmarks
 

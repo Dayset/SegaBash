@@ -31,7 +31,7 @@ typedef struct {
     sb_box_contact contact[BOX_CONTACTS];
     fx rest_y;
     uint16_t quiet;
-    uint8_t contacts, asleep, supported, double_power;
+    uint8_t contacts, asleep, supported, power10;
     uint8_t events, lifted;
     uint32_t blocked;
     uint8_t last[SB_JOINT_COUNT];

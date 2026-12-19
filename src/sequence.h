@@ -27,7 +27,7 @@ static uint16_t joint_row(uint16_t joint)
 #define SEQ_END (SEQ_MOVE + 1)
 typedef struct {
     uint16_t count;
-    uint8_t rules; /* bit 0 double torque, bit 1 half gravity */
+    uint8_t power10, gravity10; /* tenths, 1..50 */
     uint8_t code[SEQ_CAP];
 } sb_sequence;
 
@@ -99,7 +99,15 @@ static int combo_apply(const sb_combo *c, sb_sequence *s, sb_body *b)
  * interrupted saves keep the previous final. Caller enables SRAM. */
 #define SEQ_BANK 1040
 #define SEQ_MAGIC 0xB7
-#define SEQ_VERSION 1
+#define SEQ_VERSION 2
+/* The two bytes after the largest possible recording are still
+ * inside the existing 1040-byte bank. Keep both original bank bases. */
+#define SEQ_POWER (7 + SEQ_CAP)
+#define SEQ_GRAVITY (8 + SEQ_CAP)
+static uint8_t adjust10(int value)
+{
+    return value < 1 ? 1 : value > 50 ? 50 : (uint8_t)value;
+}
 static uint16_t seq_mix(uint16_t sum, uint8_t value)
 {
     return (uint16_t)(((uint32_t)sum << 5 | sum >> 11) ^ value);
@@ -148,11 +156,20 @@ static int seq_read(uint16_t base, sb_sequence *out)
 {
     uint16_t i, n, sum;
     uint8_t flags = SRAM_readByte(base+1);
-    if (SRAM_readByte(base) != SEQ_MAGIC ||
-        (flags & 0x3f) != SEQ_VERSION) return 0;
+    uint8_t power, gravity;
+    if (SRAM_readByte(base) != SEQ_MAGIC) return 0;
+    if (flags == SEQ_VERSION) {
+        power = SRAM_readByte(base + SEQ_POWER);
+        gravity = SRAM_readByte(base + SEQ_GRAVITY);
+        if (adjust10(power) != power || adjust10(gravity) != gravity) return 0;
+    } else if ((flags & 63) == 1) {
+        power = flags & 64 ? 20 : 10;
+        gravity = flags & 128 ? 5 : 10;
+    } else return 0;
     n = (uint16_t)(SRAM_readByte(base+3) * 256u + SRAM_readByte(base+4));
     if (!n || n > SEQ_CAP || SRAM_readByte(base+6+n) != SEQ_END) return 0;
     sum = seq_mix(n, SRAM_readByte(base+2)) ^ (flags & 0xc0);
+    if (flags == SEQ_VERSION) sum = seq_mix(seq_mix(sum, power), gravity);
     for (i = 0; i < n; ++i) {
         uint8_t code = SRAM_readByte(base+7+i);
         if (code > SEQ_END) return 0;
@@ -161,7 +178,7 @@ static int seq_read(uint16_t base, sb_sequence *out)
     }
     if ((sum >> 8) != SRAM_readByte(base+5) ||
         (sum & 255) != SRAM_readByte(base+6)) return 0;
-    if (out) { out->count = n; out->rules = flags >> 6; }
+    if (out) { out->count = n; out->power10 = power; out->gravity10 = gravity; }
     return 1;
 }
 
@@ -182,9 +199,12 @@ static int seq_save(const sb_sequence *s)
     uint16_t i, sum = seq_mix(s->count, gen);
     if (!s->count || s->count > SEQ_CAP || s->code[s->count-1] != SEQ_END)
         return 0;
+    if (adjust10(s->power10) != s->power10 || adjust10(s->gravity10) != s->gravity10) return 0;
     SRAM_writeByte(base, 0);
-    SRAM_writeByte(base+1, SEQ_VERSION | (s->rules << 6));
-    sum ^= s->rules << 6;
+    SRAM_writeByte(base+1, SEQ_VERSION);
+    SRAM_writeByte(base+SEQ_POWER, s->power10);
+    SRAM_writeByte(base+SEQ_GRAVITY, s->gravity10);
+    sum = seq_mix(seq_mix(sum, s->power10), s->gravity10);
     SRAM_writeByte(base+2, gen);
     SRAM_writeByte(base+3, s->count >> 8);
     SRAM_writeByte(base+4, s->count & 255);
