@@ -19,7 +19,6 @@
 #define LINE_Y0     3               /* first tile row of line layer */
 #define LINE_ROWS   22              /* rows 3..24, above floor row 25 */
 #define TURN_STEPS SEQ_STEPS
-#define FRAMES_PER_STEP 2
 
 /* One shaded sphere per physics point. Only the six long segments
  * need a midpoint. Diameters are half-pixels at neutral depth. */
@@ -146,8 +145,12 @@ static const u16 pal_bg[16] = {
 
 static sb_body body;
 static sb_box_motion motion, bench_motion;
-/* Previous step positions for interpolation, [point][xyz]. */
-static fx prev_pos[SB_POINT_COUNT][3];
+/* Planning previews and sampled turn poses never overlap. */
+static union {
+    fx preview[SB_POINT_COUNT][3];
+    sb_point live[SB_POINT_COUNT];
+} display;
+static const sb_point *view_points = body.points;
 
 static u16 bench_steps;        /* single body steps per second */
 static u16 bench_line_builds;  /* skeleton line raster builds/s */
@@ -177,7 +180,7 @@ static u16 worst_line_tiles;   /* max dynamic line tiles in a frame */
 static u16 loop_fps;           /* frames drawn in the last second */
 static u16 frames_drawn;       /* sprite tables queued, running count */
 static u16 turn_frames;        /* VBlank frames the last turn played,
-                                  Start release to last step done */
+                                  excluding preparation */
 static u32 turn_start;
 
 /* Live frame profile: worst scanlines per phase over the last
@@ -309,17 +312,6 @@ static void reset_body(void)
     body.gravity_step = -(fx)((178 * gravity10 + 5) / 10);
 }
 
-static void snapshot_prev(void)
-{
-    u16 i;
-    for (i = 0; i < SB_POINT_COUNT; i++)
-    {
-        prev_pos[i][0] = body.points[i].x;
-        prev_pos[i][1] = body.points[i].y;
-        prev_pos[i][2] = body.points[i].z;
-    }
-}
-
 /* Projected screen positions. x/y are final screen pixels after
  * framing; z is rotated depth in 8.8 units (positive is nearer the
  * camera), it drives sort order, ball size and far-side darkening. */
@@ -356,12 +348,11 @@ static sb_replay movie;
 /* Two bits per step. Audio keeps exact timing even after pose compaction. */
 static u8 cues[(SEQ_CAP * SEQ_STEPS + 3) / 4];
 
-static void capture_step(bool audible)
+static void capture_step(void)
 {
     u16 i = movie.steps >> 2, shift = (movie.steps & 3) * 2;
     cues[i] = (cues[i] & ~(3 << shift)) | (motion.events << shift);
     replay_append(&movie, &body);
-    if (audible) sound(motion.events);
 }
 
 typedef struct {
@@ -387,7 +378,6 @@ static void restore_pose(void)
     body.step_count = movie.steps = boundary.steps;
     /* A compacted cache may need its last partial key replaced. */
     replay_capture(&movie.pose[(movie.steps + (1 << movie.shift) - 1) >> movie.shift], &body);
-    snapshot_prev();
 }
 
 /* Lerp 1/8 toward a target, snapping the last unit. */
@@ -397,9 +387,7 @@ static s16 ease8(s16 v, s16 to)
     return (d > -16 && d < 16) ? to : v + d / 8;
 }
 
-/* Project every point. interp 0..FRAMES_PER_STEP-1 blends prev_pos
- * toward current (playback), FRAMES_PER_STEP means current pose.
- *
+/* Project the current display pose.
  * Yaw rotation, screen scale (84 px/unit across, 88 or 52 up, depth
  * shear 20 or 44) and the auto-framing zoom are one affine map, so
  * they are folded into six per-frame coefficients and each point
@@ -408,9 +396,8 @@ static s16 ease8(s16 v, s16 to)
  * pass. */
 /* Planning preview: pose after the selected joint's drive, flipped
  * with the current pose every 16 frames (see sb_boxes_preview). */
-static fx pv_pos[SB_POINT_COUNT][3];
 static bool pv_show;
-static void compute_proj(u16 interp, bool update_framing)
+static void compute_proj(bool update_framing)
 {
     u16 i;
     s16 c = yaw_sin(cam_yaw + 256);
@@ -427,27 +414,16 @@ static void compute_proj(u16 interp, bool update_framing)
     s16 yz = (s16)((m16(c, d_scale) * sc) >> 14);
     s16 kx = (s16)(VIEW_CX + (m16((160 << 4) - cam_cx, sc) >> 12));
     s16 ky = (s16)(120 + (m16((196 << 4) - cam_cy, sc) >> 12));
-    s16 t = (interp < FRAMES_PER_STEP) ?
-        (s16)((interp + 1) * 256 / FRAMES_PER_STEP) : 256;
     s16 min_x = 32767, max_x = -32768, min_y = 32767, max_y = -32768;
 
     for (i = 0; i < SB_POINT_COUNT; i++)
     {
-        const sb_point *p = &body.points[i];
+        const sb_point *p = &view_points[i];
         s16 x8 = fx8(p->x), y8 = fx8(p->y), z8 = fx8(p->z);
         s16 sx, sy;
-        if (t < 256)
-        {
-            s16 px = fx8(prev_pos[i][0]);
-            s16 py = fx8(prev_pos[i][1]);
-            s16 pz = fx8(prev_pos[i][2]);
-            x8 = px + (s16)(m16(x8 - px, t) >> 8);
-            y8 = py + (s16)(m16(y8 - py, t) >> 8);
-            z8 = pz + (s16)(m16(z8 - pz, t) >> 8);
-        }
         if (pv_show)
         {
-            x8 = fx8(pv_pos[i][0]); y8 = fx8(pv_pos[i][1]); z8 = fx8(pv_pos[i][2]);
+            x8 = fx8(display.preview[i][0]); y8 = fx8(display.preview[i][1]); z8 = fx8(display.preview[i][2]);
         }
         sx = (s16)((m16(x8, ax) + m16(z8, az)) >> 16) + kx;
         sy = (s16)((m16(x8, yx) + m16(y8, yy) + m16(z8, yz)) >> 16) + ky;
@@ -463,10 +439,10 @@ static void compute_proj(u16 interp, bool update_framing)
      * height y=0 with the same affine map, one extra projection
      * per draw, under 1 percent of frame (v12 estimate). */
     {
-        s16 px8 = fx8(body.points[SB_PELVIS].x), pz8 = fx8(body.points[SB_PELVIS].z);
+        s16 px8 = fx8(view_points[SB_PELVIS].x), pz8 = fx8(view_points[SB_PELVIS].z);
         shadow_x = (s16)((m16(px8, ax) + m16(pz8, az)) >> 16) + kx;
         shadow_y = (s16)((m16(px8, yx) + m16(pz8, yz)) >> 16) + ky;
-        shadow_h = fx8(body.points[SB_PELVIS].y);
+        shadow_h = fx8(view_points[SB_PELVIS].y);
         grid.x = kx; grid.y = ky;
         grid.xx = ax; grid.xy = yx;
         grid.zx = az; grid.zy = yz;
@@ -612,8 +588,8 @@ static void clear_lines(void)
 static void build_floor(void)
 {
     s16 x, z;
-    s16 cx = (fx8(body.points[SB_PELVIS].x) + 128) >> 8;
-    s16 cz = (fx8(body.points[SB_PELVIS].z) + 128) >> 8;
+    s16 cx = (fx8(view_points[SB_PELVIS].x) + 128) >> 8;
+    s16 cz = (fx8(view_points[SB_PELVIS].z) + 128) >> 8;
     for (z = 2*cz-6; z <= 2*cz+6; z++)
     {
         s32 sx = m16(2*cx-6, grid.xx) + m16(z, grid.zx);
@@ -681,8 +657,8 @@ static bool update_lines(bool may_hide)
     static bool shown, had_bones;
     static floor_grid previous;
     static s16 cell_x, cell_z;
-    s16 cx = (fx8(body.points[SB_PELVIS].x) + 128) >> 8;
-    s16 cz = (fx8(body.points[SB_PELVIS].z) + 128) >> 8;
+    s16 cx = (fx8(view_points[SB_PELVIS].x) + 128) >> 8;
+    s16 cz = (fx8(view_points[SB_PELVIS].z) + 128) >> 8;
     u16 i, n = SB_POINT_COUNT;
     bool same = TRUE;
     bool hide = title && (may_hide || !show_bones);
@@ -730,28 +706,44 @@ static bool update_lines(bool may_hide)
 static volatile u16 vint_count;
 static void vint_cb(void) { vint_count++; }
 
-static void draw_fighter(u16 interp, u16 sel_joint, bool ring_on);
+static void draw_fighter(u16 sel_joint, bool ring_on);
 static void count_scanlines(void);
 static void draw_hud_line(u16 line, u16 sel_joint, u16 turn);
 
-static sb_body bench;
+/* A turn uses the same RAM as the benchmark / full replay backup.
+ * Include the hidden selection ring, eyes and shadow in the SAT bound. */
+#define TURN_FRAMES (TURN_STEPS * TURN_SAMPLES_PER_STEP)
+typedef struct {
+    VDPSprite sprites[DRAW_COUNT + 3];
+    u16 count;
+    floor_grid floor;
+    s16 scale_q, cx, cy;
+} turn_frame_data;
+typedef struct {
+    sb_pose pose[TURN_STEPS + 1];
+    turn_frame_data frame[TURN_FRAMES];
+} turn_cache;
+static union {
+    sb_body backup;
+    turn_cache live;
+} scratch;
 static u16 bench_count;
 static void bench_physics(void)
 {
-    sb_boxes_step(&bench, &bench_motion);
+    sb_boxes_step(&scratch.backup, &bench_motion);
     if ((++bench_count & 31) == 0) {
-        bench = body;
+        scratch.backup = body;
         bench_motion = motion;
-        sb_body_set_all_joint_states(&bench, SB_CONTRACT);
+        sb_body_set_all_joint_states(&scratch.backup, SB_CONTRACT);
     }
 }
-static void bench_proj(void) { compute_proj(FRAMES_PER_STEP, TRUE); }
+static void bench_proj(void) { compute_proj(TRUE); }
 static void bench_lines(void) { build_lines(); }
 /* Benches that queue DMA drop it each call: SGDK's queue holds 80
  * transfers, past that it refuses them with a KDebug alert each. */
 static void bench_draw(void)
 {
-    draw_fighter(FRAMES_PER_STEP, 0, TRUE);
+    draw_fighter(0, TRUE);
     DMA_clearQueue();
 }
 static void bench_hud(void) { draw_hud_line(3, 0, 0); DMA_clearQueue(); }
@@ -768,10 +760,10 @@ static u16 bench_run(void (*fn)(void), u16 n)
 
 static void run_benchmarks(void)
 {
-    bench = body;
+    scratch.backup = body;
     bench_motion = motion;
     /* Every motor running: a held pose costs next to nothing. */
-    sb_body_set_all_joint_states(&bench, SB_CONTRACT);
+    sb_body_set_all_joint_states(&scratch.backup, SB_CONTRACT);
     SYS_setVIntCallback(vint_cb);
     SYS_doVBlankProcess();
     /* Physics over 60 frames for 1/s resolution, one articulated warrior. */
@@ -796,10 +788,10 @@ static void run_benchmarks(void)
         {
             cam_yaw = scan_yaw[v];
             cam_pitch = 0;
-            draw_fighter(FRAMES_PER_STEP, 0, TRUE);
+            draw_fighter(0, TRUE);
             DMA_clearQueue();
             worst_scanline = 0;
-            draw_fighter(FRAMES_PER_STEP, 0, TRUE);
+            draw_fighter(0, TRUE);
             DMA_clearQueue();
             count_scanlines();
             scan_bench[v] = worst_scanline;
@@ -808,7 +800,7 @@ static void run_benchmarks(void)
         cam_yaw = cam_yaw_t = cam_presets[1].yaw;
         cam_pitch = cam_pitch_t = cam_presets[1].pitch;
         worst_scanline = scan_bench[1];
-        draw_fighter(FRAMES_PER_STEP, 0, TRUE);
+        draw_fighter(0, TRUE);
         DMA_clearQueue();
     }
 }
@@ -859,10 +851,10 @@ static u8 detail_bucket(u8 dia)
  * toward components use the same yaw rotation as project(). */
 static u8 eyes_variant(void)
 {
-    const sb_point *pel = &body.points[SB_PELVIS];
-    const sb_point *che = &body.points[SB_CHEST];
-    const sb_point *rs = &body.points[SB_R_SHOULDER];
-    const sb_point *ls = &body.points[SB_L_SHOULDER];
+    const sb_point *pel = &view_points[SB_PELVIS];
+    const sb_point *che = &view_points[SB_CHEST];
+    const sb_point *rs = &view_points[SB_R_SHOULDER];
+    const sb_point *ls = &view_points[SB_L_SHOULDER];
     s16 upx = (s16)((che->x - pel->x) >> 8);
     s16 upy = (s16)((che->y - pel->y) >> 8);
     s16 upz = (s16)((che->z - pel->z) >> 8);
@@ -931,17 +923,14 @@ static void add_eyes(u8 variant)
              TILE_ATTR_FULL(PAL0, TRUE, FALSE, FALSE, BALL_TILE + eyes_tables[variant][b]));
 }
 
-/* Draw the fighter: project (interp as compute_proj), size, depth
- * sort and write the sprite table straight into the SGDK cache. */
-static void draw_fighter(u16 interp, u16 sel_joint, bool ring_on)
+/* Build a complete, independently linked hardware sprite table. */
+static u16 build_sat(VDPSprite *spr, u16 sel_joint, bool ring_on)
 {
     static u8 order[NSLOT];
     static bool order_init;
     u16 n, d, i, j;
     u8 eyes;
-    VDPSprite *spr = vdpSpriteCache;
-
-    compute_proj(interp, TRUE);
+    compute_proj(TRUE);
     for (d = 0; d < DRAW_COUNT; d++)
     {
         const draw_def *def = &draw_defs[d];
@@ -1031,13 +1020,75 @@ static void draw_fighter(u16 interp, u16 sel_joint, bool ring_on)
         spr->link = ++n;
     }
     spr->link = 0;
-    sprite_count = n;
-    /* Queued, so the table lands in the same VBlank as the line
-     * tiles. v3..v9 sent it with immediate DMA in the middle of the
-     * frame: balls a frame ahead of their lines, and torn mid-screen. */
-    VDP_updateSprites(n, DMA_QUEUE);
+    return n;
+}
+
+static void draw_fighter(u16 sel_joint, bool ring_on)
+{
+    sprite_count = build_sat(vdpSpriteCache, sel_joint, ring_on);
+    VDP_updateSprites(sprite_count, DMA_QUEUE);
     frames_drawn++;
 }
+
+/* The long movie may already be downsampled. Keep all five local
+ * endpoints so even late turns get an exact midpoint and landing. */
+static void sample_turn(u16 index, bool pelvis_only)
+{
+    replay_turn_sample(scratch.live.pose, index, display.live, pelvis_only);
+    view_points = display.live;
+}
+
+static bool prepare_turn(u16 sel)
+{
+    u16 i;
+    replay_capture(&scratch.live.pose[0], &body);
+    for (i = 1; i <= TURN_STEPS; i++)
+    {
+        sb_boxes_step(&body, &motion);
+        capture_step();
+        replay_capture(&scratch.live.pose[i], &body);
+    }
+    if (show_bones || cam_yaw != cam_yaw_t || cam_pitch != cam_pitch_t)
+        return FALSE;
+
+    /* Advance automatic framing in display order. Frame zero restores
+     * the first camera state immediately on return. */
+    for (i = 0; i < TURN_FRAMES; i++)
+    {
+        turn_frame_data *f = &scratch.live.frame[i];
+        sample_turn(i, FALSE);
+        f->count = build_sat(f->sprites, sel, FALSE);
+        f->floor = grid;
+        f->scale_q = cam_scale_q;
+        f->cx = cam_cx;
+        f->cy = cam_cy;
+    }
+    view_points = body.points;
+    return TRUE;
+}
+
+static void display_turn(u16 index, u16 sel, bool cached)
+{
+    /* Only the grid and distance readout need coordinates on a hit. */
+    sample_turn(index, cached);
+    if (!cached)
+    {
+        draw_fighter(sel, FALSE);
+        return;
+    }
+    turn_frame_data *f = &scratch.live.frame[index];
+    grid = f->floor;
+    cam_scale_q = f->scale_q;
+    cam_scale = cam_scale_q >> 4;
+    cam_cx = f->cx;
+    cam_cy = f->cy;
+    sprite_count = f->count;
+    /* The queued source remains untouched until after VBlank. */
+    DMA_queueDma(DMA_VRAM, f->sprites, VDP_SPRITE_TABLE,
+                 sprite_count * (sizeof(VDPSprite) / 2), 2);
+    frames_drawn++;
+}
+
 
 /* Worst sprites on one scanline (hardware limit 20), debug stat,
  * from the sprite table, only on still frames and at boot. */
@@ -1148,7 +1199,7 @@ static char *put_metres(char *p, u16 value)
 static void draw_measures(void)
 {
     char buf[48];
-    const sb_point *p = &body.points[SB_PELVIS];
+    const sb_point *p = &view_points[SB_PELVIS];
     s16 x = fx8(p->x) - movie.pose[0].xyz[SB_PELVIS][0];
     s16 z = fx8(p->z) - movie.pose[0].xyz[SB_PELVIS][2];
     char *end = put_metres(put_s(buf, "DIST "), ground_distance(x,z));
@@ -1513,6 +1564,8 @@ int main(bool hardReset)
     u16 demo_tick = 0;
     u16 play_steps_left = 0;
     u16 play_phase = 0;
+    bool cached_turn = FALSE;
+    u16 turn_yaw = 0, turn_pitch = 0;
     u32 last_vt, fps_mark, t_mark, t_start;
 
     (void)hardReset;
@@ -1546,7 +1599,6 @@ int main(bool hardReset)
     init_dia_tables();
 
     reset_body();
-    snapshot_prev();
 
     XGM_setPCM(64, pcm_land, sizeof pcm_land);
     XGM_setPCM(65, pcm_block, sizeof pcm_block);
@@ -1830,6 +1882,15 @@ int main(bool hardReset)
                     in_playback = TRUE;
                     play_steps_left = TURN_STEPS;
                     play_phase = turn_frame = 0;
+                    pv_show = FALSE;
+                    hud_text(0, "CALCULATING");
+                    draw_fighter(sel, FALSE);
+                    update_lines(TRUE);
+                    SYS_doVBlankProcess();
+                    turn_yaw = cam_yaw;
+                    turn_pitch = cam_pitch;
+                    cached_turn = prepare_turn(sel);
+                    last_vt = vtimer;
                     turn_start = vtimer;
                     draw_hud_line(0, sel, turn);
                 }
@@ -1866,7 +1927,6 @@ int main(bool hardReset)
             prep_left = watch && !from_title && recorded < sequence.count ? TURN_STEPS : 0;
             if (prep_left) recorded = sequence.count;
             start_used_for_cam = (pad & BUTTON_START) != 0;
-            snapshot_prev();
             turn = 0;
             in_playback = FALSE;
             play_steps_left = 0;
@@ -1932,8 +1992,7 @@ int main(bool hardReset)
                     sequence_menu = TRUE;
                     draw_sequence_menu();
                 }
-                else if (code == SEQ_MOVE) snapshot_prev();
-                else if (editing)
+                else if (editing && code != SEQ_MOVE)
                 {
                     draft.mask |= (u32)1 << sel;
                     draft.state[sel] = code & 3;
@@ -1970,7 +2029,7 @@ int main(bool hardReset)
                     VDP_drawTextFill(progress, 1, 27, 38);
                 }
                 sb_boxes_step(&body, &motion);
-                capture_step(FALSE);
+                capture_step();
                 if (!--prep_left) remember_pose();
                 SYS_doVBlankProcess();
                 continue;
@@ -1981,7 +2040,6 @@ int main(bool hardReset)
                 preparing = rewinding = FALSE;
                 sim_steps = movie.steps;
                 turn = movie.steps / TURN_STEPS;
-                snapshot_prev();
                 draw_hud(sel, turn);
                 SYS_doVBlankProcess();
                 continue;
@@ -1990,7 +2048,7 @@ int main(bool hardReset)
             /* Reuse the idle benchmark body for the
              * exact continuation state, including previous positions,
              * motor targets and axes. Only the display copy changes. */
-            bench = body;
+            scratch.backup = body;
             bench_motion = motion;
             reset_body();
             preparing = FALSE;
@@ -2001,7 +2059,7 @@ int main(bool hardReset)
             VDP_drawTextFill("L/R VIEW    B MENU", 1, 27, 38);
             /* Start framed on guard even after a long translation. */
             snap_framing = TRUE;
-            compute_proj(FRAMES_PER_STEP, TRUE);
+            compute_proj(TRUE);
             snap_framing = FALSE;
             cue_pos = 0;
             movie_start = vtimer;
@@ -2029,7 +2087,7 @@ int main(bool hardReset)
                 draw_joint_list(sel);
                 snap_framing = TRUE;
                 replay_sample(&movie, 0, &body);
-                compute_proj(FRAMES_PER_STEP, TRUE);
+                compute_proj(TRUE);
                 snap_framing = FALSE;
             }
             tick = stop ? duration : (u16)elapsed;
@@ -2076,9 +2134,8 @@ int main(bool hardReset)
             if (stop)
             {
                 wait_release = (pad & abc) != 0;
-                body = bench;
+                body = scratch.backup;
                 motion = bench_motion;
-                snapshot_prev();
                 replaying = in_playback = FALSE;
                 sequence_menu = at_end = TRUE;
                 choice = 0;
@@ -2089,15 +2146,18 @@ int main(bool hardReset)
             }
             else
                 replay_sample(&movie, tick, &body);
-            draw_fighter(FRAMES_PER_STEP, sel, FALSE);
+            draw_fighter(sel, FALSE);
         }
         else if (play_steps_left > 0)
         {
-            if (play_phase == 0)
+            if (cam_yaw != turn_yaw || cam_pitch != turn_pitch)
+                cached_turn = FALSE;
+            prof_mark(PH_IN, &t_mark);
+            display_turn(play_phase++, sel, cached_turn);
+            if (play_phase % TURN_SAMPLES_PER_STEP == 0)
             {
-                snapshot_prev();
-                sb_boxes_step(&body, &motion);
-                capture_step(TRUE);
+                u16 step = movie.steps - play_steps_left;
+                sound((cues[step >> 2] >> ((step & 3) * 2)) & 3);
                 sim_steps++;
                 play_steps_left--;
                 turn_frame = TURN_STEPS - play_steps_left;
@@ -2106,35 +2166,32 @@ int main(bool hardReset)
                     turn++;
                     plan_frames = 0;
                     in_playback = FALSE;
-                    turn_frames = (u16)(vtimer - turn_start);
-                    draw_hud_line(1, sel, turn);
+                    turn_frames = (u16)(vtimer - turn_start) + 1;
                     recorded = sequence.count;
                     remember_pose();
+                    draw_hud_line(1, sel, turn);
                     draw_hud_line(0, sel, turn);
                     draw_hud_line(5, sel, turn);
                 }
             }
-            pv_show = FALSE;
-            prof_mark(PH_IN, &t_mark);
-            draw_fighter(play_phase, sel, FALSE);
-            play_phase = (play_phase + 1) % FRAMES_PER_STEP;
         }
         else
         {
             pv_show = !title && !sequence_menu && ((frame >> 4) & 1) &&
-                      sb_boxes_preview(&body, &motion, sel, pv_pos);
+                      sb_boxes_preview(&body, &motion, sel, display.preview);
             prof_mark(PH_IN, &t_mark);
-            draw_fighter(FRAMES_PER_STEP, sel,
+            draw_fighter(sel,
                          !title && !sequence_menu && ((frame >> 3) & 1));
         }
         prof_mark(PH_DR, &t_mark);
         /* Queue the floor, optional bones and sprites for the same VBlank. */
-        if (update_lines(play_steps_left == 0 || title) && debug_hud && !replaying &&
+        if (update_lines(play_steps_left == 0 || title) && debug_hud && !replaying && view_points == body.points &&
             (frame % 30) == 0)
             count_scanlines();   /* debug stat, only on still frames */
         prof_mark(PH_LN, &t_mark);
 
         if (!title && !debug_hud) draw_measures();
+        view_points = body.points;
         match_frames += dt;
         if (!replaying && play_steps_left == 0) plan_frames += dt;
         if (vtimer - fps_mark >= 60)

@@ -27,6 +27,29 @@ static int32_t m16(int16_t a, int16_t b) { return (int32_t)a * b; }
 static uint16_t divu(uint32_t a, uint16_t b) { return (uint16_t)(a / b); }
 #include "replay.h"
 
+static void test_turn_samples(void)
+{
+    sb_pose poses[SEQ_STEPS + 1] = {0};
+    sb_point full[SB_POINT_COUNT] = {0}, hip[SB_POINT_COUNT] = {0};
+    uint16_t i;
+    for (i = 0; i <= SEQ_STEPS; ++i) {
+        poses[i].xyz[SB_HEAD][0] = i * i - 12;
+        poses[i].xyz[SB_PELVIS][1] = 17 - 3 * i;
+        poses[i].xyz[SB_PELVIS][2] = 5 * i;
+    }
+    for (i = 0; i < 2 * SEQ_STEPS; ++i) {
+        int k = i / 2;
+        int next = poses[k+1].xyz[SB_HEAD][0];
+        int prev = poses[k].xyz[SB_HEAD][0];
+        replay_turn_sample(poses, i, full, 0);
+        replay_turn_sample(poses, i, hip, 1);
+        assert(full[SB_HEAD].x == (i % 2 ? next * 256 : (prev + next) * 128));
+        assert(hip[SB_HEAD].x == 0);
+        assert(hip[SB_PELVIS].y == full[SB_PELVIS].y);
+        assert(hip[SB_PELVIS].z == (i + 1) * 5 * 128);
+    }
+}
+
 static void test_cache(void)
 {
     static sb_replay movie;
@@ -152,6 +175,7 @@ int main(void)
     i = seq_mix(seq_mix(1, 0) ^ 192, SEQ_END);
     ram[5] = i >> 8; ram[6] = i & 255;
     assert(seq_read(0, &copy) && copy.power10 == 20 && copy.gravity10 == 5);
+    test_turn_samples();
     test_cache();
     puts("Pose cache, joint order, replay hashes, SRAM recovery and capacity passed");
     return 0;
