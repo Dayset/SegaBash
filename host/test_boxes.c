@@ -3,6 +3,7 @@
 #include <stdio.h>
 #include <math.h>
 #include "boxes.h"
+#include "target.h"
 #include "attract.h"
 
 static sb_body body;
@@ -468,6 +469,47 @@ static void full_scale(void)
     }
 }
 
+static void target_hits(void)
+{
+    sb_target light, heavy;
+    sb_target_key key;
+    int i;
+    sb_boxes_init(&body, &motion);
+    motion.power10 = 20;
+    target_reset(&light);
+    for (i = 0; i < 30; ++i) {
+        sb_boxes_step(&body, &motion);
+        assert(!target_step(&light, &body, 10));
+    }
+    assert(!light.damage);
+    sb_boxes_init(&body, &motion);
+    motion.power10 = 20;
+    sb_body_set_joint_state(&body, SB_J_R_ELBOW, SB_EXTEND);
+    sb_boxes_step(&body, &motion);
+    heavy = light;
+    assert(target_step(&light, &body, 10));
+    assert(target_step(&heavy, &body, 50));
+    assert(light.damage && light.damage == heavy.damage);
+    assert(light.vel[0] > heavy.vel[0] && heavy.vel[0] > 0);
+    assert(light.vel[1] > 0 && !target_step(&light, &body, 10));
+    for (i = 0; i < 500; ++i) {
+        sb_boxes_step(&body, &motion);
+        target_step(&light, &body, 10);
+        assert(light.pos[1] >= TARGET_RADIUS*256);
+    }
+    target_capture(&key, &light);
+    assert(key.xyz[1] == TARGET_RADIUS && key.damage && !light.vel[1]);
+
+    /* Both endpoints outside, hand crosses the entire ball in one step. */
+    target_reset(&light);
+    sb_boxes_init(&body, &motion);
+    body.points[SB_R_HAND].px = light.pos[0] - 100*256;
+    body.points[SB_R_HAND].x = light.pos[0] + 100*256;
+    body.points[SB_R_HAND].py = body.points[SB_R_HAND].y = light.pos[1];
+    body.points[SB_R_HAND].pz = body.points[SB_R_HAND].z = 0;
+    assert(target_step(&light, &body, 10) && light.vel[0] > 0);
+}
+
 int main(void)
 {
     int j, state;
@@ -476,6 +518,7 @@ int main(void)
     hash = sb_body_hash(&body);
     run(600);
     assert(hash == sb_body_hash(&body));
+    target_hits();
     mass_centre();
     flight();
     stepping();

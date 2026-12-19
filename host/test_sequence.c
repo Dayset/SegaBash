@@ -130,6 +130,15 @@ static void test_run_steps(void)
     assert(seq_save(&record));
     bank = seq_latest();
     assert(bank >= 0 && ram[bank+1] == 3 && seq_read(bank, &copy));
+    assert(copy.mass10 == 10);
+    record.mass10 = 50;
+    assert(seq_save(&record));
+    bank = seq_latest();
+    assert(bank >= 0 && ram[bank+1] == 4 && seq_read(bank, &copy));
+    assert(copy.mass10 == 50);
+    ram[bank+SEQ_MASS] = 49;
+    assert(!seq_read(bank, 0));
+    ram[bank+SEQ_MASS] = 50;
     sb_body_init(&b);
     for (i = 0; i < 3; ++i) {
         uint16_t k;

@@ -40,11 +40,11 @@ Relaxing every joint lets the warrior collapse and settle, then sleep
 until a command changes. Arms and legs stop on contact with the body,
 so a blocked movement can end short of its target.
 
-### Power, gravity and audio
+### Power, gravity, target mass and audio
 
-Select POWER or GRAVITY on the title screen and tap or hold Left/Right.
-Both range from 10% to 500% in 10 percentage point steps. A adds one
-step and B subtracts one. Defaults are 200% power and 100% gravity.
+Select POWER, GRAVITY or MASS on the title screen and tap or hold Left/Right.
+All three range from 10% to 500% in 10 percentage point steps. A adds one
+step and B subtracts one. Defaults are 200% power, 100% gravity and 100% mass.
 Power scales drive and hold torque. Joint speed ramps up by 25% from
 100% to 200% power and stays capped above that to protect collision
 checks. Floor friction and air drag are unchanged. Play Final restores
@@ -88,12 +88,24 @@ the save holds commands, not poses.
 
 The current fighter draws 27 shaded balls. All 21 landmarks remain,
 with one midpoint on each forearm, thigh and shin. The selection ring,
-eyes and shadow bring the maximum to 30 sprites. The older captures
+eyes, shadow and training ball bring the maximum to 31 sprites. The older captures
 below show the earlier artwork.
 
 The floor uses half-metre ticks and metre crosses. Gold marks the world
-origin. DIST measures horizontal displacement of the pelvis from guard.
-HIP measures pelvis height above the floor, including in replay.
+origin. D measures horizontal displacement of the pelvis from guard.
+H measures pelvis height above the floor, including in replay.
+
+The gold target waits in front of the hands. From a fresh guard, tap B
+on the starting right elbow, then tap Start. The strike releases the ball.
+It flies under the selected gravity, bounces and slows on the ground.
+DMG shows the last strike's closing speed as an arcade score. The strongest
+contact counts once until separation. MASS changes launch speed for a
+given strike. The training ball applies no recoil to the warrior.
+
+Choose **Main Menu** at the bottom of the A+B+C or Y menu to change
+settings. This drops unsaved steps and keeps the last saved final.
+Use Undo Turn to repeat a strike from the previous position. Finish & Play
+records the mass setting. Older saves use 100% mass.
 
 - Tap or hold Up/Down to navigate all 18 joints in order, wrapping at
   the ends. B+Up jumps to UPPER (ABS, shoulders and elbows), B+Down to
@@ -129,7 +141,7 @@ HIP measures pelvis height above the floor, including in replay.
   Live play caches each step's coordinates. Playback interpolates on the
   display clock, targeting 60 Hz on NTSC and 50 Hz on PAL with one step
   per refresh (twice the former replay speed). Missed refreshes skip display samples. Physics is idle during
-  playback. The 16 KiB cache holds 128 steps at full resolution. Longer
+  playback. The fighter and target caches hold 128 steps at full resolution. Longer
   sequences progressively double the sample spacing and keep both ends.
   With no pending edits it ends on the last played turn. To finish on
   an unchanged pose, play a turn before opening the menu.
@@ -181,8 +193,8 @@ sounds play at the corresponding endpoints. A missed refresh stretches
 the move. The ten samples take about 167 ms at 60 Hz or 200 ms at 50 Hz
 if all deadlines are met, plus the initial calculation time.
 
-Each table has room for 30 eight-byte entries. The ten tables, framing
-data and six poses occupy 3,356 bytes in the host layout and share storage
+Each table has room for 31 eight-byte entries. The ten tables, framing
+data and six fighter and target poses occupy 3,496 bytes in the host layout and share storage
 with the full replay backup. The sprite artwork stays in VRAM. The floor
 and HUD still update during playback. Turning the camera switches the
 rest of that move to drawing from the saved poses. Moving cameras and
