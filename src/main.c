@@ -1,6 +1,7 @@
 #include "genesis.h"
 #include "physics.h"
 #include "boxes.h"
+#include "target.h"
 #include "samples.h"
 #include <sram.h>
 #include "sequence.h"
@@ -161,7 +162,10 @@ static u16 worst_scanline;     /* single fighter worst */
 static u16 sprite_count;       /* sprites in last draw */
 static bool in_playback;
 static sb_sequence sequence;
-static u8 power10 = 20, gravity10 = 10;
+static u8 power10 = 20, gravity10 = 10, mass10 = 10;
+static sb_target ball;
+static sb_target_key ball_view;
+static s16 ball_x, ball_y, ball_z;
 static sb_combo combos[COMBO_COUNT], draft;
 static u16 slot;
 static bool editing;
@@ -307,6 +311,8 @@ static u32 line_prev_row_mask; /* rows queued last build, to clear */
 
 static void reset_body(void)
 {
+    target_reset(&ball);
+    target_capture(&ball_view, &ball);
     sb_boxes_init(&body, &motion);
     motion.power10 = power10;
     body.gravity_step = -(fx)((178 * gravity10 + 5) / 10);
@@ -345,6 +351,43 @@ static inline s32 m16(s16 a, s16 b)
 
 #include "replay.h"
 static sb_replay movie;
+static sb_target_key track[REPLAY_INTERVALS + 1];
+
+static void reset_movie(void)
+{
+    replay_reset(&movie, &body);
+    track[0] = ball_view;
+}
+
+static void sample_ball(const sb_target_key *a, const sb_target_key *b, u16 weight)
+{
+    u16 i;
+    for (i = 0; i < 3; ++i)
+        ball_view.xyz[i] = fx8(replay_axis(a->xyz[i], b->xyz[i], weight));
+    ball_view.damage = weight == 256 ? b->damage : a->damage;
+    ball_view.hit_tick = weight == 256 ? b->hit_tick : a->hit_tick;
+}
+
+static void sample_movie(u16 tick)
+{
+    u16 key = tick >> movie.shift, start = key << movie.shift;
+    u16 span = 1 << movie.shift;
+    if (movie.steps - start < span) span = movie.steps - start;
+    if (tick == start) ball_view = track[key];
+    else
+    {
+        const sb_target_key *next = &track[key+1];
+        sample_ball(&track[key], next, divu((u32)(tick - start) << 8, span));
+        /* Keep the score on the hit tick even in a compacted interval. */
+        if (tick >= next->hit_tick)
+        {
+            ball_view.damage = next->damage;
+            ball_view.hit_tick = next->hit_tick;
+        }
+    }
+    replay_sample(&movie, tick, &body);
+}
+
 /* Two bits per step. Audio keeps exact timing even after pose compaction. */
 static u8 cues[(SEQ_CAP * SEQ_STEPS + 3) / 4];
 
@@ -352,11 +395,17 @@ static void capture_step(void)
 {
     u16 i = movie.steps >> 2, shift = (movie.steps & 3) * 2;
     cues[i] = (cues[i] & ~(3 << shift)) | (motion.events << shift);
+    /* Mirror the movie's decimation and partial final key. */
+    if (movie.steps == (REPLAY_INTERVALS << movie.shift))
+        for (i = 1; i <= REPLAY_INTERVALS/2; ++i) track[i] = track[2*i];
     replay_append(&movie, &body);
+    target_capture(&ball_view, &ball);
+    track[1 + ((movie.steps - 1) >> movie.shift)] = ball_view;
 }
 
 typedef struct {
     sb_box_motion state;
+    sb_target target;
     fx x, y, z;
     u16 steps;
 } checkpoint;
@@ -367,6 +416,7 @@ static void remember_pose(void)
     const sb_point *p = &body.points[SB_PELVIS];
     undo = boundary;
     boundary.state = motion;
+    boundary.target = ball;
     boundary.x = p->x; boundary.y = p->y; boundary.z = p->z;
     boundary.steps = movie.steps;
 }
@@ -374,6 +424,9 @@ static void remember_pose(void)
 static void restore_pose(void)
 {
     motion = boundary.state;
+    ball = boundary.target;
+    target_capture(&ball_view, &ball);
+    track[(boundary.steps + (1 << movie.shift) - 1) >> movie.shift] = ball_view;
     sb_boxes_restore(&body, &motion, boundary.x, boundary.y, boundary.z);
     body.step_count = movie.steps = boundary.steps;
     /* A compacted cache may need its last partial key replaced. */
@@ -434,6 +487,22 @@ static void compute_proj(bool update_framing)
         if (sx > max_x) max_x = sx;
         if (sy < min_y) min_y = sy;
         if (sy > max_y) max_y = sy;
+    }
+    if (!title)
+    {
+        s16 x = ball_view.xyz[0], y = ball_view.xyz[1], z = ball_view.xyz[2];
+        ball_x = (s16)((m16(x, ax) + m16(z, az)) >> 16) + kx;
+        ball_y = (s16)((m16(x, yx) + m16(y, yy) + m16(z, yz)) >> 16) + ky;
+        ball_z = (s16)((m16(z, c) - m16(x, sn)) >> 14);
+        /* Follow the flight within the normal camera range. */
+        if (ball_x > VIEW_CX - 300 && ball_x < VIEW_CX + 300 &&
+            ball_y > -180 && ball_y < 420)
+        {
+            if (ball_x-10 < min_x) min_x = ball_x-10;
+            if (ball_x+10 > max_x) max_x = ball_x+10;
+            if (ball_y-10 < min_y) min_y = ball_y-10;
+            if (ball_y+10 > max_y) max_y = ball_y+10;
+        }
     }
     /* Contact shadow anchor: pelvis x/z projected at ground
      * height y=0 with the same affine map, one extra projection
@@ -711,16 +780,17 @@ static void count_scanlines(void);
 static void draw_hud_line(u16 line, u16 sel_joint, u16 turn);
 
 /* A turn uses the same RAM as the benchmark / full replay backup.
- * Include the hidden selection ring, eyes and shadow in the SAT bound. */
+ * Include the hidden selection ring, eyes, target and shadow in the SAT bound. */
 #define TURN_FRAMES (TURN_STEPS * TURN_SAMPLES_PER_STEP)
 typedef struct {
-    VDPSprite sprites[DRAW_COUNT + 3];
+    VDPSprite sprites[DRAW_COUNT + 4];
     u16 count;
     floor_grid floor;
     s16 scale_q, cx, cy;
 } turn_frame_data;
 typedef struct {
     sb_pose pose[TURN_STEPS + 1];
+    sb_target_key ball[TURN_STEPS + 1];
     turn_frame_data frame[TURN_FRAMES];
 } turn_cache;
 static union {
@@ -893,7 +963,8 @@ static void init_dia_tables(void)
 }
 
 /* Stable slots for spheres, eyes and contact shadow. */
-#define NSLOT (DRAW_COUNT + 2)
+#define NSLOT (DRAW_COUNT + 3)
+#define SLOT_TARGET (DRAW_COUNT + 2)
 #define SLOT_EYES DRAW_COUNT
 #define SLOT_SHADOW (DRAW_COUNT + 1)
 static VDPSprite slot_spr[NSLOT];
@@ -952,6 +1023,16 @@ static u16 build_sat(VDPSprite *spr, u16 sel_joint, bool ring_on)
                  dia_size[dia - BALL_DIA_MIN],
                  TILE_ATTR_FULL(def->pal, TRUE, FALSE, FALSE,
                            BALL_TILE + tile));
+    }
+    /* One existing sphere tile set, sorted with the warrior. Cull
+     * before writing the hardware coordinates to avoid wrapping. */
+    slot_z[SLOT_TARGET] = -32768;
+    if (!title && ball_x > -16 && ball_x < 336 && ball_y > -16 && ball_y < 240)
+    {
+        u8 dia = desired_dia(128, ball_z);
+        u16 k = dia - BALL_DIA_MIN;
+        set_slot(SLOT_TARGET, ball_x, ball_y, ball_z, dia_off[k], dia_size[k],
+                 TILE_ATTR_FULL(PAL3, TRUE, FALSE, FALSE, BALL_TILE + sphere_tile[k]));
     }
     /* Eyes show facing. */
     eyes = eyes_variant();
@@ -1015,6 +1096,7 @@ static u16 build_sat(VDPSprite *spr, u16 sel_joint, bool ring_on)
     for (i = 0; i < NSLOT; i++)
     {
         u8 o = order[i];
+        if (o == SLOT_TARGET && slot_z[o] == -32768) continue;
         if (o == SLOT_EYES && eyes == 255) continue;
         *++spr = slot_spr[o];
         spr->link = ++n;
@@ -1034,6 +1116,8 @@ static void draw_fighter(u16 sel_joint, bool ring_on)
  * endpoints so even late turns get an exact midpoint and landing. */
 static void sample_turn(u16 index, bool pelvis_only)
 {
+    const sb_target_key *a = &scratch.live.ball[index / TURN_SAMPLES_PER_STEP];
+    sample_ball(a, a+1, (index % TURN_SAMPLES_PER_STEP + 1)*256 / TURN_SAMPLES_PER_STEP);
     replay_turn_sample(scratch.live.pose, index, display.live, pelvis_only);
     view_points = display.live;
 }
@@ -1044,11 +1128,14 @@ static void sample_turn(u16 index, bool pelvis_only)
 static bool prepare_chunk(u16 sel, u16 chunk)
 {
     u16 i;
+    scratch.live.ball[0] = ball_view;
     replay_capture(&scratch.live.pose[0], &body);
     for (i = 1; i <= chunk; i++)
     {
         sb_boxes_step(&body, &motion);
+        if (target_step(&ball, &body, mass10)) motion.events |= SB_BLOCK;
         capture_step();
+        scratch.live.ball[i] = ball_view;
         replay_capture(&scratch.live.pose[i], &body);
     }
     if (show_bones || cam_yaw != cam_yaw_t || cam_pitch != cam_pitch_t)
@@ -1072,7 +1159,7 @@ static bool prepare_chunk(u16 sel, u16 chunk)
 
 static void display_turn(u16 index, u16 sel, bool cached)
 {
-    /* Only the grid and distance readout need coordinates on a hit. */
+    /* Cached frames only need the pelvis and target for the HUD and grid. */
     sample_turn(index, cached);
     if (!cached)
     {
@@ -1205,9 +1292,10 @@ static void draw_measures(void)
     const sb_point *p = &view_points[SB_PELVIS];
     s16 x = fx8(p->x) - movie.pose[0].xyz[SB_PELVIS][0];
     s16 z = fx8(p->z) - movie.pose[0].xyz[SB_PELVIS][2];
-    char *end = put_metres(put_s(buf, "DIST "), ground_distance(x,z));
-    end = put_metres(put_s(end, "   HIP "), fx8(p->y));
-    end = put_s(end, "  C");
+    char *end = put_metres(put_s(buf, "D "), ground_distance(x,z));
+    end = put_metres(put_s(end, " H "), fx8(p->y));
+    end = put_u(put_s(end, " DMG "), ball_view.damage);
+    end = put_s(end, " C");
     *end++ = '1' + slot;
     if (editing) end = put_s(end, " REC");
     *end = 0;
@@ -1441,7 +1529,7 @@ static void draw_sequence_menu(void)
     static const char *const empty[] = {
         "COMBO 1 EMPTY", "COMBO 2 EMPTY", "COMBO 3 EMPTY", "COMBO 4 EMPTY"
     };
-    u16 i, count = at_end ? 5 : movie.steps ? 4 : 3;
+    u16 i, count = at_end ? 6 : movie.steps ? 5 : 4;
     for (i = LIST_ROW0; i < LIST_END; ++i) panel_row(i, "", PAL0, FALSE, -1);
     panel_row(5, at_end ? "REPLAY" : "SEQUENCE", PAL2, FALSE, -1);
     if (at_end || !sequence.count || sequence.count >= SEQ_CAP-1)
@@ -1449,31 +1537,32 @@ static void draw_sequence_menu(void)
                   !sequence.count ? "NO STEPS YET" : "RECORDING FULL", PAL0, FALSE, -1);
     for (i = 0; i < count; ++i)
     {
-        const char *label = labels[i];
+        const char *label = i == count-1 ? "MAIN MENU" : labels[i];
         if (i == 0 && at_end) label = "REPLAY AGAIN";
         if (i == 2) label = combos[slot].mask ? filled[slot] : empty[slot];
         panel_row(10+2*i, label, i == choice ? PAL1 : PAL0, i == choice, -1);
     }
     hud_text(3, "A SELECT   B BACK");
-    hud_text(4, choice == 2 ? "L/R SLOT" : choice == 3 ? "UNDO SEGMENT AND PENDING EDITS" :
+    hud_text(4, choice == count-1 ? "LEAVE AND DISCARD UNSAVED STEPS" :
+                     choice == 2 ? "L/R SLOT" : choice == 3 ? "UNDO SEGMENT AND PENDING EDITS" :
                      choice == 0 && !at_end ? "SAVE FINAL AND PLAY" : "");
 }
 
-#define MENU_ITEMS (saved ? 7 : 6)
+#define MENU_ITEMS (saved ? 8 : 7)
 static u16 menu_sel;
 static void draw_menu(void)
 {
-    static const char *item[7] = { "START GAME", "STATS", "BONES", "FREE CAM",
-                                   "POWER ", "GRAVITY ", "PLAY FINAL" };
+    static const char *item[8] = { "START GAME", "STATS", "BONES", "FREE CAM",
+                                   "POWER ", "GRAVITY ", "MASS ", "PLAY FINAL" };
     static char buf[20] __attribute__((aligned(2)));
     u16 i;
     for (i = 0; i < MENU_ITEMS; i++)
     {
         char *p = put_s(buf, i == menu_sel ? ">" : " ");
         p = put_s(p, item[i]);
-        if (i == 4 || i == 5)
+        if (i >= 4 && i <= 6)
         {
-            p = put_u(p, 10 * (i == 4 ? power10 : gravity10));
+            p = put_u(p, 10 * (i == 4 ? power10 : i == 5 ? gravity10 : mass10));
             *p++ = '%';
         }
         if (i > 0 && i < 4)
@@ -1483,10 +1572,10 @@ static void draw_menu(void)
         }
         *p = 0;
         VDP_setTextPalette(i == menu_sel ? PAL1 : PAL0);
-        VDP_drawTextFill(buf, 27, 19 + i, 13);
+        VDP_drawTextFill(buf, 27, 18 + i, 13);
     }
     VDP_setTextPalette(PAL0);
-    if (!debug_hud) VDP_drawTextFill(menu_sel == 4 || menu_sel == 5 ? "L/R  -/+10%" : "", 27, 26, 13);
+    if (!debug_hud) VDP_drawTextFill(menu_sel >= 4 && menu_sel <= 6 ? "L/R  -/+10%" : "", 27, 26, 13);
 }
 
 static void draw_hud(u16 sel_joint, u16 turn)
@@ -1788,7 +1877,7 @@ int main(bool hardReset)
                 : (menu_sel + MENU_ITEMS - 1) % MENU_ITEMS;
             draw_menu();
         }
-        if (title && (menu_sel == 4 || menu_sel == 5))
+        if (title && (menu_sel >= 4 && menu_sel <= 6))
         {
             u16 lr = pad & (BUTTON_LEFT | BUTTON_RIGHT);
             u16 change = pressed & (BUTTON_LEFT | BUTTON_RIGHT | BUTTON_A | BUTTON_B);
@@ -1797,7 +1886,7 @@ int main(bool hardReset)
             else if (!change) change = lr;
             if (change)
             {
-                u8 *setting = menu_sel == 4 ? &power10 : &gravity10;
+                u8 *setting = menu_sel == 4 ? &power10 : menu_sel == 5 ? &gravity10 : &mass10;
                 *setting = adjust10(*setting + (change & (BUTTON_LEFT | BUTTON_B) ? -1 : 1));
                 adjust_wait = pressed & lr ? 14 : 4;
                 if (pressed & lr) sound(SB_BLOCK);
@@ -1844,7 +1933,7 @@ int main(bool hardReset)
             draw_hud_line(1, sel, turn);
         }
         else if ((pad & (BUTTON_LEFT | BUTTON_RIGHT)) &&
-                 !(title && (menu_sel == 4 || menu_sel == 5)) &&
+                 !(title && (menu_sel >= 4 && menu_sel <= 6)) &&
                  !group && !combo && !sequence_menu && !(pad & BUTTON_START))
         {
             s16 v = (pressed & (BUTTON_LEFT | BUTTON_RIGHT)) ? 16 : 3 * dt;
@@ -1880,15 +1969,15 @@ int main(bool hardReset)
         if (title)
         {
             if ((pressed & BUTTON_START) ||
-                ((menu_sel == 0 || menu_sel == 6) && (pressed & BUTTON_A)))
+                ((menu_sel == 0 || menu_sel == 7) && (pressed & BUTTON_A)))
             {
                 restart = TRUE;
-                watch = menu_sel == 6;
+                watch = menu_sel == 7;
             }
         }
         else if (sequence_menu)
         {
-            u16 count = at_end ? 5 : movie.steps ? 4 : 3;
+            u16 count = at_end ? 6 : movie.steps ? 5 : 4;
             if (pressed & (BUTTON_UP | BUTTON_DOWN))
             {
                 choice = (choice + ((pressed & BUTTON_DOWN) ? 1 : count - 1)) % count;
@@ -1908,7 +1997,24 @@ int main(bool hardReset)
             }
             else if (pressed & BUTTON_A)
             {
-                if (choice == 4)
+                if (choice == count-1)
+                {
+                    /* Restore the saved final, never the abandoned edit buffer. */
+                    int bank;
+                    SRAM_enableRO();
+                    bank = seq_latest();
+                    saved = bank >= 0 && seq_read((u16)bank, &sequence);
+                    SRAM_disable();
+                    if (!saved) sequence.count = 0;
+                    sequence_menu = at_end = editing = FALSE;
+                    pending_button = menu_sel = demo_tick = 0;
+                    title = TRUE;
+                    orbit_base = cam_yaw - 2 * (u16)vtimer;
+                    for (u16 row = LIST_ROW0; row < LIST_END; ++row)
+                        panel_row(row, "", PAL0, FALSE, -1);
+                    draw_hud(sel, 0);
+                }
+                else if (choice == 4)
                     restart = TRUE;
                 else if (choice == 3 && recorded)
                 {
@@ -1927,7 +2033,7 @@ int main(bool hardReset)
                     {
                         /* Deeper undo rebuilds silently from commands. */
                         reset_body();
-                        replay_reset(&movie, &body);
+                        reset_movie();
                         remember_pose();
                         recorded = prep_left = 0;
                         preparing = rewinding = TRUE;
@@ -2013,11 +2119,11 @@ int main(bool hardReset)
             chunk_left = chunk_steps = 0;
             if (!watch || from_title)
             {
-                if (watch) { power10 = sequence.power10; gravity10 = sequence.gravity10; }
-                else { sequence.power10 = power10; sequence.gravity10 = gravity10; }
+                if (watch) { power10 = sequence.power10; gravity10 = sequence.gravity10; mass10 = sequence.mass10; }
+                else { sequence.power10 = power10; sequence.gravity10 = gravity10; sequence.mass10 = mass10; }
                 editing = FALSE;
                 reset_body();
-                replay_reset(&movie, &body);
+                reset_movie();
                 remember_pose();
                 recorded = 0;
                 if (!watch) sequence.count = 0;
@@ -2043,7 +2149,7 @@ int main(bool hardReset)
                 cam_yaw_t = cam_presets[1].yaw;
                 cam_pitch_t = cam_presets[1].pitch;
             }
-            for (play_phase = 19; play_phase < 27; play_phase++)
+            for (play_phase = 18; play_phase < 27; play_phase++)
                 VDP_drawTextFill("", 1, play_phase, 39);
             play_phase = 0;
             draw_hud(sel, turn);
@@ -2132,6 +2238,7 @@ int main(bool hardReset)
                     VDP_drawTextFill(progress, 1, 27, 38);
                 }
                 sb_boxes_step(&body, &motion);
+                if (target_step(&ball, &body, mass10)) motion.events |= SB_BLOCK;
                 capture_step();
                 if (!--prep_left) remember_pose();
                 SYS_doVBlankProcess();
@@ -2193,7 +2300,7 @@ int main(bool hardReset)
                     body.joints[j].state = SB_HOLD;
                 draw_joint_list(sel);
                 snap_framing = TRUE;
-                replay_sample(&movie, 0, &body);
+                sample_movie(0);
                 compute_proj(TRUE);
                 snap_framing = FALSE;
             }
@@ -2252,6 +2359,8 @@ int main(bool hardReset)
                 wait_release = (pad & abc) != 0;
                 body = scratch.backup;
                 motion = bench_motion;
+                ball = boundary.target;
+                target_capture(&ball_view, &ball);
                 replaying = in_playback = FALSE;
                 sequence_menu = at_end = TRUE;
                 choice = 0;
@@ -2261,7 +2370,7 @@ int main(bool hardReset)
                 draw_sequence_menu();
             }
             else
-                replay_sample(&movie, tick, &body);
+                sample_movie(tick);
             draw_fighter(sel, FALSE);
         }
         else if (play_steps_left > 0)
