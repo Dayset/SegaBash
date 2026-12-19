@@ -40,7 +40,22 @@ Relaxing every joint lets the warrior collapse and settle, then sleep
 until a command changes. Arms and legs stop on contact with the body,
 so a blocked movement can end short of its target.
 
-Try these from guard. Joints not named stay on hold, and one turn is
+### Power, gravity and audio
+
+Use A on the title menu to change POWER and GRAVITY independently.
+New games start with 2X power and 100% gravity unless changed. 2X doubles
+motor and holding torque and raises the joint speed cap by 25%. Gravity
+can be reduced to 50%. Floor friction and air drag stay the same.
+Play Final restores the recorded settings. Older saves use 1X and 100%.
+
+Up/Down previews the blocked-limb smack. Confirm previews the landing
+thump. The two XGM samples use 5,632 bytes of signed 8-bit mono PCM at
+14 kHz. The smack is a 256 ms cut of the supplied MP3. The landing is
+a synthesized impact. A jam plays once until motion resumes or the
+command changes. The landing cue rearms after about 2.4 cm of clearance.
+Replay stores the two event bits per simulation step separately from poses.
+
+Try these from guard at 1X power and 100% gravity. Joints not named stay on hold, and one turn is
 five steps.
 
 | Move | Turns | Commands |
@@ -78,12 +93,23 @@ The floor uses half-metre ticks and metre crosses. Gold marks the world
 origin. DIST measures horizontal displacement of the pelvis from guard.
 HIP HEIGHT measures pelvis height above the floor, including in replay.
 
-- Tap Up/Down to move one row or hold to repeat through joints and menus. Right and left are adjacent for each pair,
-  including HIP R, HIP L, KNEE R and KNEE L. Release A to contract, B to extend
-  or C to toggle hold/relax. Left/Right jumps between the upper body
-  (row 1) and the lower body (row 11). Hold B and use the D-pad to turn
-  and tilt the view. Mode/Z cycles views or hold Start and tap Left/Right.
-  X applies the debug translation.
+- Tap or hold Up/Down to move within a group. B+Left selects ABS,
+  shoulders and elbows. B+Right selects hips and knees. B+Up or B+Down
+  selects neck, pecs, wrists, glutes and ankles.
+- Release A to contract, B to extend or C to toggle hold/relax. Left/Right
+  rotates the view. A+Up/Down tilts it during planning. Mode/Z or
+  Start+Left/Right cycles views. X applies the debug translation.
+- **Combo presets** apply several joint commands together. Hold C and tap
+  Down to start a draft in a free slot. If full, the selected slot is used.
+  Release C and edit joints. C+Right saves to SRAM. C+Up applies the
+  selected preset without advancing time. C+Left loads it for editing.
+  Untouched joints keep their state. C1 through C4 shows the selected
+  slot and REC indicates a draft. Select the COMBO menu row, use Left/Right
+  to switch slots and press A to return. Switching slots discards a draft.
+- **Undo Turn** in the sequence or replay menu removes the last five
+  steps and any pending edits. The most recent turn has an exact physics
+  checkpoint. Further undos rebuild from the remaining commands.
+  Undo leaves the saved final intact until Finish & Play.
 - Tap Start to play five steps. Open the sequence menu with **A+B+C** or Y.
   Release all three buttons before selecting an option. Choose with
   Up/Down, confirm with A or return with B.

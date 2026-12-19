@@ -11,6 +11,7 @@ enum { BOX_PELVIS, BOX_ABDOMEN, BOX_CHEST, BOX_HEAD,
        BOX_L_THIGH, BOX_L_SHIN, BOX_L_FOOT, BOX_COUNT };
 #define BOX_DEG 64        /* joint angle units per degree */
 #define BOX_CONTACTS 8
+enum { SB_LAND = 1, SB_BLOCK = 2 };
 
 /* One loaded floor corner and the push it gave in the last tick:
  * world axes, Q16 m/tick per unit of body mass, so 178 vertically
@@ -30,12 +31,15 @@ typedef struct {
     sb_box_contact contact[BOX_CONTACTS];
     fx rest_y;
     uint16_t quiet;
-    uint8_t contacts, asleep, supported;
+    uint8_t contacts, asleep, supported, double_power;
+    uint8_t events, lifted;
+    uint32_t blocked;
     uint8_t last[SB_JOINT_COUNT];
     uint8_t jam[SB_JOINT_COUNT]; /* stopped by the body in the last tick */
 } sb_box_motion;
 
 void sb_boxes_init(sb_body *body, sb_box_motion *motion);
+void sb_boxes_restore(sb_body *b, const sb_box_motion *m, fx x, fx y, fx z);
 void sb_boxes_step(sb_body *body, sb_box_motion *motion);
 int sb_boxes_preview(const sb_body *body, const sb_box_motion *motion,
                      int joint, fx out[][3]);

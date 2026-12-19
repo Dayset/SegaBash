@@ -3,7 +3,7 @@
 #include <string.h>
 #include "physics.h"
 
-static uint8_t ram[2080];
+static uint8_t ram[2164];
 static int writes = -1;
 
 static uint8_t SRAM_readByte(uint32_t address)
@@ -81,7 +81,28 @@ int main(void)
     int bank;
     for (i = 0; i < SB_JOINT_COUNT; ++i) {
         assert(joint_row(joint_rows[i]) == i);
-        if (i >= 2 && !(i & 1)) assert(joint_rows[i+1] == joint_rows[i]+4);
+        if ((i < EXTRA_ROW && (i & 1)) || (i > EXTRA_ROW && !(i & 1))) assert(joint_rows[i+1] == joint_rows[i]+4);
+    }
+    {
+        sb_combo c = {0};
+        sb_body_init(&b);
+        c.mask = (1UL << SB_J_L_KNEE) | (1UL << SB_J_ABS);
+        c.state[SB_J_L_KNEE] = SB_CONTRACT;
+        c.state[SB_J_ABS] = SB_EXTEND;
+        sb_combo loaded = {0};
+        assert(combo_store(3, &c) && combo_load(3, &loaded));
+        assert(loaded.mask == c.mask && loaded.state[SB_J_L_KNEE] == SB_CONTRACT);
+        assert(!combo_load(1, &loaded));
+        assert(combo_apply(&c, &record, &b) && record.count == 2);
+        assert(b.joints[SB_J_L_KNEE].state == SB_CONTRACT);
+        assert(b.joints[SB_J_ABS].state == SB_EXTEND);
+        assert(b.joints[SB_J_R_KNEE].state == SB_HOLD);
+        assert(seq_commit(&record) && seq_commit(&record));
+        assert(seq_before_turn(&record, 4) == 3 && seq_before_turn(&record, 3) == 0);
+        record.count = SEQ_CAP-2;
+        assert(!combo_apply(&c, &record, &b) && record.count == SEQ_CAP-2);
+        record.count = 0;
+        record.rules = 3;
     }
     assert(!seq_finish(&record) && seq_latest() == -1);
     sb_body_init(&b);
@@ -107,7 +128,7 @@ int main(void)
         advance(&b);
         assert(sb_body_hash(&b) == hash[i]);
     }
-    assert(pos == copy.count);
+    assert(pos == copy.count && copy.rules == 3);
     assert(seq_commit(&record));
     writes = 10;
     assert(!seq_save(&record) && seq_latest() == bank);
