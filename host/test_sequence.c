@@ -95,6 +95,77 @@ static void advance(sb_body *b)
     for (i = 0; i < SEQ_STEPS; ++i) sb_body_step(b);
 }
 
+static void test_run_steps(void)
+{
+    static sb_sequence record, copy;
+    sb_body b = {0};
+    uint32_t hash[3];
+    uint16_t steps, pos = 0, amount = 1, held;
+    int bank, i;
+    /* Tap is exact, hold repeat accelerates and clamps at both ends. */
+    assert(run_amount_adjust(1, 1, 0, 500) == 2);
+    assert(run_amount_adjust(1, -1, 0, 500) == 0);
+    assert(run_amount_adjust(500, 1, 200, 500) == 500);
+    assert(run_amount_adjust(3, -1, 200, 500) == 0);
+    for (held = 16; held < 200 && amount < 500; held += 4)
+        amount = run_amount_adjust(amount, 1, held, 500);
+    assert(amount == 500 && held < 180);
+    /* Segments of 7, 500 and a normal turn replay step for step. */
+    memset(&record, 0, sizeof record);
+    record.power10 = 20; record.gravity10 = 10;
+    sb_body_init(&b);
+    assert(seq_edit(&record, &b, SB_J_R_ELBOW * 4 + SB_CONTRACT));
+    assert(seq_run_commit(&record, 7));
+    for (i = 0; i < 7; ++i) sb_body_step(&b);
+    hash[0] = sb_body_hash(&b);
+    assert(seq_edit(&record, &b, SB_J_L_HIP * 4 + SB_EXTEND));
+    assert(seq_run_commit(&record, 500));
+    for (i = 0; i < 500; ++i) sb_body_step(&b);
+    hash[1] = sb_body_hash(&b);
+    assert(seq_commit(&record));
+    advance(&b);
+    hash[2] = sb_body_hash(&b);
+    assert(seq_total_steps(&record, record.count) == 512);
+    assert(seq_segments(&record, record.count) == 3);
+    assert(seq_save(&record));
+    bank = seq_latest();
+    assert(bank >= 0 && ram[bank+1] == 3 && seq_read(bank, &copy));
+    sb_body_init(&b);
+    for (i = 0; i < 3; ++i) {
+        uint16_t k;
+        pos = seq_next_steps(&copy, &b, pos, &steps);
+        assert(steps == (i == 0 ? 7 : i == 1 ? 500 : SEQ_STEPS));
+        for (k = 0; k < steps; ++k) sb_body_step(&b);
+        assert(sb_body_hash(&b) == hash[i]);
+    }
+    assert(pos == copy.count);
+    /* Undo removes one whole segment at a time, edits included. */
+    pos = seq_before_turn(&copy, copy.count);
+    assert(seq_total_steps(&copy, pos) == 507);
+    pos = seq_before_turn(&copy, pos);
+    assert(seq_total_steps(&copy, pos) == 7);
+    assert(seq_before_turn(&copy, pos) == 0);
+    /* A one-step run is granular and distinct from a turn. */
+    memset(&record, 0, sizeof record);
+    record.power10 = 20; record.gravity10 = 10;
+    assert(seq_run_commit(&record, 1) && !seq_run_commit(&record, 0));
+    assert(seq_total_steps(&record, record.count) == 1);
+    /* Total steps cap at the cue and pose cache capacity. */
+    memset(&record, 0, sizeof record);
+    record.power10 = 20; record.gravity10 = 10;
+    for (i = 0; i < 10; ++i) assert(seq_run_commit(&record, 500));
+    assert(seq_run_max(&record) == 120);
+    assert(!seq_run_commit(&record, 121));
+    assert(seq_run_commit(&record, 120));
+    assert(seq_run_max(&record) == 0 && !seq_commit(&record));
+    /* Saves without runs stay version 2 for older ROMs. */
+    memset(&record, 0, sizeof record);
+    record.power10 = 20; record.gravity10 = 10;
+    assert(seq_commit(&record) && seq_save(&record));
+    bank = seq_latest();
+    assert(bank >= 0 && ram[bank+1] == 2);
+}
+
 int main(void)
 {
     sb_sequence record = {0}, copy = {0};
@@ -149,7 +220,7 @@ int main(void)
     assert(bank == 0 && seq_read(bank, &copy));
     sb_body_init(&b);
     for (i = 0; i < 32; ++i) {
-        pos = seq_next(&copy, &b, pos);
+        pos = seq_next_steps(&copy, &b, pos, 0);
         advance(&b);
         assert(sb_body_hash(&b) == hash[i]);
     }
@@ -177,6 +248,7 @@ int main(void)
     assert(seq_read(0, &copy) && copy.power10 == 20 && copy.gravity10 == 5);
     test_turn_samples();
     test_cache();
+    test_run_steps();
     puts("Pose cache, joint order, replay hashes, SRAM recovery and capacity passed");
     return 0;
 }
