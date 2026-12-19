@@ -278,7 +278,7 @@ static void release_after_motion(int profile)
     int i, turn, j;
     for (i = 0; i < 100; i++) {
         sb_boxes_init(&body, &motion);
-        motion.double_power = profile & 1;
+        motion.power10 = (profile & 1) ? 20 : 10;
         if (profile & 2) body.gravity_step /= 2;
         for (turn = 0; turn < 6; turn++) {
             for (j = 0; j < SB_JOINT_COUNT; j++) {
@@ -391,7 +391,7 @@ static void checkpoint_turn(void)
     fx x, y, z;
     uint32_t expected;
     sb_boxes_init(&body, &motion);
-    motion.double_power = 1;
+    motion.power10 = 20;
     body.gravity_step /= 2;
     one(SB_J_L_HIP, SB_CONTRACT);
     run(5);
@@ -416,7 +416,7 @@ static void profiles(void)
     double height[4];
     for (p=0;p<4;p++) {
         sb_boxes_init(&body,&motion);
-        motion.double_power=p&1;
+        motion.power10=(p&1)?20:10;
         if(p&2) body.gravity_step/=2;
         one(SB_J_ABS, SB_CONTRACT);
         for (j=0;j<3;j++) both(SB_J_R_HIP+j,SB_CONTRACT);
@@ -435,7 +435,7 @@ static void profiles(void)
         height[p] = peak;
         assert(hits >= 1);
         sb_boxes_init(&body,&motion);
-        motion.double_power=p&1;
+        motion.power10=(p&1)?20:10;
         if(p&2) body.gravity_step/=2;
         sb_body_translate(&body,0,FX_ONE,0);
         hits=0;
@@ -447,6 +447,25 @@ static void profiles(void)
         assert(blocks == 1);
     }
     assert(height[1] > height[0] && height[2] > height[0] && height[3] > height[2]);
+}
+
+static void full_scale(void)
+{
+    int i, p, g;
+    for (p=1; p<=50; ++p) {
+        for (g=1; g<=50; ++g) {
+            sb_boxes_init(&body, &motion);
+            motion.power10 = p;
+            body.gravity_step = -(178*g+5)/10;
+            both(SB_J_R_HIP, SB_CONTRACT);
+            both(SB_J_R_KNEE, SB_CONTRACT);
+            run(10);
+            both(SB_J_R_HIP, SB_EXTEND);
+            both(SB_J_R_KNEE, SB_EXTEND);
+            run(15);
+            for (i=0; i<3; ++i) assert(abs(motion.vel[i]) < 32767);
+        }
+    }
 }
 
 int main(void)
@@ -484,6 +503,7 @@ int main(void)
     for (j = 0; j < 4; j++) release_after_motion(j);
     checkpoint_turn();
     profiles();
+    full_scale();
     hash = demo();
     assert(hash == demo());
     puts("Mass centre, flight, steps, load, drops, sleep, limits and demo passed");

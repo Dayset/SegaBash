@@ -16,6 +16,9 @@ test_fixed: ../src/physics.c ../src/physics.h test_fixed.c
 test_sequence: ../src/physics.c ../src/physics.h ../src/sequence.h ../src/replay.h test_sequence.c
 	$(CC) $(CFLAGS) -o $@ ../src/physics.c test_sequence.c -lm
 
+bake_attract: ../src/physics.c ../src/physics.h ../src/boxes.c ../src/boxes.h bake_attract.c
+	$(CC) $(CFLAGS) -o $@ ../src/physics.c ../src/boxes.c bake_attract.c -lm
+
 test_boxes: ../src/physics.c ../src/physics.h ../src/boxes.c ../src/boxes.h ../src/attract.h test_boxes.c
 	$(CC) $(CFLAGS) -o $@ ../src/physics.c ../src/boxes.c test_boxes.c -lm
 
@@ -37,6 +40,6 @@ sanitize:
 	$(MAKE) -B CFLAGS="$(CFLAGS) -g -DSB_CHECK_DIVS -fsanitize=undefined -fno-sanitize-recover=all" test samples
 
 clean:
-	rm -f test_physics test_fixed test_sequence test_boxes rpl_run
+	rm -f test_physics test_fixed test_sequence test_boxes bake_attract rpl_run
 
 .PHONY: test samples sanitize clean

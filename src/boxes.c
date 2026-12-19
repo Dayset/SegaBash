@@ -611,7 +611,7 @@ static I ratio(L t,L i)
 /* Weight as the limbs feel it, root frame, Q16 per tick squared. It
  * only loads a joint while something pushes back: in free flight every
  * part falls together. */
-static V weight(const sb_box_motion *m,const V *row)
+static V weight(const sb_box_motion *m,const V *row,fx gravity)
 {
     L x=0,y=0,z=0;
     int i;
@@ -619,7 +619,7 @@ static V weight(const sb_box_motion *m,const V *row)
         x+=m->contact[i].push[0]; y+=m->contact[i].push[1]; z+=m->contact[i].push[2];
     }
     /* Cap a hard landing at four times body weight. */
-    while(y>712) { x>>=1; y>>=1; z>>=1; }
+    while(y> -4*gravity && y>0) { x>>=1; y>>=1; z>>=1; }
     return local(row,v(-x,-y,-z));
 }
 /* Torque from the weight of everything below joint k, and the inertia
@@ -685,14 +685,17 @@ static I goal(int j,int state)
 }
 /* Next speed of a driven or held joint, limited by its torque. Gravity
  * helps or hinders. spent is the share of the torque used, Q8. */
-static I motor(int boost,int j,int state,I angle,I speed,L torque,L inertia,I *spent)
+static I motor(int power10,int j,int state,I angle,I speed,L torque,L inertia,I *spent)
 {
     I cap=range[j].rate*BOX_DEG;
-    if(boost) cap+=cap/4;
+    /* Keep the verified 1x and 2x speed caps. Above 2x only
+     * increase torque so a single step cannot skip joint contacts. */
+    if(power10>10) cap+=mul(cap,power10<20?power10-10:10)/40;
     I want=state==SB_HOLD?0:clamp(goal(j,state)-angle,-cap,cap);
     I gap=want-speed, most;
-    L power=mul(range[j].torque,1065)*128, net;
-    if(boost) power*=2;
+    L power, net;
+    /* Scale torque before converting to the solver fixed point. */
+    power=(mul(range[j].torque,1065)*power10/10)*128;
     if(state==SB_HOLD) power*=2;
     net=power+(gap<0?-torque:torque);
     if(net<power>>3) net=power>>3;
@@ -923,7 +926,7 @@ static int overload(const sb_body *b,const sb_box_motion *m,const Pose *p,const 
     }
     if(!boxes) return 0;
     /* Torques here are 1/512 of those from strain(). */
-#define LIMIT(k) mul(b->joints[k].state==SB_HOLD?range[k].torque*2:range[k].torque,m->double_power?532:266)
+#define LIMIT(k) mul(b->joints[k].state==SB_HOLD?range[k].torque*2:range[k].torque,266)*m->power10/10
     for(k=0;k<SB_JOINT_COUNT;k++) {
         L limit, need, t=0;
         V a, g;
@@ -934,7 +937,8 @@ static int overload(const sb_body *b,const sb_box_motion *m,const Pose *p,const 
             t+=wide(v(g.x>>2,g.y>>2,g.z>>2),cross(f[i],a))*4;
         }
         limit=LIMIT(k);
-        used[k]=mul((I)(limit>>4),spent[k])>>4;
+        /* 5x HOLD can exceed the old 16-bit intermediate. */
+        used[k]=((limit>>4)*spent[k])>>4;
         load[k]=t;
         need=used[k]-t;
         if(lab(need)<=limit) continue;
@@ -1013,6 +1017,7 @@ void sb_boxes_init(sb_body *b,sb_box_motion *m)
     int i;
     sb_body_init(b);
     *m=zero;
+    m->power10=10;
     m->turn[0]=1L<<30;
     for(i=0;i<SB_JOINT_COUNT;i++) {
         m->angle[i]=range[i].guard*BOX_DEG;
@@ -1080,7 +1085,7 @@ void sb_boxes_step(sb_body *b,sb_box_motion *m)
     keep=a=fit(m->angle);
     orient(m->turn,row);
     weigh(a);
-    pull=weight(m,row);
+    pull=weight(m,row,b->gravity_step);
     crouch=crouching(b,m);
     even=mirrored(b,m);
     for(i=0;i<SB_JOINT_COUNT;i++) {
@@ -1105,7 +1110,7 @@ void sb_boxes_step(sb_body *b,sb_box_motion *m)
             m->jam[i]--; m->speed[i]=0; continue;
         } else {
             I slow=speed+(i==SB_J_R_KNEE || i==SB_J_L_KNEE ? 40 : 20);
-            speed=motor(m->double_power,i,state,at,speed,torque,inertia,&spent[i]);
+            speed=motor(m->power10,i,state,at,speed,torque,inertia,&spent[i]);
             if(crouch && speed>slow && (parts[i] & 0xfc00)) speed=slow;
         }
         m->angle[i]=clamp(at+speed,range[i].min*BOX_DEG,range[i].max*BOX_DEG);
@@ -1287,10 +1292,10 @@ int sb_boxes_preview(const sb_body *b,const sb_box_motion *m,int j,fx out[][3])
     if(state!=SB_CONTRACT && state!=SB_EXTEND) return 0;
     for(i=0;i<SB_JOINT_COUNT;i++) angle[i]=m->angle[i];
     orient(m->turn,row);
-    strain(fit(m->angle),weight(m,row),j,&torque,&inertia);
+    strain(fit(m->angle),weight(m,row,b->gravity_step),j,&torque,&inertia);
     speed=m->speed[j];
     for(i=0;i<5;i++) {
-        speed=motor(m->double_power,j,state,angle[j],speed,torque,inertia,&used);
+        speed=motor(m->power10,j,state,angle[j],speed,torque,inertia,&used);
         angle[j]=clamp(angle[j]+speed,range[j].min*BOX_DEG,range[j].max*BOX_DEG);
     }
     if(angle[j]==m->angle[j]) return 0;

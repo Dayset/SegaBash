@@ -102,7 +102,9 @@ int main(void)
         record.count = SEQ_CAP-2;
         assert(!combo_apply(&c, &record, &b) && record.count == SEQ_CAP-2);
         record.count = 0;
-        record.rules = 3;
+        record.power10 = 47;
+        record.gravity10 = 3;
+        assert(adjust10(0) == 1 && adjust10(51) == 50);
     }
     assert(!seq_finish(&record) && seq_latest() == -1);
     sb_body_init(&b);
@@ -128,7 +130,7 @@ int main(void)
         advance(&b);
         assert(sb_body_hash(&b) == hash[i]);
     }
-    assert(pos == copy.count && copy.rules == 3);
+    assert(pos == copy.count && copy.power10 == 47 && copy.gravity10 == 3);
     assert(seq_commit(&record));
     writes = 10;
     assert(!seq_save(&record) && seq_latest() == bank);
@@ -143,6 +145,13 @@ int main(void)
     assert(seq_commit(&record) && !seq_commit(&record));
     assert(seq_finish(&record) && seq_save(&record));
     assert(seq_read(seq_latest(), &copy) && copy.count == SEQ_CAP);
+    /* Version 1 stored 2x and half gravity in the two high bits. */
+    ram[1] = 193;
+    ram[2] = 0;
+    ram[3] = 0; ram[4] = 1; ram[7] = SEQ_END;
+    i = seq_mix(seq_mix(1, 0) ^ 192, SEQ_END);
+    ram[5] = i >> 8; ram[6] = i & 255;
+    assert(seq_read(0, &copy) && copy.power10 == 20 && copy.gravity10 == 5);
     test_cache();
     puts("Pose cache, joint order, replay hashes, SRAM recovery and capacity passed");
     return 0;
