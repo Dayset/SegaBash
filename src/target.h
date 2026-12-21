@@ -25,7 +25,17 @@ static void target_reset(sb_target *t)
 static void target_capture(sb_target_key *k, const sb_target *t)
 {
     int i;
-    for (i = 0; i < 3; ++i) k->xyz[i] = (int16_t)(t->pos[i] >> 8);
+    for (i = 0; i < 3; ++i) {
+        /* Force a 32-bit load: (int16_t)(pos >> 8) straight from
+         * memory compiles to a word load at pos+1, an odd address
+         * that traps on the 68000. Same trap as hi16_of in
+         * physics.c, reintroduced here by the training ball. */
+        fx pos = t->pos[i];
+#ifdef SGDK_GCC
+        __asm__("" : "+d" (pos));
+#endif
+        k->xyz[i] = (int16_t)(pos >> 8);
+    }
     k->damage = t->damage;
     k->hit_tick = t->hit_tick;
 }

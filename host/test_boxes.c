@@ -500,6 +500,20 @@ static void target_hits(void)
     target_capture(&key, &light);
     assert(key.xyz[1] == TARGET_RADIUS && key.damage && !light.vel[1]);
 
+    /* Capture truncates each fx position to 8.8, sign included.
+     * The 68000 side of this expression is guarded by
+     * tools/check_alignment.py in build.sh: read straight from
+     * memory it compiled to an odd-address word load and crashed
+     * the first simulated step. */
+    light.pos[0] = 183*256 + 255;
+    light.pos[1] = -290*256 - 1;
+    light.pos[2] = 123456;
+    light.damage = 42;
+    light.hit_tick = 7;
+    target_capture(&key, &light);
+    assert(key.xyz[0] == 183 && key.xyz[1] == -291 &&
+           key.xyz[2] == 482 && key.damage == 42 && key.hit_tick == 7);
+
     /* Both endpoints outside, hand crosses the entire ball in one step. */
     target_reset(&light);
     sb_boxes_init(&body, &motion);
