@@ -653,34 +653,79 @@ static void clear_lines(void)
 
 /* Marks stay on world coordinates as the fighter moves. Crosses at
  * metre intersections, small ticks at half metres and gold at zero.
- * Use the existing background pool, with no extra sprite slots. */
-static void build_floor(void)
+ * Use the existing background pool, with no extra sprite slots.
+ * One row of marks (constant z) per call, so a rebuild can be spread
+ * over several frames; g, cx and cz are fixed for the whole rebuild. */
+static void build_floor_row(const floor_grid *g, s16 cx, s16 z)
 {
-    s16 x, z;
-    s16 cx = (fx8(view_points[SB_PELVIS].x) + 128) >> 8;
-    s16 cz = (fx8(view_points[SB_PELVIS].z) + 128) >> 8;
-    for (z = 2*cz-6; z <= 2*cz+6; z++)
+    s16 x;
+    s32 sx = m16(2*cx-6, g->xx) + m16(z, g->zx);
+    s32 sy = m16(2*cx-6, g->xy) + m16(z, g->zy);
+    for (x = 2*cx-6; x <= 2*cx+6; x++, sx += g->xx, sy += g->xy)
     {
-        s32 sx = m16(2*cx-6, grid.xx) + m16(z, grid.zx);
-        s32 sy = m16(2*cx-6, grid.xy) + m16(z, grid.zy);
-        for (x = 2*cx-6; x <= 2*cx+6; x++, sx += grid.xx, sy += grid.xy)
+        s16 px = g->x + (sx >> 9), py = g->y + (sy >> 9);
+        bool major = !((x | z) & 1);
+        u8 color = (!x && !z) ? 8 : major ? 14 : 5;
+        if ((x & z & 1) || px < 1 || px >= 319 || py < LINE_Y0*8+1 ||
+            py >= (LINE_Y0+LINE_ROWS)*8-1) continue;
+        py -= LINE_Y0*8;
+        if ((px & 7) >= 1 && (px & 7) <= 6 && (py & 7) >= 1 && (py & 7) <= 6)
         {
-            s16 px = grid.x + (sx >> 9), py = grid.y + (sy >> 9);
-            bool major = !((x | z) & 1);
-            u8 color = (!x && !z) ? 8 : major ? 14 : 5;
-            if ((x & z & 1) || px < 1 || px >= 319 || py < LINE_Y0*8+1 ||
-                py >= (LINE_Y0+LINE_ROWS)*8-1) continue;
-            py -= LINE_Y0*8;
-            line_pixel(px, py, color);
-            line_pixel(px-1, py, color);
+            /* Whole mark inside one cell: find the tile once. */
+            u16 cell = ((py & ~7) << 3) | (px >> 3);
+            u16 idx = line_cell[cell];
+            u8 *r, hi = color << 4;
+            u16 c = px & 7;
+            if (idx == 255)
+            {
+                if (line_tiles_used >= LINE_POOL) continue;
+                idx = line_alloc(cell);
+            }
+            r = (u8 *)line_pool + (idx << 5) + ((py & 7) << 2);
+            /* Pixels c-1 and c of this row are one byte when c is odd. */
+            if (c & 1) r[c >> 1] = hi | color;
+            else
+            {
+                r[(c - 1) >> 1] = (r[(c - 1) >> 1] & 0xF0) | color;
+                r[c >> 1] = (r[c >> 1] & 0x0F) | hi;
+            }
             if (major)
             {
-                line_pixel(px, py-1, color);
-                line_pixel(px, py+1, color);
-                line_pixel(px+1, py, color);
+                u8 *b = r + (c >> 1);
+                u8 *u = b - 4, *d = b + 4;      /* rows above and below */
+                if (c & 1)
+                {
+                    *u = (*u & 0xF0) | color;
+                    *d = (*d & 0xF0) | color;
+                    r[(c + 1) >> 1] = (r[(c + 1) >> 1] & 0x0F) | hi;
+                }
+                else
+                {
+                    *u = (*u & 0x0F) | hi;
+                    *d = (*d & 0x0F) | hi;
+                    *b = hi | color;
+                }
             }
+            continue;
+        }
+        line_pixel(px, py, color);
+        line_pixel(px-1, py, color);
+        if (major)
+        {
+            line_pixel(px, py-1, color);
+            line_pixel(px, py+1, color);
+            line_pixel(px+1, py, color);
         }
     }
+}
+
+static s16 floor_cx(void) { return (fx8(view_points[SB_PELVIS].x) + 128) >> 8; }
+static s16 floor_cz(void) { return (fx8(view_points[SB_PELVIS].z) + 128) >> 8; }
+
+static void build_floor(void)
+{
+    s16 z, cx = floor_cx(), cz = floor_cz();
+    for (z = 2*cz-6; z <= 2*cz+6; z++) build_floor_row(&grid, cx, z);
 }
 
 /* Rasterise all skeleton segments from the current projection (the
@@ -719,6 +764,74 @@ static void queue_lines(void)
     line_prev_row_mask = line_row_mask;
 }
 
+/* Time slicing (adaptive floor rate). A floor rebuild is a job of
+ * steps: clear, one row of marks per step (13 rows), the skeleton
+ * lines, then the queue. The main loop sets lines_deadline to the
+ * scanline clock value by which the frame's remaining work must start;
+ * steps run until it passes, and the job carries on next frame. The
+ * pool, cell map and tilemap rows are RAM until the queue step, so the
+ * screen keeps the last complete floor and never shows half of one.
+ * Balls are drawn every frame, so while the camera turns they move at
+ * the full display rate and the floor updates as fast as time allows.
+ * lines_deadline 0 finishes the job at once (one-off calls). */
+static u32 lines_deadline;
+static u16 floor_builds, floor_rate;   /* rebuilds done, per second */
+static struct {
+    bool active;
+    u8 step;                    /* 0 clear, 1..13 rows, 14 bones, 15 queue */
+    s16 cx, cz;
+    floor_grid g;
+    s16 x[SB_POINT_COUNT], y[SB_POINT_COUNT], z[SB_POINT_COUNT];
+} lj;
+#define LJ_ROWS 13
+
+/* Longest step of the last rebuild, in scanlines: a step starts only if
+ * it should end before the deadline, because running past VBlank costs
+ * a whole frame. */
+static u16 lj_step_est = 40, lj_step_max;
+
+static bool lines_job_run(void)
+{
+    while (lj.active)
+    {
+        u32 t0 = prof_now(), t1;
+        if (lines_deadline && t0 + lj_step_est >= lines_deadline) return FALSE;
+        if (lj.step == 0) clear_lines();
+        else if (lj.step <= LJ_ROWS)
+        {
+            if (!title) build_floor_row(&lj.g, lj.cx, 2 * lj.cz - 7 + lj.step);
+        }
+        else if (lj.step == LJ_ROWS + 1)
+        {
+            u16 k;
+            for (k = 0; (show_bones || title) && k < SEGMENT_COUNT; k++)
+            {
+                u8 a0 = segments[k][0], a1 = segments[k][1];
+                u8 color = (lj.z[a0] + lj.z[a1] < 2 * FAR_Z) ? 6 : 5;
+                line_draw(lj.x[a0], lj.y[a0], lj.x[a1], lj.y[a1], color);
+            }
+            if (line_tiles_used > worst_line_tiles)
+                worst_line_tiles = line_tiles_used;
+        }
+        else
+        {
+            queue_lines();
+            lj.active = FALSE;
+            floor_builds++;
+        }
+        t1 = prof_now();
+        if (t1 - t0 > lj_step_max && t1 - t0 < 262) lj_step_max = (u16)(t1 - t0);
+        if (!lj.active)
+        {
+            lj_step_est = lj_step_max + 2;
+            lj_step_max = 0;
+            return TRUE;
+        }
+        lj.step++;
+    }
+    return TRUE;
+}
+
 /* The floor follows the live camera even when bones are hidden. */
 static bool update_lines(bool may_hide)
 {
@@ -726,8 +839,8 @@ static bool update_lines(bool may_hide)
     static bool shown, had_bones;
     static floor_grid previous;
     static s16 cell_x, cell_z;
-    s16 cx = (fx8(view_points[SB_PELVIS].x) + 128) >> 8;
-    s16 cz = (fx8(view_points[SB_PELVIS].z) + 128) >> 8;
+    s16 cx = floor_cx();
+    s16 cz = floor_cz();
     u16 i, n = SB_POINT_COUNT;
     bool same = TRUE;
     bool hide = title && (may_hide || !show_bones);
@@ -737,7 +850,7 @@ static bool update_lines(bool may_hide)
            grid.x == previous.x && grid.y == previous.y &&
            grid.xx == previous.xx && grid.xy == previous.xy &&
            grid.zx == previous.zx && grid.zy == previous.zy;
-    if (hide && !shown && !line_tiles_used)
+    if (hide && !shown && !line_tiles_used && !lj.active)
         return FALSE;            /* already off, skip the compare */
     if (show_bones)
         for (i = 0; i < n; i++)
@@ -748,9 +861,9 @@ static bool update_lines(bool may_hide)
                 last[0][i] = proj_x[i]; last[1][i] = proj_y[i];
                 last[2][i] = proj_z[i];
             }
-    if (same && shown && !hide) return TRUE;
     if (hide)
     {
+        lj.active = FALSE;
         if (shown || line_tiles_used)
         {
             clear_lines();
@@ -759,13 +872,28 @@ static bool update_lines(bool may_hide)
         shown = FALSE;
         return FALSE;
     }
-    previous = grid;
-    cell_x = cx; cell_z = cz;
-    had_bones = show_bones;
-    build_lines();
-    queue_lines();
-    shown = TRUE;
-    return FALSE;
+    if (!same && !lj.active)
+    {
+        /* Start a rebuild from this frame's projection. A change seen
+         * while a rebuild runs is picked up when it ends. */
+        previous = grid;
+        cell_x = cx; cell_z = cz;
+        had_bones = show_bones;
+        lj.active = TRUE;
+        lj.step = 0;
+        lj.cx = cx; lj.cz = cz;
+        lj.g = grid;
+        memcpy(lj.x, proj_x, sizeof(lj.x));
+        memcpy(lj.y, proj_y, sizeof(lj.y));
+        memcpy(lj.z, proj_z, sizeof(lj.z));
+        shown = TRUE;
+    }
+    if (lj.active)
+    {
+        lines_job_run();
+        return FALSE;
+    }
+    return same;
 }
 
 /* ------------------------------------------------------------------ */
@@ -1366,6 +1494,7 @@ static void draw_hud_line(u16 line, u16 sel_joint, u16 turn)
             p = put_u(put_s(p, " ln"), prof_show[PH_LN]);
             p = put_u(put_s(p, " hd"), prof_show[PH_HD]);
             p = put_u(put_s(p, " all"), prof_show[PH_ALL]);
+            p = put_u(put_s(p, " fl"), floor_rate);
         }
         else
         {
@@ -2426,11 +2555,13 @@ int main(bool hardReset)
                          !title && !sequence_menu && !run_prompt && ((frame >> 3) & 1));
         }
         prof_mark(PH_DR, &t_mark);
-        /* Queue the floor, optional bones and sprites for the same VBlank. */
+        /* Check the floor and start a rebuild from this frame's view if it
+         * changed; its steps run at the end of the loop (see below). */
+        lines_deadline = 1;
         if (update_lines(play_steps_left == 0 || title) && debug_hud && !replaying && view_points == body.points &&
             (frame % 30) == 0)
             count_scanlines();   /* debug stat, only on still frames */
-        prof_mark(PH_LN, &t_mark);
+        lines_deadline = 0;
 
         if (!title && !debug_hud) draw_measures();
         view_points = body.points;
@@ -2441,6 +2572,8 @@ int main(bool hardReset)
             fps_mark = vtimer;
             loop_fps = frames_drawn;
             frames_drawn = 0;
+            floor_rate = floor_builds;
+            floor_builds = 0;
             memcpy(prof_show, prof_max, sizeof(prof_max));
             memset(prof_max, 0, sizeof(prof_max));
             if (!title && !run_prompt) draw_hud_line(0, sel, turn);   /* not over the logo */
@@ -2450,6 +2583,12 @@ int main(bool hardReset)
         else if (!title && debug_hud && (frame % 6) == 3)
             draw_hud_line(4, sel, turn);
         prof_mark(PH_HD, &t_mark);
+        /* The floor rebuild gets what is left of this frame and carries
+         * on next frame; the screen keeps the last whole floor meanwhile. */
+        lines_deadline = (t_start / 262 + 1) * 262 - 12;
+        lines_job_run();
+        lines_deadline = 0;
+        prof_mark(PH_LN, &t_mark);
         prof_mark(PH_ALL, &t_start);
         frame++;
         SYS_doVBlankProcess();
