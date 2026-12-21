@@ -1,6 +1,7 @@
 #ifndef SB_SEQUENCE_H
 #define SB_SEQUENCE_H
 #include "physics.h"
+#include "modes.h"
 
 /* Only navigation uses this order. Solver IDs and replay codes stay fixed. */
 enum { UPPER_ROW = 0, LOWER_ROW = 5, EXTRA_ROW = 9 };
@@ -35,6 +36,7 @@ static uint16_t joint_row(uint16_t joint)
 typedef struct {
     uint16_t count;
     uint8_t power10, gravity10, mass10; /* tenths, 1..50 */
+    uint8_t mode;
     uint8_t code[SEQ_CAP];
 } sb_sequence;
 
@@ -91,19 +93,63 @@ static uint16_t seq_run_max(const sb_sequence *s)
     return left > SEQ_RUN_MAX ? SEQ_RUN_MAX : left;
 }
 
-/* Amount picker: a tap is exactly one step. Repeat ticks while the
- * direction stays held grow with held frames, so 500 is reachable
- * in about three seconds without losing granular control. */
+/* Amount picker: ones up to 10, then tens. Down reverses the same
+ * boundary, so 20 goes to 10 and then 9. Holding only makes the
+ * repeats arrive faster, it never changes the step size. */
 static uint16_t run_amount_adjust(uint16_t amount, int dir,
                                   uint16_t held, uint16_t max)
 {
-    uint16_t step = held < 46 ? 1 : held < 76 ? 5 :
-                    held < 136 ? 25 : 100;
+    uint16_t step;
+    (void)held;
     if (dir > 0) {
+        step = amount < 10 ? 1 : 10;
         amount = (uint16_t)(amount + step);
         return amount > max ? max : amount;
     }
+    step = amount > 10 ? 10 : 1;
     return amount > step ? (uint16_t)(amount - step) : 0;
+}
+
+/* Frames between held-direction repeats. The first repeat delay is
+ * handled by the caller, then the rate rises while held. */
+static uint16_t run_repeat_wait(uint16_t held)
+{
+    return held < 46 ? 4 : held < 106 ? 2 : 1;
+}
+
+static char *run_put_u(char *p, uint16_t value)
+{
+    char digits[5];
+    int n = 0;
+    do {
+        digits[n++] = (char)('0' + value % 10);
+        value = (uint16_t)(value / 10);
+    } while (value);
+    while (n) *p++ = digits[--n];
+    return p;
+}
+
+static char *run_put_s(char *p, const char *s)
+{
+    while (*s) *p++ = *s++;
+    return p;
+}
+
+/* HUD progress for a selected run. Done is clamped to total, so the
+ * final text is RUN DONE 500/500 rather than a left count of zero. */
+static void run_progress_text(char *buf, uint16_t done, uint16_t total)
+{
+    char *p = buf;
+    if (done > total) done = total;
+    p = run_put_s(p, done == total ? "RUN DONE " : "RUN ");
+    p = run_put_u(p, done);
+    *p++ = '/';
+    p = run_put_u(p, total);
+    if (done != total) {
+        p = run_put_s(p, " LEFT ");
+        p = run_put_u(p, (uint16_t)(total - done));
+    }
+    *p = 0;
 }
 
 static int seq_commit(sb_sequence *s)
@@ -192,12 +238,13 @@ static int combo_apply(const sb_combo *c, sb_sequence *s, sb_body *b)
  * interrupted saves keep the previous final. Caller enables SRAM. */
 #define SEQ_BANK 1040
 #define SEQ_MAGIC 0xB7
-#define SEQ_VERSION 4
-/* The three bytes after the largest possible recording are still
+#define SEQ_VERSION 5
+/* The four bytes after the largest possible recording are still
  * inside the existing 1040-byte bank. Keep both original bank bases. */
 #define SEQ_POWER (7 + SEQ_CAP)
 #define SEQ_GRAVITY (8 + SEQ_CAP)
 #define SEQ_MASS (9 + SEQ_CAP)
+#define SEQ_MODE (10 + SEQ_CAP)
 static uint8_t adjust10(int value)
 {
     return value < 1 ? 1 : value > 50 ? 50 : (uint8_t)value;
@@ -250,7 +297,7 @@ static int seq_read(uint16_t base, sb_sequence *out)
 {
     uint16_t i, n, sum;
     uint8_t flags = SRAM_readByte(base+1);
-    uint8_t power, gravity, mass = 10;
+    uint8_t power, gravity, mass = 10, mode = MODE_LEGACY;
     if (SRAM_readByte(base) != SEQ_MAGIC) return 0;
     if (flags >= 2 && flags <= SEQ_VERSION) {
         power = SRAM_readByte(base + SEQ_POWER);
@@ -260,16 +307,21 @@ static int seq_read(uint16_t base, sb_sequence *out)
         power = flags & 64 ? 20 : 10;
         gravity = flags & 128 ? 5 : 10;
     } else return 0;
-    if (flags == SEQ_VERSION) {
+    if (flags == 4 || flags == 5) {
         mass = SRAM_readByte(base + SEQ_MASS);
         if (adjust10(mass) != mass) return 0;
+    }
+    if (flags == 5) {
+        mode = SRAM_readByte(base + SEQ_MODE);
+        if (!mode || mode >= MODE_COUNT) return 0;
     }
     n = (uint16_t)(SRAM_readByte(base+3) * 256u + SRAM_readByte(base+4));
     if (!n || n > SEQ_CAP || SRAM_readByte(base+6+n) != SEQ_END) return 0;
     sum = seq_mix(n, SRAM_readByte(base+2)) ^ (flags & 0xc0);
     if (flags >= 2 && flags <= SEQ_VERSION)
         sum = seq_mix(seq_mix(sum, power), gravity);
-    if (flags == SEQ_VERSION) sum = seq_mix(sum, mass);
+    if (flags == 4 || flags == 5) sum = seq_mix(sum, mass);
+    if (flags == 5) sum = seq_mix(sum, mode);
     {
         uint32_t total = 0;
         for (i = 0; i < n; ++i) {
@@ -278,7 +330,7 @@ static int seq_read(uint16_t base, sb_sequence *out)
             if (code == SEQ_RUN) {
                 uint16_t steps;
                 /* Runs require version 3 or later. */
-                if ((flags != 3 && flags != SEQ_VERSION) || i + 3 >= n ||
+                if ((flags < 3 || flags > SEQ_VERSION) || i + 3 >= n ||
                     SRAM_readByte(base+7+i+1) > 72 ||
                     SRAM_readByte(base+7+i+2) > 6 ||
                     SRAM_readByte(base+7+i+3) != SEQ_END) return 0;
@@ -298,7 +350,7 @@ static int seq_read(uint16_t base, sb_sequence *out)
     }
     if ((sum >> 8) != SRAM_readByte(base+5) ||
         (sum & 255) != SRAM_readByte(base+6)) return 0;
-    if (out) { out->count = n; out->power10 = power; out->gravity10 = gravity; out->mass10 = mass; }
+    if (out) { out->count = n; out->power10 = power; out->gravity10 = gravity; out->mass10 = mass; out->mode = mode; }
     return 1;
 }
 
@@ -318,7 +370,7 @@ static int seq_save(const sb_sequence *s)
     uint8_t gen = old < 0 ? 0 : (uint8_t)(SRAM_readByte(old+2) + 1);
     uint16_t i, sum = seq_mix(s->count, gen);
     uint8_t mass = s->mass10 ? s->mass10 : 10;
-    if (adjust10(mass) != mass) return 0;
+    if (adjust10(mass) != mass || s->mode >= MODE_COUNT) return 0;
     if (!s->count || s->count > SEQ_CAP || s->code[s->count-1] != SEQ_END)
         return 0;
     if (adjust10(s->power10) != s->power10 || adjust10(s->gravity10) != s->gravity10) return 0;
@@ -327,16 +379,21 @@ static int seq_save(const sb_sequence *s)
         uint8_t version = 2;
         for (v = 0; v < s->count; ++v)
             if (s->code[v] == SEQ_RUN) version = 3;
-        if (mass != 10) version = SEQ_VERSION;
+        if (mass != 10) version = 4;
+        if (s->mode) version = SEQ_VERSION;
         SRAM_writeByte(base, 0);
         SRAM_writeByte(base+1, version);
     }
     SRAM_writeByte(base+SEQ_POWER, s->power10);
     SRAM_writeByte(base+SEQ_GRAVITY, s->gravity10);
     sum = seq_mix(seq_mix(sum, s->power10), s->gravity10);
-    if (mass != 10) {
+    if (mass != 10 || s->mode) {
         SRAM_writeByte(base+SEQ_MASS, mass);
         sum = seq_mix(sum, mass);
+    }
+    if (s->mode) {
+        SRAM_writeByte(base+SEQ_MODE, s->mode);
+        sum = seq_mix(sum, s->mode);
     }
     SRAM_writeByte(base+2, gen);
     SRAM_writeByte(base+3, s->count >> 8);

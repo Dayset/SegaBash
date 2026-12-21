@@ -1308,6 +1308,18 @@ int sb_boxes_preview(const sb_body *b,const sb_box_motion *m,int j,fx out[][3])
     }
     return 1;
 }
+void sb_boxes_forecast_step(const sb_body *source, const sb_box_motion *motion,
+                            sb_body *copy, sb_box_motion *state, fx centers[][3],
+                            uint16_t step)
+{
+    if (!step) {
+        *copy = *source;
+        *state = *motion;
+        sb_boxes_com(source, motion, centers[0]);
+    }
+    sb_boxes_step(copy, state);
+    sb_boxes_com(copy, state, centers[step+1]);
+}
 fx sb_boxes_bottom(const sb_body *b,const sb_box_motion *m)
 {
     V row[3];

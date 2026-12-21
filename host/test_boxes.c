@@ -5,6 +5,9 @@
 #include "boxes.h"
 #include "target.h"
 #include "attract.h"
+#include "chord.h"
+#include "preview.h"
+#include "camera.h"
 
 static sb_body body;
 static sb_box_motion motion;
@@ -524,6 +527,248 @@ static void target_hits(void)
     assert(target_step(&light, &body, 10) && light.vel[0] > 0);
 }
 
+static void challenge(sb_target *t, int mode)
+{
+    sb_boxes_init(&body, &motion);
+    motion.power10 = 20;
+    target_start(t, &body, mode);
+    assert(!t->result && !t->damage);
+}
+
+static void play(sb_target *t, int ticks)
+{
+    while (ticks--) {
+        sb_boxes_step(&body, &motion);
+        target_step(t, &body, 10);
+    }
+}
+
+static void challenges(void)
+{
+    sb_target t;
+    sb_target_key key;
+    challenge(&t, MODE_ROPE);
+    one(SB_J_R_ELBOW, SB_EXTEND);
+    play(&t, 5);
+    assert(t.damage > 0 && t.damage < FORCE_GOAL && t.result == ACTIVE);
+    challenge(&t, MODE_ROPE);
+    one(SB_J_ABS, SB_CONTRACT);
+    one(SB_J_R_PEC, SB_CONTRACT);
+    one(SB_J_R_ELBOW, SB_EXTEND);
+    play(&t, 5);
+    target_capture(&key, &t);
+    assert(key.damage == 500 && key.result == CLEARED && key.result_tick == 1);
+    for (int i = 0; i < 180; i++) {
+        play(&t, 1);
+        double x = at(t.pos[0])-ROPE_X/256., y = at(t.pos[1])-(ROPE_Y+ROPE_LENGTH)/256.;
+        double z = at(t.pos[2]);
+        assert(fabs(sqrt(x*x+y*y+z*z)-ROPE_LENGTH/256.) < .005);
+    }
+
+    assert(t.damage >= FORCE_GOAL && t.result == CLEARED && t.result_tick == 1);
+
+    /* A weak blow meets the plank but leaves it whole. A strong one
+     * outside its finite face must miss. */
+    challenge(&t, MODE_PLANK);
+    sb_point *hand = &body.points[SB_R_HAND];
+    hand->px = hand->x = BOARD_X*256;
+    hand->pz = hand->z = 0;
+    hand->py = (BOARD_Y+21)*256;
+    hand->y = (BOARD_Y+18)*256;
+    assert(target_step(&t, &body, 10) && t.result == ACTIVE && t.damage == 30);
+    hand->px = hand->x = (BOARD_X+BOARD_DEPTH+1)*256;
+    hand->y = (BOARD_Y-20)*256;
+    assert(!target_step(&t, &body, 10) && t.result == ACTIVE);
+    challenge(&t, MODE_PLANK);
+    play(&t, 10);
+    assert(t.result == ACTIVE);
+    one(SB_J_R_SHOULDER, SB_EXTEND);
+    play(&t, 5);
+    assert(t.result == CLEARED && t.damage >= BOARD_FORCE);
+
+    challenge(&t, MODE_SOCCER);
+    hand->px = t.pos[0] - 100*256;
+    hand->x = t.pos[0] + 100*256;
+    hand->py = hand->y = t.pos[1];
+    hand->pz = hand->z = t.pos[2];
+    assert(!target_step(&t, &body, 10) && t.damage == 0);
+    challenge(&t, MODE_SOCCER);
+    one(SB_J_R_HIP, SB_CONTRACT);
+    play(&t, 5);
+    assert(t.damage && !t.result);
+    play(&t, 20);
+    assert(t.result == CLEARED);
+    challenge(&t, MODE_SOCCER);
+    t.pos[0] = (NET_X + FOOTBALL_R)*256;
+    t.pos[2] = NET_HALF*256;
+    t.damage = 1;
+    play(&t, 1);
+    assert(t.result == MISSED);
+    challenge(&t, MODE_SOCCER);
+    t.pos[0] = (NET_X+FOOTBALL_R)*256;
+    t.pos[1] = NET_H*256;
+    t.damage = 1;
+    play(&t, 1);
+    assert(t.result == MISSED);
+
+    challenge(&t, MODE_JUMP);
+    body.gravity_step = -18;
+    for (int state = SB_CONTRACT; state <= SB_EXTEND; state++) {
+        one(SB_J_ABS, state);
+        for (int j = SB_J_R_HIP; j <= SB_J_R_ANKLE; j++) both(j, state);
+        play(&t, state == SB_CONTRACT ? 20 : 180);
+    }
+    assert(t.result == CLEARED && t.damage >= 5*256);
+
+    challenge(&t, MODE_STRIDE);
+    for (int i = 0; i < 20; i++) {
+        int state = i%2 ? SB_CONTRACT : SB_EXTEND;
+        one(SB_J_ABS, state);
+        both(SB_J_R_HIP, state);
+        both(SB_J_R_KNEE, SB_EXTEND);
+        both(SB_J_R_ANKLE, state);
+        play(&t, 10);
+    }
+    assert(t.result == CLEARED && t.damage >= 5*256);
+    challenge(&t, MODE_STRIDE);
+    body.points[SB_PELVIS].y += FX_ONE;
+    body.points[SB_PELVIS].z += 5*FX_ONE;
+    target_step(&t, &body, 10);
+    assert(t.result == ACTIVE && !t.damage);
+    body.points[SB_PELVIS].y++;
+    body.points[SB_PELVIS].x += 5*FX_ONE;
+    target_step(&t, &body, 10);
+    assert(t.result == MISSED);
+    challenge(&t, MODE_FREE);
+    one(SB_J_R_ELBOW, SB_EXTEND);
+    play(&t, 5);
+    assert(!t.damage && !t.result);
+}
+
+static void prediction(void)
+{
+    sb_body copy;
+    sb_box_motion state;
+    fx path[6][3], actual[3];
+    sb_boxes_init(&body, &motion);
+    one(SB_J_R_HIP, SB_CONTRACT);
+    one(SB_J_R_ELBOW, SB_EXTEND);
+    uint32_t before = sb_body_hash(&body);
+    for (int i = 0; i < 5; i++)
+        sb_boxes_forecast_step(&body, &motion, &copy, &state, path, i);
+    assert(before == sb_body_hash(&body) && !body.step_count);
+    for (int i = 0; i <= 5; i++) {
+        if (i) sb_boxes_step(&body, &motion);
+        sb_boxes_com(&body, &motion, actual);
+        for (int axis = 0; axis < 3; axis++) assert(actual[axis] == path[i][axis]);
+    }
+    assert(sb_body_hash(&body) == sb_body_hash(&copy));
+    for (int i = 0; i < SB_POINT_COUNT; ++i) {
+        const sb_point *a = &body.points[i], *b = &copy.points[i];
+        assert(a->x == b->x && a->y == b->y && a->z == b->z);
+    }
+}
+
+static void preview_workflow(void)
+{
+    fx out[SB_POINT_COUNT][3];
+    uint32_t before;
+    int mode = PRED_SINGLE;
+    pred_key a = { 12, 40, 1, 20, 10, 10 };
+    pred_key b = a;
+    /* A+B single to full and back, phase flips every 16 VBlanks. */
+    mode = pred_toggle_mode(mode);
+    assert(mode == PRED_FULL);
+    mode = pred_toggle_mode(mode);
+    assert(mode == PRED_SINGLE);
+    for (unsigned f = 0; f < 16; f++) assert(!pred_phase(f));
+    for (unsigned f = 16; f < 32; f++) assert(pred_phase(f));
+    for (unsigned f = 32; f < 48; f++) assert(!pred_phase(f));
+    /* Cache key: selection is not in it, every real input is. */
+    assert(pred_key_same(&a, &b));
+    b.count++; assert(!pred_key_same(&a, &b)); b = a;
+    b.step++; assert(!pred_key_same(&a, &b)); b = a;
+    b.mode++; assert(!pred_key_same(&a, &b)); b = a;
+    b.power++; assert(!pred_key_same(&a, &b)); b = a;
+    b.gravity++; assert(!pred_key_same(&a, &b)); b = a;
+    b.mass++; assert(!pred_key_same(&a, &b));
+    /* Single limb: selected elbow extends, body itself untouched,
+     * hold gives no preview pose. */
+    sb_boxes_init(&body, &motion);
+    one(SB_J_R_ELBOW, SB_EXTEND);
+    before = sb_body_hash(&body);
+    assert(sb_boxes_preview(&body, &motion, SB_J_R_ELBOW, out));
+    assert(before == sb_body_hash(&body));
+    assert(out[SB_R_HAND][0] != body.points[SB_R_HAND].x ||
+           out[SB_R_HAND][1] != body.points[SB_R_HAND].y);
+    one(SB_J_R_ELBOW, SB_HOLD);
+    assert(!sb_boxes_preview(&body, &motion, SB_J_R_ELBOW, out));
+    puts("Single and full preview workflow passed");
+}
+
+static void camera_framing(void)
+{
+    /* Airborne fighter bounds alone end at the feet. Including the
+     * floor contact point extends the frame to the shadow plus a
+     * margin below it, and sideways to the shadow x. */
+    sb_frame_bounds b = { 32767, -32768, 32767, -32768 };
+    sb_frame_include(&b, 150, 30);   /* head */
+    sb_frame_include(&b, 170, 90);   /* feet, airborne */
+    assert(b.max_y == 90);
+    sb_frame_include_floor(&b, 132, 190, 13);
+    assert(b.min_x == 132 && b.max_y == 203);
+    assert(b.max_y - b.min_y >= 168);
+    /* Zoom cap tightens as pelvis height rises. */
+    assert(sb_camera_zoom_cap(240) == 330);
+    assert(sb_camera_zoom_cap(289) == 240);
+    assert(sb_camera_zoom_cap(385) == 210);
+    assert(sb_camera_zoom_cap(513) == 180);
+    /* Manual zoom clamps wide and close. */
+    assert(sb_camera_manual_scale(256, 1, 12) == 268);
+    assert(sb_camera_manual_scale(256, -1, 12) == 244);
+    assert(sb_camera_manual_scale(295, 1, 12) == 300);
+    assert(sb_camera_manual_scale(70, -1, 12) == 64);
+    /* B+C reset exact, A+B preview and ABC menu do not match. */
+    assert(sb_camera_reset_input(6));
+    assert(!sb_camera_reset_input(3));
+    assert(!sb_camera_reset_input(7));
+    assert(!sb_camera_reset_input(14));
+    /* B+Left/Right group cycle, both directions wrap. */
+    assert(sb_camera_group_row(0, 1) == 5);
+    assert(sb_camera_group_row(5, 1) == 9);
+    assert(sb_camera_group_row(9, 1) == 0);
+    assert(sb_camera_group_row(0, -1) == 9);
+    assert(sb_camera_group_row(9, -1) == 5);
+    puts("Camera floor framing passed");
+}
+
+static void chord_toggle(void)
+{
+    int armed = 0;
+    /* Plain A tap never arms. */
+    assert(ab_chord(&armed, 1, 1, 0) == CHORD_NONE);
+    assert(ab_chord(&armed, 0, 0, 1) == CHORD_NONE);
+    /* A then B, release B: one toggle. */
+    assert(ab_chord(&armed, 1, 1, 0) == CHORD_NONE);
+    assert(ab_chord(&armed, 3, 2, 0) == CHORD_SWALLOW);
+    assert(ab_chord(&armed, 3, 0, 0) == CHORD_SWALLOW);
+    assert(ab_chord(&armed, 1, 0, 2) == CHORD_TOGGLE);
+    assert(!armed);
+    /* Simultaneous A+B, release both: one toggle. */
+    assert(ab_chord(&armed, 3, 3, 0) == CHORD_SWALLOW);
+    assert(ab_chord(&armed, 0, 0, 3) == CHORD_TOGGLE);
+    /* Staggered A+B+C: menu, no toggle. */
+    assert(ab_chord(&armed, 1, 1, 0) == CHORD_NONE);
+    assert(ab_chord(&armed, 3, 2, 0) == CHORD_SWALLOW);
+    assert(ab_chord(&armed, 7, 4, 0) == CHORD_MENU);
+    assert(!armed);
+    /* Simultaneous ABC: no arm, caller opens menu. */
+    assert(ab_chord(&armed, 7, 7, 0) == CHORD_NONE);
+    /* A+C is not the chord. */
+    assert(ab_chord(&armed, 5, 5, 0) == CHORD_NONE);
+    puts("A+B prediction chord passed");
+}
+
 int main(void)
 {
     int j, state;
@@ -533,6 +778,12 @@ int main(void)
     run(600);
     assert(hash == sb_body_hash(&body));
     target_hits();
+    challenges();
+    prediction();
+    preview_workflow();
+    camera_framing();
+    chord_toggle();
+    puts("Five challenges, free play and full-turn prediction passed");
     mass_centre();
     flight();
     stepping();

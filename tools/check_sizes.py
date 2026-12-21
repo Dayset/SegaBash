@@ -1,92 +1,113 @@
 #!/usr/bin/env python3
-"""Verify fine ball size smoothness and VRAM budget, host side.
+"""Check sprite size steps and Genesis tile usage, and compare proportions.
 
-Mirrors desired_dia in src/main.c: base diameter times camera zoom
-(8.8, 128..320) times depth factor (8.8, clamped 230..282), rounded
-to nearest px, clamped 5..32. Sweeps zoom and depth and lists the
-size sequence each ball role passes through, so the maximum size
-step is a measured number, not a claim. Also recomputes the VRAM
-tile budget from the container rounding rule.
+The reference is a roughly 198 px tall T-pose. Its lengths are estimates
+from the supplied image. Compare fractions of standing height at neutral
+zoom/depth, independent of the different arm poses and camera angles.
 """
-import sys
+from pathlib import Path
+import re
 
-OLD = [8, 12, 16, 24, 32]
-# Base diameters in half px, mirroring draw_defs in src/main.c.
-# V6 proportions: shoulder 19 px (+20%), elbow/knee/foot 14.5 px
-# (-10%), hand 17 px (+5%), mid-limb fill unchanged at 12 px.
-BASES = {"small (neck, ankle, mid)": 24,
-         "elbow/knee/foot 14.5px": 29, "limb joint (hip)": 32,
-         "hand 17px": 34, "shoulder 19px": 38,
-         "torso (chest, pelvis)": 48, "head": 64}
+from gen_sphere import CAPSULES, DETAIL_SIZES, RING_SIZES, SIZES, capsule, container
+
+SRC = Path(__file__).resolve().parents[1] / "src"
+MAIN = (SRC / "main.c").read_text()
+# Draw definitions use half-pixel units. Use quarter pixels like desired_dia.
+BASES = {name: int(size) * 2 for name, size in
+         re.findall(r"J\(SB_(?:##side##_)?(\w+), (\d+),", MAIN)}
+BASES["LUMBAR"] = BASES["LUMBAR"] * 3 // 4
 
 
 def desired(base, scale, factor):
-    # base in half px, mirrors desired_dia in src/main.c
-    dia = (((base * scale) >> 5) * factor + 2048) >> 12
-    return max(5, min(32, dia))
+    dia = (((base * scale) >> 6) * factor + 2048) >> 12
+    return max(min(SIZES), min(max(SIZES), dia))
 
 
-def sequence(values):
-    out = []
-    for v in values:
-        if not out or out[-1] != v:
-            out.append(v)
-    return out
+def size_steps():
+    worst = 0
+    for base in sorted(set(BASES.values())):
+        for factor in range(230, 283):
+            prev = desired(base, 80, factor)
+            for scale in range(81, 331):
+                curr = desired(base, scale, factor)
+                worst = max(worst, curr / prev - 1)
+                if factor > 230:
+                    worst = max(worst, curr / desired(base, scale, factor-1) - 1)
+                prev = curr
+    print(f"Maximum diameter step in zoom/depth sweep {100 * worst:.1f}%")
+    if worst > .21:
+        raise SystemExit("Diameter step exceeds 21%")
 
 
-def container(dia):
-    return 8 if dia <= 8 else 16 if dia <= 16 else 24 if dia <= 24 else 32
+def proportions():
+    # The first baked guard includes all 21 Q8 landmarks in physics.h order.
+    guard = next(line for line in (SRC / "attract_poses.h").read_text().splitlines()
+                 if "{{{" in line)
+    points = [tuple(map(int, xyz)) for xyz in
+              re.findall(r"\{(-?\d+),(-?\d+),(-?\d+)\}", guard)]
+    if len(points) != 21:
+        raise SystemExit("Expected 21 guard landmarks")
+
+    def compare(label, spacing, head, shoulder, knee, shin, foot):
+        sx, sy = 84 * spacing / 256, 88 * spacing / 256
+        height = (points[0][1] - points[16][1]) * sy + (head + foot) / 2
+        measures = [
+            ("head diameter", head, 34),
+            ("shoulder diameter", shoulder, 22),
+            ("knee diameter", knee, 15),
+            ("shin width", shin, 16),
+            ("shoulder span", (points[9][2] - points[5][2]) * sx, 51),
+            ("hip span", (points[17][2] - points[13][2]) * sx, 30),
+        ]
+        print(f"{label}   estimated standing height {height:.1f}px")
+        error = 0
+        for name, width, ref in measures:
+            game, image = 100 * width / height, 100 * ref / 198
+            print(f"  {name:20s} {game:5.1f}%   reference {image:5.1f}%")
+            error += abs(game - image)
+        print(f"  Mean absolute difference {error / len(measures):.2f} percentage points")
+
+    # Original 380a973 draw definitions, using the round shin midpoint.
+    compare("Original", 1, 23, 17, 16, 17, 15)
+    diam = {k: desired(v, 256, 256) for k, v in BASES.items()}
+    spacing = (256 * 11 + 5) // 10
+    compare("Capsules", spacing / 256, diam["HEAD"], diam["SHOULDER"],
+            diam["KNEE"], CAPSULES[-1][1], diam["FOOT"])
+
+
+def definition(text, name):
+    return int(re.search(rf"^#define {name}\s+(\d+)", text, re.M)[1])
 
 
 def tiles(sizes):
     return sum((container(d) // 8) ** 2 for d in sizes)
 
 
-def main():
-    print("old size steps:", ", ".join(
-        f"{a}->{b} +{(b / a - 1) * 100:.0f}%"
-        for a, b in zip(OLD, OLD[1:])))
-    print("new size steps: 1 px everywhere, worst 5->6 +20%, "
-          "8->9 +12.5%, 16->17 +6.2%, 24->25 +4.2%, 31->32 +3.2%")
-    worst = 0.0
-    for name, base in BASES.items():
-        zoom_seq = sequence(desired(base, s, 256) for s in range(128, 321))
-        depth_seq = sequence(desired(base, 256, f) for f in range(230, 283))
-        full = [desired(base, s, f) for s in range(128, 321)
-                for f in range(230, 283)]
-        steps = [b / a - 1 for a, b in zip(zoom_seq, zoom_seq[1:])]
-        steps += [b / a - 1 for a, b in zip(depth_seq, depth_seq[1:])]
-        if steps:
-            worst = max(worst, max(steps))
-        print(f"{name}: desired {min(full)}..{max(full)} px, "
-              f"zoom sweep {zoom_seq}, depth sweep {depth_seq}")
-    print(f"max step in any sweep: +{worst * 100:.1f}% "
-          f"(old max +50%)")
-
-    sphere = tiles(range(5, 33)) * 2
-    head = tiles(range(12, 33)) * 2
-    ring = tiles(range(10, 33, 2))
-    # v8 detail: eyes x3 offsets, belt, sizes 16/24/32.
-    detail = tiles([16, 24, 32]) * 4
-    total = sphere + head + ring + detail
-    # VRAM layout: system 16 tiles, balls, floor 2, line pool 192,
-    # font 96 at tile 1440 (tile space ends at plane B, 0xC000).
-    end = 16 + total + 2 + 192
-    print(f"VRAM tiles: sphere light+dark {sphere}, head light+dark "
-          f"{head}, rings {ring}, detail {detail}, total {total} tiles "
-          f"({total * 32 / 1024:.1f} KB)")
-    print(f"VRAM layout end tile {end}, font at 1440, "
-          f"free {1440 - end} tiles ({(1440 - end) * 32 / 1024:.1f} KB), "
-          f"of 64 KB VRAM")
-    if end > 1440:
-        print("FAIL: ball tiles overlap font tiles")
-        return 1
-    if worst > 0.21:
-        print("FAIL: size step over 21 percent")
-        return 1
-    print("PASS")
-    return 0
+def tile_budget():
+    bones = 0
+    for length, width in CAPSULES:
+        for angle in range(0, 91, 15):
+            words, w, h = capsule(length, width, angle)
+            if not (1 <= w <= 4 and 1 <= h <= 4 and len(words) == w * h * 8):
+                raise SystemExit("Invalid capsule dimensions")
+            bones += w * h
+    # Normal, dark and football sets, selection rings and three visor angles.
+    total = 3 * tiles(SIZES) + tiles(RING_SIZES) + 3 * tiles(DETAIL_SIZES) + bones
+    header = (SRC / "sphere_tiles.h").read_text()
+    if total != definition(header, "SPHERE_TILE_COUNT"):
+        raise SystemExit("Stale sprite header. Run tools/gen_sphere.py")
+    lines = definition(MAIN, "LINE_POOL")
+    backdrop = definition((SRC / "backdrop.h").read_text(), "BACKDROP_TILE_COUNT")
+    end = 16 + total + lines + backdrop
+    font = 0xC000 // 32 - 96
+    print(f"{total} sprite tiles including {bones} capsule tiles, {lines} dynamic, "
+          f"{backdrop} backdrop. {font - end} tiles free before font.")
+    if end > font:
+        raise SystemExit("Artwork overlaps the SGDK font")
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    size_steps()
+    proportions()
+    tile_budget()
+    print("PASS")
