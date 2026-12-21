@@ -7,21 +7,47 @@
 #endif
 
 /* Planning preview workflow. Single is the editing mode: the warrior
- * flips between the current pose and the selected limb preview.
- * A+B switches to the cached full-body forecast, A+B again returns
- * to editing. Approving a turn always lands back in single. */
+ * cycles through four frames of the selected limb move. A+B switches
+ * to the cached full-body forecast, A+B again returns to editing.
+ * Approving a turn always lands back in single.
+ *
+ * Four frames over the 5 step turn: current pose, then the forecast
+ * at steps 2, 3 and 5. Each frame holds 8 VBlanks, a 32 VBlank
+ * cycle, so the move reads as motion instead of a start/end blink.
+ * All four poses are cached when the forecast is computed; flipping
+ * never recomputes physics. */
 enum { PRED_SINGLE, PRED_FULL };
+#define PRED_FRAMES 4
+#define PRED_FRAME_HOLD 8
 
 static int pred_toggle_mode(int mode)
 {
     return mode == PRED_FULL ? PRED_SINGLE : PRED_FULL;
 }
 
-/* Back-and-forth phase: predicted pose for 16 VBlanks, current pose
- * for 16. */
-static int pred_phase(unsigned vblanks)
+/* Turn step a preview frame shows: 0, 2, 3, 5. */
+static int pred_frame_step(int frame)
 {
-    return (int)((vblanks >> 4) & 1u);
+    static const uint8_t step[PRED_FRAMES] = { 0, 2, 3, 5 };
+    return step[frame & (PRED_FRAMES - 1)];
+}
+
+/* Frame index 0..3 for a VBlank count since the cycle epoch. The
+ * epoch restarts on every edit, so a fresh move always plays
+ * current, early, late, end in order. */
+static int pred_frame(unsigned vblanks)
+{
+    return (int)((vblanks / PRED_FRAME_HOLD) & (PRED_FRAMES - 1));
+}
+
+/* Cache slot 0..2 for a forecast step, or -1 when the step is not
+ * one of the shown frames. Frame 0 is the live pose, never cached. */
+static int pred_frame_slot(int step)
+{
+    int frame;
+    for (frame = 1; frame < PRED_FRAMES; frame++)
+        if (pred_frame_step(frame) == step) return frame - 1;
+    return -1;
 }
 
 /* Everything a full forecast depends on. Joint selection is absent

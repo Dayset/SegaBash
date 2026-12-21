@@ -24,7 +24,7 @@ choose an exact step count, then release to run.
 | Mode | Goal | Try this from guard at the default settings |
 | --- | --- | --- |
 | Training | Hit the free training ball. Older saves load in this mode. | Extend Elbow R and tap Start. |
-| Rope Hit | Land one strike worth at least 500 force points. The ball swings on a fixed-length rope. | Extend Elbow R, contract ABS and Pec R, then tap Start. |
+| Rope Hit | Land one strike worth at least 500 force points. The ball hangs on an elastic rope. A really strong hit stretches it past three times rest length and sends the ball metres away, still attached. | Extend Elbow R, contract ABS and Pec R, then tap Start. |
 | High Jump | Raise the hips 5 m above their starting height. This mode defaults to 10% gravity. | Contract ABS and both hips, knees and ankles for 20 steps. Extend all seven for another 98 steps. |
 | Advance | Travel 5 m along the starting forward axis without raising the hips more than 1 m above their starting height. | Keep both knees extended. Alternate 10 steps extending ABS, both hips and ankles with 10 steps contracting those five joints. Repeat until clear. |
 | Dojo | Break the plank with a downward hand or foot strike of at least 250 points. | Extend Shoulder R and tap Start. |
@@ -40,21 +40,23 @@ with their original free-flying training ball.
 ### Edit, preview, approve
 
 Planning starts in **PRED SINGLE**, the editing mode. Set each joint
-individually. The warrior itself flips every 16 frames between the current
-pose and where the selected limb alone would move over one turn. Hold and
-relax show no flip for that joint.
+individually. The warrior itself cycles through four frames of the move,
+current pose then steps 2, 3 and 5 of the turn, each held 8 frames,
+with **1/4** to **4/4** on the prediction line. Only the selected limb
+moves in single preview. Hold and relax show no cycle for that joint.
+Every edit restarts the cycle at the current pose.
 
 Press **A+B** for **PRED FULL**. The game first caches the full five-step
 forecast, one solver step per idle input poll, showing **PRED FULL ...**
-while it computes. Then the warrior flips every 16 frames between the
-current pose and the full predicted pose, with all commands, support,
+while it computes. Then the warrior cycles the same four frames,
+current pose then forecast steps 2, 3 and 5, with all commands, support,
 gravity and momentum included. No ghost outline is drawn. The forecast
 leaves the fighter, props, recording and undo history alone, and moving
 the joint cursor does not invalidate the cache. Any command edit does.
 
-Predicted collisions get a red **X** at the contact spot in the
-predicted phase, in both single and full preview, with **HIT X*n*** on
-the prediction line. Body parts hitting each other, floor penetration
+Predicted collisions get a red **X** at the contact spot on the first
+frame whose step reaches the contact, and stay on later frames, in both
+single and full preview, with **HIT X*n*** for the frame on screen. Body parts hitting each other, floor penetration
 or landing impact, a joint stopped by the body, and prop contact all
 mark. Resting floor contact and contact already present in the current
 pose do not, only new or clearly deeper contact counts. Nearby marks
@@ -71,7 +73,12 @@ The floor has half-meter ticks and meter crosses. Gold marks the origin.
 **D** is horizontal distance from guard in any direction. **H** is hip
 height above the floor. **BEST** tracks the jump rise or forward progress
 until the challenge ends. **FORCE** is an arcade impact score based on
-closing speed. Rope Hit keeps the strongest strike. The mass setting
+closing speed, shown in full with no 999 cap. Ball launch keeps
+growing with force past the old saturation, and the Rope Hit rope
+is elastic, so a very hard hit stretches it past three times rest
+length and the ball jumps metres away and swings wide before it
+settles. The rope never breaks. Auto camera zooms out to keep the
+far ball and the warrior in frame. Rope Hit keeps the strongest strike. The mass setting
 changes ball launch speed. Props do
 not apply recoil to the warrior.
 
@@ -158,7 +165,7 @@ Saves record commands. Changes to the physics solver can affect older replays.
 | Release A | Contract selected joint. |
 | Release B | Extend selected joint. |
 | Release C | Toggle selected joint hold / relax. |
-| PRED SINGLE | Default editing. Warrior flips every 16 frames between current pose and selected limb preview. |
+| PRED SINGLE | Default editing. Warrior cycles 4 frames, steps 0, 2, 3, 5, 8 frames each, selected limb only. |
 | A+B | Toggle PRED FULL full-body forecast preview. A+B again returns to single editing. |
 | Prediction | Red X marks predicted collision spots, HIT Xn counts them. Resting contact is not marked. |
 | Tap Start | Approve and play one turn, five simulation steps. |
@@ -205,17 +212,17 @@ contact shadow shrinks at wide zoom.
   an option. Choose with Up/Down, confirm with A or return with B.
 - **Finish & Play** commits any pending edits as one last five-step turn,
   saves the final and replays all turns from guard without planning pauses.
-  Live play caches each step's coordinates. Replay runs on a sub-step
-  clock and interpolates warrior and prop between recorded steps on
-  every refresh, up to 60 interpolated frames per second. **REPLAY
-  NORMAL** advances half a step per refresh, matching turn playback,
-  so each step gets an inbetween frame. **A** or **Start** toggles
-  **REPLAY SLOW** at an eighth of a step per refresh, still with a
-  fresh interpolated pose every refresh, never a held keyframe. The
-  HUD shows the measured replay fps. Physics is idle during playback.
-  The fighter and target caches hold 128 steps at full resolution. Longer
-  sequences progressively double the sample spacing and keep both ends,
-  and interpolation spans the whole spacing.
+  Replay runs on a sub-step clock and interpolates warrior and
+  prop on every refresh, up to 60 interpolated frames per second.
+  **REPLAY NORMAL** advances half a step per refresh from the
+  cached pose keys, matching turn playback, so each step gets an
+  inbetween frame. **A** or **Start** toggles **REPLAY SLOW**:
+  Slow restarts and re-simulates the recorded commands step by
+  step at an eighth of a step per drawn frame, interpolating only
+  between adjacent steps, never a held keyframe and never a
+  straight line to a distant decimated key, so it shows the full
+  limb range even after a 500-step run. The HUD shows the measured
+  replay fps.
   With no pending edits it ends on the last played turn. To finish on
   an unchanged pose, play a turn before opening the menu.
 - Playback loops at the current camera angle. Rotate with Left/Right,

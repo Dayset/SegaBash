@@ -1279,32 +1279,77 @@ void sb_boxes_step(sb_body *b,sb_box_motion *m)
     } else m->quiet=0;
 }
 
-int sb_boxes_preview(const sb_body *b,const sb_box_motion *m,int j,fx out[][3])
+/* Joint angle at preview frames 1..3 (motor steps 2, 3 and 5) and the
+ * body orientation. Returns 0 when the joint would not move. */
+static int preview_angles(const sb_body *b,const sb_box_motion *m,int j,
+                          I shown[3],V row[3])
 {
-    I angle[SB_JOINT_COUNT], speed, used;
-    V row[3];
+    static const uint8_t at[3]={2,3,5};
+    I angle, speed, used;
     L torque, inertia;
-    const Pose *p;
-    int i,state;
-    const sb_point *root=&b->points[SB_PELVIS];
+    int i,f,state;
     if(j<0 || j>=SB_JOINT_COUNT) return 0;
     state=b->joints[j].state;
     if(state!=SB_CONTRACT && state!=SB_EXTEND) return 0;
-    for(i=0;i<SB_JOINT_COUNT;i++) angle[i]=m->angle[i];
+    angle=m->angle[j];
     orient(m->turn,row);
     strain(fit(m->angle),weight(m,row,b->gravity_step),j,&torque,&inertia);
     speed=m->speed[j];
     for(i=0;i<5;i++) {
-        speed=motor(m->power10,j,state,angle[j],speed,torque,inertia,&used);
-        angle[j]=clamp(angle[j]+speed,range[j].min*BOX_DEG,range[j].max*BOX_DEG);
+        speed=motor(m->power10,j,state,angle,speed,torque,inertia,&used);
+        angle=clamp(angle+speed,range[j].min*BOX_DEG,range[j].max*BOX_DEG);
+        for(f=0;f<3;f++) if(at[f]==i+1) shown[f]=angle;
     }
-    if(angle[j]==m->angle[j]) return 0;
+    return angle!=m->angle[j];
+}
+static void preview_pose_out(const sb_body *b,const sb_box_motion *m,int j,
+                             I shown,const V row[3],int16_t out[][3])
+{
+    I angle[SB_JOINT_COUNT];
+    const Pose *p;
+    const sb_point *root=&b->points[SB_PELVIS];
+    int i;
+    for(i=0;i<SB_JOINT_COUNT;i++) angle[i]=m->angle[i];
+    angle[j]=shown;
     p=fit(angle);
     for(i=0;i<SB_POINT_COUNT;i++) {
         V w=world(row,p->pt[i]);
-        out[i][0]=root->x+(fx)w.x*16;
-        out[i][1]=root->y+(fx)w.y*16;
-        out[i][2]=root->z+(fx)w.z*16;
+        fx x=root->x+(fx)w.x*16;
+        fx y=root->y+(fx)w.y*16;
+        fx z=root->z+(fx)w.z*16;
+        out[i][0]=(int16_t)(x>>8);
+        out[i][1]=(int16_t)(y>>8);
+        out[i][2]=(int16_t)(z>>8);
+    }
+}
+int sb_boxes_preview_frames(const sb_body *b,const sb_box_motion *m,int j,
+                            int16_t out[][SB_POINT_COUNT][3])
+{
+    I shown[3];
+    V row[3];
+    int f;
+    if(!preview_angles(b,m,j,shown,row)) return 0;
+    for(f=0;f<3;f++) preview_pose_out(b,m,j,shown[f],row,out[f]);
+    return 1;
+}
+int sb_boxes_preview_frame(const sb_body *b,const sb_box_motion *m,int j,
+                           int f,int16_t out[][3])
+{
+    I shown[3];
+    V row[3];
+    if(f<0 || f>2 || !preview_angles(b,m,j,shown,row)) return 0;
+    preview_pose_out(b,m,j,shown[f],row,out);
+    return 1;
+}
+int sb_boxes_preview(const sb_body *b,const sb_box_motion *m,int j,fx out[][3])
+{
+    int16_t frames[3][SB_POINT_COUNT][3];
+    int i;
+    if(!sb_boxes_preview_frames(b,m,j,frames)) return 0;
+    for(i=0;i<SB_POINT_COUNT;i++) {
+        out[i][0]=(fx)frames[2][i][0]*256;
+        out[i][1]=(fx)frames[2][i][1]*256;
+        out[i][2]=(fx)frames[2][i][2]*256;
     }
     return 1;
 }
