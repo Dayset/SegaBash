@@ -1,0 +1,223 @@
+/*
+ * Palette motion demo: movement that looks like 60 Hz from fewer updates.
+ *
+ * Several positions of a ball are packed into one set of sprite tiles,
+ * each position in its own bits of the 4-bit colour index. Rewriting one
+ * palette line every refresh picks which position shows, so the ball
+ * steps every frame while its sprite and tiles change only at 30 or 15 Hz.
+ *
+ *   2 positions x 2 bits: index = A | B << 2, 3 shades each (4 colours
+ *                         with the backdrop). Palette "A" maps i to i & 3,
+ *                         palette "B" maps i to i >> 2.
+ *   4 positions x 1 bit:  bit k set = ball in frame k, one flat colour
+ *                         (2 colours with the backdrop).
+ *
+ * Limit: an index whose shown bits are 0 still covers what is behind the
+ * sprite, so those entries are painted the backdrop colour. The trick is
+ * invisible only over a flat background.
+ *
+ * Rows, top to bottom: 60 Hz reference, plain 30 Hz, 30 Hz + 2 palettes,
+ * plain 15 Hz, 15 Hz + 4 palettes. Left/Right speed, A pause, C step.
+ */
+#include <genesis.h>
+
+#define BALL 24                 /* ball diameter, px */
+#define BUF_W 64                /* packed image: two 32x24 sprites */
+#define BUF_H 24
+#define SPR_TILES 12            /* one 4x3 sprite */
+#define T_PLAIN TILE_USER_INDEX
+#define T_PACK2 (T_PLAIN + SPR_TILES)
+#define T_PACK4 (T_PACK2 + 2 * SPR_TILES)
+#define SPEED_MAX 8
+
+static const u16 col[4] = {             /* backdrop, dark, mid, light */
+    RGB24_TO_VDPCOLOR(0x102040), RGB24_TO_VDPCOLOR(0x802000),
+    RGB24_TO_VDPCOLOR(0xE06020), RGB24_TO_VDPCOLOR(0xFFC080)
+};
+
+static u8 ball[BALL][BALL];             /* shade 0..3 */
+static u8 pix[BUF_H][BUF_W];
+static u32 plain_tiles[SPR_TILES * 8];
+static u32 pack2_tiles[2 * SPR_TILES * 8];
+static u32 pack4_tiles[2 * SPR_TILES * 8];
+static u16 pal2[2][16], pal4[4][16];
+
+static s16 speed = 3, steps;
+static u32 frame;
+static s16 ld2[2], ld4[4];              /* offsets in the loaded tiles */
+static s16 x2, x4;                      /* packed sprite positions */
+static u16 up2, up4;                    /* tile uploads since start */
+
+static void make_ball(void)
+{
+    s16 x, y;
+    for (y = 0; y < BALL; y++)
+        for (x = 0; x < BALL; x++)
+        {
+            s16 X = 2 * x + 1 - BALL, Y = 2 * y + 1 - BALL;
+            s16 hx = X + 7, hy = Y + 9;     /* highlight up and left */
+            s16 h = hx * hx + hy * hy;
+            ball[y][x] = X * X + Y * Y > BALL * BALL ? 0
+                       : h < 100 ? 3 : h < 400 ? 2 : 1;
+        }
+}
+
+/* VDP sprite tiles run down each column first. */
+static void pix_to_tiles(u32 *t, u16 sprites)
+{
+    u16 s, cx, cy, r, c;
+    for (s = 0; s < sprites; s++)
+        for (cx = 0; cx < 4; cx++)
+            for (cy = 0; cy < 3; cy++)
+                for (r = 0; r < 8; r++)
+                {
+                    const u8 *p = &pix[cy * 8 + r][s * 32 + cx * 8];
+                    u32 v = 0;
+                    for (c = 0; c < 8; c++) v = v << 4 | p[c];
+                    *t++ = v;
+                }
+}
+
+/* Draw frame k of n at x offset off[k] into its own index bits. */
+static void build_pack(u32 *t, const s16 *off, u16 n)
+{
+    u16 k, x, y;
+    memset(pix, 0, sizeof(pix));
+    for (k = 0; k < n; k++)
+        for (y = 0; y < BALL; y++)
+            for (x = 0; x < BALL; x++)
+            {
+                u8 sh = ball[y][x];
+                if (sh) pix[y][off[k] + x] |= n == 2 ? sh << (2 * k) : 1 << k;
+            }
+    pix_to_tiles(t, 2);
+}
+
+/* Ping-pong on a lattice so every step is exactly +-speed. */
+static void set_speed(s16 v)
+{
+    speed = v;
+    steps = (320 - BUF_W - 16) / v;
+    frame = 0;
+    ld2[0] = ld4[0] = -1;
+}
+
+static s16 pos(u32 f)
+{
+    u32 n = f % (2 * steps);
+    if (n > (u32)steps) n = 2 * steps - n;
+    return 8 + speed * (s16)n;
+}
+
+/* At the start of each group the "game" computes the next n positions
+ * and, only if their shape changed, rebuilds and uploads the tiles. */
+static s16 group(u32 f, u16 n, s16 *ld, u32 *tiles, u16 vram, u16 *ups)
+{
+    s16 p[4], m, k;
+    bool same = TRUE;
+    for (k = 0; k < n; k++) p[k] = pos(f + k);
+    m = p[0];
+    for (k = 1; k < n; k++) if (p[k] < m) m = p[k];
+    for (k = 0; k < n; k++)
+    {
+        p[k] -= m;
+        if (p[k] != ld[k]) same = FALSE;
+    }
+    if (!same)
+    {
+        for (k = 0; k < n; k++) ld[k] = p[k];
+        build_pack(tiles, ld, n);
+        VDP_loadTileData(tiles, vram, 2 * SPR_TILES, DMA_QUEUE);
+        (*ups)++;
+    }
+    return m;
+}
+
+static void put(VDPSprite *s, s16 x, s16 row, u16 tile, u16 pal, u8 link)
+{
+    s->y = (row + 1) * 8 + 0x80;
+    s->size_link = SPRITE_SIZE(4, 3) << 8 | link;
+    s->attribut = TILE_ATTR_FULL(pal, TRUE, FALSE, FALSE, tile);
+    s->x = x + 0x80;
+}
+
+static void hud(void)
+{
+    char buf[41];
+    sprintf(buf, "SPEED %u PX/FRAME   L/R  A PAUSE  C STEP", speed);
+    VDP_drawText(buf, 0, 26);
+    sprintf(buf, "TILE UPLOADS  2 PAL %5u  4 PAL %5u", up2, up4);
+    VDP_drawText(buf, 0, 27);
+}
+
+int main(bool hard)
+{
+    u16 pal0[16] = { 0 }, pal3[16] = { 0 };
+    u16 i, k, prev = 0;
+    bool paused = FALSE;
+    (void)hard;
+
+    for (i = 0; i < 16; i++)
+    {
+        pal2[0][i] = col[i & 3];
+        pal2[1][i] = col[i >> 2];
+        for (k = 0; k < 4; k++) pal4[k][i] = (i >> k) & 1 ? col[2] : col[0];
+    }
+    for (i = 0; i < 4; i++) pal3[i] = col[i];
+    pal0[0] = col[0];
+    pal0[15] = RGB24_TO_VDPCOLOR(0xFFFFFF);
+    PAL_setPalette(PAL0, pal0, DMA);
+    PAL_setPalette(PAL1, pal2[0], DMA);
+    PAL_setPalette(PAL2, pal4[0], DMA);
+    PAL_setPalette(PAL3, pal3, DMA);
+    VDP_setBackgroundColor(0);
+
+    make_ball();
+    memset(pix, 0, sizeof(pix));
+    for (i = 0; i < BALL; i++) memcpy(pix[i], ball[i], BALL);
+    pix_to_tiles(plain_tiles, 1);
+    VDP_loadTileData(plain_tiles, T_PLAIN, SPR_TILES, DMA);
+
+    VDP_drawText("60 HZ  SPRITE MOVES EVERY FRAME", 1, 0);
+    VDP_drawText("30 HZ  SPRITE MOVES EVERY 2ND FRAME", 1, 5);
+    VDP_drawText("30 HZ + 2 PALETTES, 4 COLOURS", 1, 10);
+    VDP_drawText("15 HZ  SPRITE MOVES EVERY 4TH FRAME", 1, 15);
+    VDP_drawText("15 HZ + 4 PALETTES, 2 COLOURS", 1, 20);
+    set_speed(speed);
+    hud();
+
+    while (TRUE)
+    {
+        u16 joy = JOY_readJoypad(JOY_1), hit = joy & ~prev;
+        VDPSprite *s = vdpSpriteCache;
+        prev = joy;
+        if (hit & BUTTON_A) paused = !paused;
+        if ((hit & BUTTON_RIGHT) && speed < SPEED_MAX) { set_speed(speed + 1); hud(); }
+        if ((hit & BUTTON_LEFT) && speed > 1) { set_speed(speed - 1); hud(); }
+
+        if (!paused || (hit & BUTTON_C))
+        {
+            u16 k2 = frame & 1, k4 = frame & 3;
+            if (k2 == 0) x2 = group(frame, 2, ld2, pack2_tiles, T_PACK2, &up2);
+            if (k4 == 0)
+            {
+                x4 = group(frame, 4, ld4, pack4_tiles, T_PACK4, &up4);
+                hud();
+            }
+            PAL_setColors(16, pal2[k2], 16, DMA_QUEUE);
+            PAL_setColors(32, pal4[k4], 16, DMA_QUEUE);
+
+            put(s++, pos(frame), 0, T_PLAIN, PAL3, 1);
+            put(s++, pos(frame & ~1UL), 5, T_PLAIN, PAL3, 2);
+            put(s++, x2, 10, T_PACK2, PAL1, 3);
+            put(s++, x2 + 32, 10, T_PACK2 + SPR_TILES, PAL1, 4);
+            put(s++, pos(frame & ~3UL), 15, T_PLAIN, PAL3, 5);
+            put(s++, x4, 20, T_PACK4, PAL2, 6);
+            put(s, x4 + 32, 20, T_PACK4 + SPR_TILES, PAL2, 0);
+            VDP_updateSprites(7, DMA_QUEUE);
+            frame++;
+        }
+        SYS_doVBlankProcess();
+    }
+    return 0;
+}

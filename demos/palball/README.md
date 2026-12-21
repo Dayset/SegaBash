@@ -1,0 +1,39 @@
+# Palette motion demo
+
+A standalone ROM that tests the two-palette trick before it goes into the
+game: several positions of a ball live in one set of sprite tiles, each in
+its own bits of the 4-bit colour index, and rewriting one palette line per
+refresh picks which position shows. The sprite and its tiles change only
+at 30 Hz or 15 Hz, yet the ball steps every frame.
+
+| Row | Sprite updates | Per-frame work |
+| --- | --- | --- |
+| 60 Hz reference | every frame | sprite table |
+| 30 Hz | every 2nd frame | none between updates |
+| 30 Hz + 2 palettes | every 2nd frame | one 16-colour palette line (32 bytes) |
+| 15 Hz | every 4th frame | none between updates |
+| 15 Hz + 4 palettes | every 4th frame | one 16-colour palette line (32 bytes) |
+
+- **2 palettes:** index = A + 4 x B, three shades per position. Palette A
+  maps index i to colour i & 3, palette B to i >> 2.
+- **4 palettes:** bit k of the index means "ball here in frame k", so each
+  frame has one flat colour plus the backdrop.
+- **Tile uploads:** the packed tiles depend only on the shape of the next
+  2 or 4 steps. With constant speed they are rebuilt only when the ball
+  turns: 8 uploads per 10 s at 3 px/frame for each packed row.
+- **Limit:** a pixel whose shown bits are 0 is still opaque, so those
+  palette entries are painted the backdrop colour. The trick hides only
+  over a flat background.
+
+Controls: Left/Right speed 1 to 8 px per frame, A pause, C step one frame.
+
+Build with the game toolchain (`tools/setup-toolchain.sh`): `./build.sh`,
+output `out/rom.bin`.
+
+`host/` builds the same `src/main.c` against a small stand-in for the SGDK
+calls and writes each VBlank as a PPM frame, for checking without the
+toolchain. It is not an emulator. With it, both packed rows match the
+60 Hz reference pixel for pixel over 600 frames at speeds 1, 3 and 8.
+
+    cc -I host -o /tmp/preview host/preview.c
+    /tmp/preview 600 3 | ffmpeg -f image2pipe -framerate 60 -c:v ppm -i - preview.mp4
