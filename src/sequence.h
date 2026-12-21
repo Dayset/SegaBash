@@ -93,19 +93,63 @@ static uint16_t seq_run_max(const sb_sequence *s)
     return left > SEQ_RUN_MAX ? SEQ_RUN_MAX : left;
 }
 
-/* Amount picker: a tap is exactly one step. Repeat ticks while the
- * direction stays held grow with held frames, so 500 is reachable
- * in about three seconds without losing granular control. */
+/* Amount picker: ones up to 10, then tens. Down reverses the same
+ * boundary, so 20 goes to 10 and then 9. Holding only makes the
+ * repeats arrive faster, it never changes the step size. */
 static uint16_t run_amount_adjust(uint16_t amount, int dir,
                                   uint16_t held, uint16_t max)
 {
-    uint16_t step = held < 46 ? 1 : held < 76 ? 5 :
-                    held < 136 ? 25 : 100;
+    uint16_t step;
+    (void)held;
     if (dir > 0) {
+        step = amount < 10 ? 1 : 10;
         amount = (uint16_t)(amount + step);
         return amount > max ? max : amount;
     }
+    step = amount > 10 ? 10 : 1;
     return amount > step ? (uint16_t)(amount - step) : 0;
+}
+
+/* Frames between held-direction repeats. The first repeat delay is
+ * handled by the caller, then the rate rises while held. */
+static uint16_t run_repeat_wait(uint16_t held)
+{
+    return held < 46 ? 4 : held < 106 ? 2 : 1;
+}
+
+static char *run_put_u(char *p, uint16_t value)
+{
+    char digits[5];
+    int n = 0;
+    do {
+        digits[n++] = (char)('0' + value % 10);
+        value = (uint16_t)(value / 10);
+    } while (value);
+    while (n) *p++ = digits[--n];
+    return p;
+}
+
+static char *run_put_s(char *p, const char *s)
+{
+    while (*s) *p++ = *s++;
+    return p;
+}
+
+/* HUD progress for a selected run. Done is clamped to total, so the
+ * final text is RUN DONE 500/500 rather than a left count of zero. */
+static void run_progress_text(char *buf, uint16_t done, uint16_t total)
+{
+    char *p = buf;
+    if (done > total) done = total;
+    p = run_put_s(p, done == total ? "RUN DONE " : "RUN ");
+    p = run_put_u(p, done);
+    *p++ = '/';
+    p = run_put_u(p, total);
+    if (done != total) {
+        p = run_put_s(p, " LEFT ");
+        p = run_put_u(p, (uint16_t)(total - done));
+    }
+    *p = 0;
 }
 
 static int seq_commit(sb_sequence *s)

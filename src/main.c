@@ -4,6 +4,7 @@
 #include "target.h"
 #include "chord.h"
 #include "preview.h"
+#include "camera.h"
 #include "samples.h"
 #include <sram.h>
 #include "sequence.h"
@@ -238,6 +239,8 @@ static s16 cam_scale = 256;
 static s16 cam_scale_q = 256 << 4;
 static s16 cam_cx = 160 << 4;
 static s16 cam_cy = 120 << 4;
+static bool cam_manual;       /* B+Up/Down zoom overrides auto */
+static s16 cam_manual_scale = 256;
 static bool title = TRUE;    /* attract replay behind title */
 /* V15 options, set in the title menu: stats HUD (the old Y debug
  * HUD) and skeleton lines, both off by default. */
@@ -492,7 +495,8 @@ static void compute_proj(bool update_framing)
     s16 yz = (s16)((m16(c, d_scale) * sc) >> 14);
     s16 kx = (s16)(VIEW_CX + (m16((160 << 4) - cam_cx, sc) >> 12));
     s16 ky = (s16)(118 + (m16((196 << 4) - cam_cy, sc) >> 12));
-    s16 min_x = 32767, max_x = -32768, min_y = 32767, max_y = -32768;
+    sb_frame_bounds bounds = { 32767, -32768, 32767, -32768 };
+    sb_frame_bounds fighter = bounds;
 
     for (i = 0; i < SB_POINT_COUNT; i++)
     {
@@ -504,10 +508,8 @@ static void compute_proj(bool update_framing)
         proj_x[i] = sx;
         proj_y[i] = sy;
         proj_z[i] = (s16)((m16(z8, c) - m16(x8, sn)) >> 14);
-        if (sx < min_x) min_x = sx;
-        if (sx > max_x) max_x = sx;
-        if (sy < min_y) min_y = sy;
-        if (sy > max_y) max_y = sy;
+        sb_frame_include(&bounds, sx, sy);
+        sb_frame_include(&fighter, sx, sy);
     }
     if (!title)
     {
@@ -515,6 +517,9 @@ static void compute_proj(bool update_framing)
         ball_x = (s16)((m16(x, ax) + m16(z, az)) >> 16) + kx;
         ball_y = (s16)((m16(x, yx) + m16(y, yy) + m16(z, yz)) >> 16) + ky;
         ball_z = (s16)((m16(z, c) - m16(x, sn)) >> 14);
+        if (mode == MODE_LEGACY || mode == MODE_ROPE ||
+            mode == MODE_SOCCER)
+            sb_frame_include(&bounds, ball_x, ball_y);
     }
     /* Contact shadow anchor: pelvis x/z projected at ground
      * height y=0 with the same affine map, one extra projection
@@ -538,27 +543,40 @@ static void compute_proj(bool update_framing)
         s16 target, target_h, mx, my;
         s16 top = shadow_y - (s16)(m16(136 << 4, sc) >> 12);
         s16 marg = (s16)(m16(sc, 26) >> 8);
-        /* Leave room below the feet, but let the floor move off screen
-         * during a high jump instead of shrinking the warrior to a dot. */
-        if (max_y < shadow_y)
-        {
-            s16 limit = max_y + marg;
-            max_y = shadow_y < limit ? shadow_y : limit;
-        }
-        if (min_y > top) min_y = top;
-        target = (s16)divu(m16(VIEW_W, sc), (u16)(max_x - min_x + marg));
+        /* Always frame the floor contact point in play. A jump zooms
+         * out and centres between head and shadow, so height reads
+         * against the floor ticks instead of the ground leaving the
+         * screen. The top anchor keeps a minimum vertical span when
+         * crouched, so the camera cannot zoom tight on the body. */
+        if (!title)
+            sb_frame_include_floor(&bounds, shadow_x, shadow_y,
+                                   (s16)(marg >> 1));
+        if (bounds.min_y > top) bounds.min_y = top;
+        target = (s16)divu(m16(VIEW_W, sc),
+                           (u16)(bounds.max_x - bounds.min_x + marg));
         /* Fit the title showcase below the logo. Bench snap keeps
          * the planning fit, its scanline numbers are for play. */
-        s16 fit_h = title && !snap_framing ? 164 : shadow_h > 320 ? 158 : 168;
+        s16 fit_h = title && !snap_framing ? 164 : 168;
         target_h = (s16)divu(m16(fit_h, sc),
-                             (u16)(max_y - min_y + marg));
+                             (u16)(bounds.max_y - bounds.min_y + marg));
         if (target_h < target) target = target_h;
         target = (s16)(m16(target, cam_zoom) >> 8);
         if (!title && mode == MODE_SOCCER && target > 220) target = 220;
+        if (!title && target > sb_camera_zoom_cap(shadow_h))
+            target = sb_camera_zoom_cap(shadow_h);
         if (target > 330) target = 330;
         if (target < 80) target = 80;
-        s16 dx = ((min_x + max_x) >> 1) - VIEW_CX;
-        s16 dy = ((min_y + max_y) >> 1) - 118;
+        s16 dx = ((bounds.min_x + bounds.max_x) >> 1) - VIEW_CX;
+        s16 dy = ((bounds.min_y + bounds.max_y) >> 1) - 118;
+        if (!title && cam_manual)
+        {
+            /* Manual zoom centres the warrior himself, not the
+             * floor-inclusive auto frame. Wide manual scale still
+             * shows floor and props around him. */
+            target = cam_manual_scale;
+            dx = ((fighter.min_x + fighter.max_x) >> 1) - VIEW_CX;
+            dy = ((fighter.min_y + fighter.max_y) >> 1) - 118;
+        }
         /* One-pixel roundoff must not make a still camera oscillate.
          * A stable grid lets the VDP reuse the board and forecast while
          * the next input is polled. */
@@ -1627,10 +1645,18 @@ static void draw_run_prompt(u16 amount, u16 max)
     end = put_s(end, amount == 1 ? " STEP" : " STEPS");
     *end = 0;
     hud_text(0, buf);
-    hud_text(3, "UP/DN AMOUNT  RELEASE START");
-    end = put_u(put_s(buf, "0 CANCEL   MAX "), max);
+    hud_text(3, "UP/DN +1 TO 10, THEN +10");
+    end = put_u(put_s(buf, "0 CANCEL  MAX "), max);
+    end = put_s(end, "  RELEASE START");
     *end = 0;
     hud_text(4, buf);
+}
+
+static void draw_run_progress(u16 done, u16 total)
+{
+    static char buf[32] __attribute__((aligned(2)));
+    run_progress_text(buf, done, total);
+    hud_text(3, buf);
 }
 
 /* Row with a colored tail: head in white, tail in pal, for the
@@ -1689,6 +1715,7 @@ static void draw_hud_line(u16 line, u16 sel_joint, u16 turn)
             p = put_u(put_s(p, "TURN "), turn);
             p = put_s(p, replaying ? "  REPLAY  " : in_playback ? "  PLAYING  " : "  PLAN  ");
             p = put_s(p, modes[mode]);
+            p = put_s(p, cam_manual ? " CAM MAN" : " CAM AUTO");
         }
         *p = 0;
         hud_text(0, buf);
@@ -1791,8 +1818,8 @@ static void draw_joint_row(u16 j, u16 sel_joint)
 static void draw_joint_list(u16 sel_joint)
 {
     u16 j;
-    panel_row(LIST_ROW0, "TOP B+UP", PAL2, FALSE, -1);
-    panel_row(LIST_ROW0+1+LOWER_ROW, "LOW B+DN", PAL2, FALSE, -1);
+    panel_row(LIST_ROW0, "TOP B+LR", PAL2, FALSE, -1);
+    panel_row(LIST_ROW0+1+LOWER_ROW, "LOW B+LR", PAL2, FALSE, -1);
     panel_row(LIST_ROW0+2+EXTRA_ROW, "EXT B+LR", PAL2, FALSE, -1);
     for (j = 0; j < SB_JOINT_COUNT; j++) draw_joint_row(j, sel_joint);
 }
@@ -2002,6 +2029,8 @@ int main(bool hardReset)
     bool start_used_for_cam = FALSE;
     u16 demo_tick = 0;
     u16 play_steps_left = 0;
+    u16 play_total = 0;
+    bool play_run = FALSE, run_counter = FALSE;
     u16 chunk_left = 0, chunk_steps = 0;
     bool chunk_pending = FALSE;
     bool start_armed = FALSE, run_prompt = FALSE;
@@ -2064,7 +2093,7 @@ int main(bool hardReset)
     while (TRUE)
     {
         bool restart = FALSE, watch = FALSE, orbit, b_tap;
-        bool planning, group, combo;
+        bool planning, group, combo, zoom_input, reset_input;
         u16 pad = JOY_readJoypad(JOY_1);
         u16 pressed = pad & ~prev_pad;
         u16 released = prev_pad & ~pad;
@@ -2079,12 +2108,22 @@ int main(bool hardReset)
         prev_pad = pad;
 
         planning = !title && !sequence_menu && !replaying && !preparing && !play_steps_left;
-        group = planning && !run_prompt && (pad & abc) == BUTTON_B && (pad & dpad);
+        group = planning && !run_prompt && (pad & abc) == BUTTON_B &&
+                (pad & (BUTTON_LEFT | BUTTON_RIGHT));
         combo = planning && !run_prompt && (pad & abc) == BUTTON_C && (pad & dpad);
+        zoom_input = !title && !sequence_menu && !replaying && !preparing &&
+                     !run_prompt && (pad & abc) == BUTTON_B &&
+                     (pad & (BUTTON_UP | BUTTON_DOWN));
+        reset_input = !title && !sequence_menu && !replaying && !preparing &&
+                      !run_prompt && !(pad & dpad) &&
+                      sb_camera_reset_input(
+                          ((pad & BUTTON_A) ? 1 : 0) |
+                          ((pad & BUTTON_B) ? 2 : 0) |
+                          ((pad & BUTTON_C) ? 4 : 0));
         orbit = (replaying && (pad & BUTTON_B) && (pad & dpad)) ||
                 (planning && !run_prompt && (pad & abc) == BUTTON_A && (pad & (BUTTON_UP | BUTTON_DOWN)));
         if (pressed & BUTTON_B) b_turned = FALSE;
-        if (orbit || group) b_turned = TRUE;
+        if (orbit || group || zoom_input || reset_input) b_turned = TRUE;
         b_tap = (released & BUTTON_B) && !b_turned;
 
         /* Hold Start in planning to run N steps with the current
@@ -2113,6 +2152,7 @@ int main(bool hardReset)
                 dir_wait = 16;
                 start_used_for_cam = TRUE;
                 pv_show = FALSE;
+                run_counter = FALSE;
                 draw_run_prompt(run_amount, run_max_amt);
                 sound(SB_BLOCK);
             }
@@ -2138,7 +2178,7 @@ int main(bool hardReset)
                     {
                         run_amount = run_amount_adjust(run_amount, dir,
                                                        dir_held, run_max_amt);
-                        dir_wait = 4;
+                        dir_wait = run_repeat_wait(dir_held);
                     }
                 }
             }
@@ -2147,10 +2187,44 @@ int main(bool hardReset)
                 draw_run_prompt(run_amount, run_max_amt);
         }
 
+        /* Manual camera: B+Up zooms to the warrior, B+Down slides
+         * back wide, held repeats. B+C resets auto framing. A+B
+         * stays preview, A+B+C stays menu, and the chord swallow
+         * below stops B+C editing a joint or starting a run.
+         * Works in planning, preview and run playback. */
+        if (reset_input && (pressed & (BUTTON_B | BUTTON_C)))
+        {
+            if (cam_manual)
+            {
+                cam_manual = FALSE;
+                draw_hud_line(0, sel, turn);
+                sound(SB_BLOCK);
+            }
+        }
+        if (zoom_input)
+        {
+            if ((pad & (BUTTON_UP | BUTTON_DOWN)) !=
+                (BUTTON_UP | BUTTON_DOWN))
+            {
+                int dir = (pad & BUTTON_UP) ? 1 : -1;
+                s16 step = (pressed & (BUTTON_UP | BUTTON_DOWN)) ?
+                           12 : (s16)(3 * dt);
+                if (!cam_manual)
+                {
+                    cam_manual = TRUE;
+                    cam_manual_scale = cam_scale;
+                }
+                cam_manual_scale = sb_camera_manual_scale(
+                    cam_manual_scale, dir, step);
+                if (pressed & (BUTTON_UP | BUTTON_DOWN))
+                    draw_hud_line(0, sel, turn);
+            }
+        }
+
         /* D-pad repeat is timed in VBlanks, independent of render cost. */
         {
             u16 nav = pad & (BUTTON_UP | BUTTON_DOWN);
-            if (!nav || nav == (BUTTON_UP | BUTTON_DOWN) || preparing || orbit || group || combo ||
+            if (!nav || nav == (BUTTON_UP | BUTTON_DOWN) || preparing || orbit || group || combo || zoom_input ||
                 replaying || (!title && play_steps_left) || (pressed & nav) ||
                 (planning && (pad & BUTTON_START)))
                 repeat_wait = 16;
@@ -2165,7 +2239,7 @@ int main(bool hardReset)
         /* Defer a joint edit until release: staggered A+B+C must
          * never alter the pose before the third button arrives.
          * Swallow the chord until all three buttons are up. */
-        if (group || combo || (planning && orbit))
+        if (group || combo || zoom_input || reset_input || (planning && orbit))
         {
             ab_armed = 0;
             pending_button = 0;
@@ -2176,7 +2250,7 @@ int main(bool hardReset)
                 pred_mode = PRED_SINGLE;
                 combo_action(pressed, sel);
             }
-            if (combo || orbit) pressed &= ~dpad;
+            if (combo || orbit || zoom_input) pressed &= ~dpad;
         }
         else if (wait_release)
         {
@@ -2453,7 +2527,7 @@ int main(bool hardReset)
         if (released & BUTTON_START)
         {
             u16 total = 0;
-            bool attempted = FALSE;
+            bool attempted = FALSE, run_selected = run_prompt;
             if (run_prompt)
             {
                 run_prompt = FALSE;
@@ -2472,7 +2546,8 @@ int main(bool hardReset)
             if (total)
             {
                 in_playback = TRUE;
-                play_steps_left = total;
+                play_steps_left = play_total = total;
+                play_run = run_counter = run_selected;
                 chunk_left = chunk_steps = 0;
                 chunk_pending = TRUE;
                 play_phase = turn_frame = 0;
@@ -2488,6 +2563,7 @@ int main(bool hardReset)
                 SYS_doVBlankProcess();
                 turn_start = vtimer;
                 draw_hud_line(0, sel, turn);
+                if (play_run) draw_run_progress(0, play_total);
             }
             else if (attempted)
             {
@@ -2511,6 +2587,8 @@ int main(bool hardReset)
             replay_pos = 0;
             replay_seg_end = 0;
             run_prompt = start_armed = FALSE;
+            play_run = run_counter = FALSE;
+            cam_manual = FALSE;
             chunk_pending = FALSE;
             chunk_left = chunk_steps = 0;
             if (!watch || from_title)
@@ -2579,11 +2657,17 @@ int main(bool hardReset)
             bool hud = TRUE;
             int code = -1;
             u16 old_sel = sel;
-            if (group && (pressed & dpad))
+            if (run_counter)
+            {
+                run_counter = play_run = FALSE;
+                draw_hud_line(5, sel, turn);
+            }
+            if (group && (pressed & (BUTTON_LEFT | BUTTON_RIGHT)))
             {
                 pred_mode = PRED_SINGLE;
-                u16 row = pressed & BUTTON_UP ? UPPER_ROW :
-                          pressed & BUTTON_DOWN ? LOWER_ROW : EXTRA_ROW;
+                u16 row = (u16)sb_camera_group_row(
+                    (s16)joint_row(sel),
+                    (pressed & BUTTON_RIGHT) ? 1 : -1);
                 sel = joint_rows[row];
             }
             else if ((pressed & (BUTTON_UP | BUTTON_DOWN)) && !(pad & BUTTON_START))
@@ -2830,9 +2914,16 @@ int main(bool hardReset)
                     draw_hud_line(1, sel, turn);
                     draw_hud_line(0, sel, turn);
                     draw_hud_line(5, sel, turn);
+                    if (play_run)
+                        draw_run_progress(play_total, play_total);
                 }
                 else if (chunk_left == 0)
+                {
                     chunk_pending = TRUE;
+                    if (play_run)
+                        draw_run_progress(
+                            (u16)(play_total - play_steps_left), play_total);
+                }
             }
         }
         else
@@ -2845,6 +2936,8 @@ int main(bool hardReset)
             static bool sat_settled;
             static u16 sat_sel, sat_yaw, sat_pitch, sat_mode, sat_count;
             static s16 sat_scale_q, sat_cx, sat_cy;
+            static s16 sat_manual_scale;
+            static bool sat_manual;
             static s16 sat_ball[3];
             static u32 sat_step;
             static bool sat_ring, sat_pv;
@@ -2868,7 +2961,9 @@ int main(bool hardReset)
                 sat_ring == ring && sat_yaw == cam_yaw &&
                 sat_pitch == cam_pitch && sat_mode == mode &&
                 sat_scale_q == cam_scale_q && sat_cx == cam_cx &&
-                sat_cy == cam_cy && sat_step == body.step_count &&
+                sat_cy == cam_cy && sat_manual == cam_manual &&
+                sat_manual_scale == cam_manual_scale &&
+                sat_step == body.step_count &&
                 sat_ball[0] == ball_view.xyz[0] &&
                 sat_ball[1] == ball_view.xyz[1] &&
                 sat_ball[2] == ball_view.xyz[2])
@@ -2886,7 +2981,9 @@ int main(bool hardReset)
                 sat_state = body.joints[sel].state;
                 sat_pitch = cam_pitch; sat_mode = mode;
                 sat_scale_q = cam_scale_q; sat_cx = cam_cx;
-                sat_cy = cam_cy; sat_step = body.step_count;
+                sat_cy = cam_cy; sat_manual = cam_manual;
+                sat_manual_scale = cam_manual_scale;
+                sat_step = body.step_count;
                 sat_ball[0] = ball_view.xyz[0];
                 sat_ball[1] = ball_view.xyz[1];
                 sat_ball[2] = ball_view.xyz[2];
@@ -2918,6 +3015,9 @@ int main(bool hardReset)
             draw_hud_line(3, sel, turn);    /* clocks, staggered */
         else if (!title && debug_hud && (frame % 6) == 3)
             draw_hud_line(4, sel, turn);
+        if (!title && debug_hud && run_counter && (frame % 6) == 0)
+            draw_run_progress((u16)(play_total - play_steps_left),
+                              play_total);
         prof_mark(PH_HD, &t_mark);
         prof_mark(PH_ALL, &t_start);
         frame++;

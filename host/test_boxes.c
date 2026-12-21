@@ -7,6 +7,7 @@
 #include "attract.h"
 #include "chord.h"
 #include "preview.h"
+#include "camera.h"
 
 static sb_body body;
 static sb_box_motion motion;
@@ -705,6 +706,42 @@ static void preview_workflow(void)
     puts("Single and full preview workflow passed");
 }
 
+static void camera_framing(void)
+{
+    /* Airborne fighter bounds alone end at the feet. Including the
+     * floor contact point extends the frame to the shadow plus a
+     * margin below it, and sideways to the shadow x. */
+    sb_frame_bounds b = { 32767, -32768, 32767, -32768 };
+    sb_frame_include(&b, 150, 30);   /* head */
+    sb_frame_include(&b, 170, 90);   /* feet, airborne */
+    assert(b.max_y == 90);
+    sb_frame_include_floor(&b, 132, 190, 13);
+    assert(b.min_x == 132 && b.max_y == 203);
+    assert(b.max_y - b.min_y >= 168);
+    /* Zoom cap tightens as pelvis height rises. */
+    assert(sb_camera_zoom_cap(240) == 330);
+    assert(sb_camera_zoom_cap(289) == 240);
+    assert(sb_camera_zoom_cap(385) == 210);
+    assert(sb_camera_zoom_cap(513) == 180);
+    /* Manual zoom clamps wide and close. */
+    assert(sb_camera_manual_scale(256, 1, 12) == 268);
+    assert(sb_camera_manual_scale(256, -1, 12) == 244);
+    assert(sb_camera_manual_scale(295, 1, 12) == 300);
+    assert(sb_camera_manual_scale(70, -1, 12) == 64);
+    /* B+C reset exact, A+B preview and ABC menu do not match. */
+    assert(sb_camera_reset_input(6));
+    assert(!sb_camera_reset_input(3));
+    assert(!sb_camera_reset_input(7));
+    assert(!sb_camera_reset_input(14));
+    /* B+Left/Right group cycle, both directions wrap. */
+    assert(sb_camera_group_row(0, 1) == 5);
+    assert(sb_camera_group_row(5, 1) == 9);
+    assert(sb_camera_group_row(9, 1) == 0);
+    assert(sb_camera_group_row(0, -1) == 9);
+    assert(sb_camera_group_row(9, -1) == 5);
+    puts("Camera floor framing passed");
+}
+
 static void chord_toggle(void)
 {
     int armed = 0;
@@ -744,6 +781,7 @@ int main(void)
     challenges();
     prediction();
     preview_workflow();
+    camera_framing();
     chord_toggle();
     puts("Five challenges, free play and full-turn prediction passed");
     mass_centre();

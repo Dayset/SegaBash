@@ -19,7 +19,7 @@ test_sequence: ../src/modes.h ../src/physics.c ../src/physics.h ../src/sequence.
 bake_attract: ../src/physics.c ../src/physics.h ../src/boxes.c ../src/boxes.h bake_attract.c
 	$(CC) $(CFLAGS) -o $@ ../src/physics.c ../src/boxes.c bake_attract.c -lm
 
-test_boxes: ../src/chord.h ../src/preview.h ../src/modes.h ../src/target.h ../src/physics.c ../src/physics.h ../src/boxes.c ../src/boxes.h ../src/attract.h test_boxes.c
+test_boxes: ../src/chord.h ../src/preview.h ../src/camera.h ../src/modes.h ../src/target.h ../src/physics.c ../src/physics.h ../src/boxes.c ../src/boxes.h ../src/attract.h test_boxes.c
 	$(CC) $(CFLAGS) -o $@ ../src/physics.c ../src/boxes.c test_boxes.c -lm
 
 test: test_physics test_fixed test_sequence test_boxes
