@@ -26,17 +26,19 @@
  * join the long bones and trunk. Diameters are half-pixels at neutral depth. */
 typedef struct { u8 a, b, dia, pal; } draw_def;
 #define J(p, d, c) { p, p, d, c }
-#define BONE(side, a, b) { SB_##side##_##a, SB_##side##_##b, 0, PAL2 }
+#define BONE(side, a, b, c) { SB_##side##_##a, SB_##side##_##b, 0, c }
 #define LIMBS(side) \
-    J(SB_##side##_SHOULDER, 38, PAL3), J(SB_##side##_ELBOW, 30, PAL3), \
-    J(SB_##side##_WRIST, 24, PAL3), J(SB_##side##_HAND, 32, PAL2), \
-    J(SB_##side##_HIP, 32, PAL3), J(SB_##side##_KNEE, 28, PAL3), \
-    J(SB_##side##_ANKLE, 24, PAL3), J(SB_##side##_FOOT, 30, PAL2), \
-    BONE(side, SHOULDER, ELBOW), BONE(side, ELBOW, WRIST), \
-    BONE(side, HIP, KNEE), BONE(side, KNEE, ANKLE)
+    J(SB_##side##_SHOULDER, 38, PAL1), J(SB_##side##_ELBOW, 30, PAL1), \
+    J(SB_##side##_WRIST, 24, PAL1), J(SB_##side##_HAND, 32, PAL3), \
+    J(SB_##side##_HIP, 32, PAL2), J(SB_##side##_KNEE, 28, PAL2), \
+    J(SB_##side##_ANKLE, 24, PAL2), J(SB_##side##_FOOT, 30, PAL3), \
+    BONE(side, SHOULDER, ELBOW, PAL1), BONE(side, ELBOW, WRIST, PAL1), \
+    BONE(side, HIP, KNEE, PAL2), BONE(side, KNEE, ANKLE, PAL2)
+/* Older colour scheme (Dayset): red arms and trunk, blue legs,
+ * gold hands and feet. */
 static const draw_def draw_defs[] = {
-    J(SB_HEAD, 58, PAL2), J(SB_NECK, 20, PAL3), J(SB_CHEST, 60, PAL1),
-    J(SB_LUMBAR, 50, PAL3), J(SB_PELVIS, 40, PAL1),
+    J(SB_HEAD, 58, PAL1), J(SB_NECK, 20, PAL1), J(SB_CHEST, 60, PAL1),
+    J(SB_LUMBAR, 50, PAL1), J(SB_PELVIS, 40, PAL2),
     { SB_CHEST, SB_LUMBAR, 0, PAL1 },
     LIMBS(R), LIMBS(L)
 };
@@ -100,12 +102,28 @@ static const u16 pal_red[16] = {
     RGB3_3_3_TO_VDPCOLOR(7,7,0)
 };
 static const u16 pal_limb[16] = {
-    0, 0x422, 0x644, 0x866, 0xA88, 0xCAA, 0xECC, 0xEEE,
-    0x200, 0x422, 0x644, 0x866, 0xA88, 0xCAA, 0xECC, 0xEE0
+    0x0000,
+    RGB3_3_3_TO_VDPCOLOR(0,0,1), RGB3_3_3_TO_VDPCOLOR(0,1,2),
+    RGB3_3_3_TO_VDPCOLOR(1,1,3), RGB3_3_3_TO_VDPCOLOR(1,2,4),
+    RGB3_3_3_TO_VDPCOLOR(2,3,5), RGB3_3_3_TO_VDPCOLOR(3,4,6),
+    RGB3_3_3_TO_VDPCOLOR(6,7,7),
+    RGB3_3_3_TO_VDPCOLOR(0,0,0), RGB3_3_3_TO_VDPCOLOR(0,0,1),
+    RGB3_3_3_TO_VDPCOLOR(0,1,2), RGB3_3_3_TO_VDPCOLOR(1,1,2),
+    RGB3_3_3_TO_VDPCOLOR(1,2,3), RGB3_3_3_TO_VDPCOLOR(2,3,4),
+    RGB3_3_3_TO_VDPCOLOR(4,5,6),
+    RGB3_3_3_TO_VDPCOLOR(0,7,7)
 };
 static const u16 pal_gold[16] = {
-    0, 0x226, 0x248, 0x46A, 0x68C, 0x8AE, 0xACE, 0xCEE,
-    0x024, 0x226, 0x248, 0x46A, 0x68C, 0x8AC, 0xACE, 0xAAA
+    0x0000,
+    RGB3_3_3_TO_VDPCOLOR(2,1,0), RGB3_3_3_TO_VDPCOLOR(3,1,0),
+    RGB3_3_3_TO_VDPCOLOR(4,2,0), RGB3_3_3_TO_VDPCOLOR(5,3,0),
+    RGB3_3_3_TO_VDPCOLOR(6,4,0), RGB3_3_3_TO_VDPCOLOR(7,6,1),
+    RGB3_3_3_TO_VDPCOLOR(7,7,4),
+    RGB3_3_3_TO_VDPCOLOR(1,0,0), RGB3_3_3_TO_VDPCOLOR(2,1,0),
+    RGB3_3_3_TO_VDPCOLOR(3,1,0), RGB3_3_3_TO_VDPCOLOR(3,2,0),
+    RGB3_3_3_TO_VDPCOLOR(4,2,0), RGB3_3_3_TO_VDPCOLOR(5,3,0),
+    RGB3_3_3_TO_VDPCOLOR(6,5,2),
+    RGB3_3_3_TO_VDPCOLOR(4,4,4)
 };
 /* PAL0: backdrop, floor, skeleton lines, eyes, shadow, text.
  * 0 deep navy, 1 sky low, 2 sky mid, 3 horizon glow, 4 floor
