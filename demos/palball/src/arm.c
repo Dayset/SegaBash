@@ -144,7 +144,7 @@ static void load_ball12(void)
 
 void arm_screen(void)
 {
-    u16 prev = BUTTON_START, x, b, cal;
+    u16 prev = BUTTON_START, x, b, cal, k;
     u32 f = 0, idle_sum = 0;
     bool paused = FALSE;
 
@@ -157,7 +157,8 @@ void arm_screen(void)
     VDP_drawText("PACKED TILES", 13, 22);
     VDP_drawText("SPRITES MOVED", 27, 22);
     SYS_doVBlankProcess();
-    cal = idle_spin();                      /* a frame with no work */
+    cal = 1;
+    for (k = 0; k < 4; k++) { u16 c = idle_spin(); if (c > cal) cal = c; SYS_doVBlankProcessEx(IMMEDIATELY); }  /* frames with no work */
     arm_hud(100);
     pose(0, 160, nxt_x, nxt_y);
 
@@ -241,7 +242,7 @@ void arm_screen(void)
             arm_hud((u16)(idle_sum * 100 / ((u32)cal * 64)));
             idle_sum = 0;
         }
-        SYS_doVBlankProcess();
+        SYS_doVBlankProcessEx(IMMEDIATELY);     /* idle_spin ended at VBlank */
     }
 }
 
@@ -258,7 +259,7 @@ void arm_screen(void)
  *   100 lines, and come back under 60. Both layers use 15 Hz poses.
  *
  * Up/Down logic cost per pose, Left/Right swing speed, B which arms run,
- * A pause, C step, Start back to the ball screen.
+ * A pause, C step, Start goes on to the 7.5 Hz screen.
  */
 #define T_HY (T_PACKS + 2 * NB * PK_TILES)
 #define T_AD T_HY                       /* adaptive: 1 slot per ball */
@@ -309,7 +310,7 @@ void hybrid_screen(void)
 {
     s16 ax[NB], ay[NB], lbx[NB], lby[NB], ltx[NB][2], lty[NB][2];
     s16 an_x[NB], an_y[NB], ap_x[NB], ap_y[NB];     /* adaptive poses */
-    u16 prev = BUTTON_START, b, x, cal, mode = 0, pose_lines = 0;
+    u16 prev = BUTTON_START, b, x, cal, k, mode = 0, pose_lines = 0;
     u16 period = 2;                         /* adaptive: 2 shaded, 4 flat */
     u32 f = 0, idle_sum = 0, dma_sum = 0;
     bool paused = FALSE, ad_shaded = TRUE, lt_on = TRUE;
@@ -319,7 +320,8 @@ void hybrid_screen(void)
     VDP_drawText("ADAPTIVE", 5, 1);
     VDP_drawText("LAYERED", 25, 1);
     SYS_doVBlankProcess();
-    cal = idle_spin();
+    cal = 1;
+    for (k = 0; k < 4; k++) { u16 c = idle_spin(); if (c > cal) cal = c; SYS_doVBlankProcessEx(IMMEDIATELY); }
     pose(0, 96, ap_x, ap_y);
     pose(0, 224, nxt_x, nxt_y);
     hy_hud(100, mode, ad_shaded, lt_on, 0, 0);
@@ -436,6 +438,6 @@ void hybrid_screen(void)
                    pose_lines, (u16)(dma_sum / 64));
             idle_sum = dma_sum = 0;
         }
-        SYS_doVBlankProcess();
+        SYS_doVBlankProcessEx(IMMEDIATELY);     /* idle_spin ended at VBlank */
     }
 }

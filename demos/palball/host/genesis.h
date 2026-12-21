@@ -46,7 +46,7 @@ static int host_status(int flag) { static int n; return (n++ & 1) ? flag : 0; }
 #define BUTTON_B 0x10
 #define BUTTON_UP 0x01
 #define BUTTON_DOWN 0x02
-static u16 JOY_readJoypad(int j) { static int n; (void)j; return start_arm && ++n == 2 ? BUTTON_START : 0; }
+static u16 JOY_readJoypad(int j) { static int n; (void)j; n++; return (n & 1) == 0 && n <= 2 * start_arm ? BUTTON_START : 0; }
 static u8 rgb[224][320][3];
 static long frames_left = 600;
 static void put_px(int x, int y, u16 c)
@@ -68,6 +68,7 @@ static void draw_sprite(const VDPSprite *s)
             if (idx) put_px(s->x - 0x80 + x, s->y - 0x80 + y, cram[pal * 16 + idx]);
         }
 }
+enum { IMMEDIATELY, ON_VBLANK, ON_VBLANK_START };
 static void SYS_doVBlankProcess(void)
 {
     int order[80], n = 0, i, x, y;
@@ -79,4 +80,5 @@ static void SYS_doVBlankProcess(void)
     fwrite(rgb, 1, sizeof(rgb), stdout);
     if (--frames_left <= 0) exit(0);
 }
+static void SYS_doVBlankProcessEx(int when) { (void)when; SYS_doVBlankProcess(); }
 #endif

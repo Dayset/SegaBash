@@ -25,7 +25,7 @@
  * Rows, top to bottom: 60 Hz reference, plain 30 Hz, 30 Hz + 2 palettes,
  * plain 15 Hz, 15 Hz + 4 palettes, 15 Hz + 2 palettes.
  * Left/Right speed, A pause, B drop shadows (shadow/highlight mode), C step,
- * Start switches to the arm screen.
+ * Start moves on to the arm, hybrid and 7.5 Hz screens.
  */
 #include <genesis.h>
 #include "demo.h"
@@ -40,6 +40,7 @@
 #define T_SET_A (T_PACK4 + 2 * SPR_TILES)
 #define T_SET_B (T_SET_A + 2 * SPR_TILES)
 #define T_SHADOW (T_SET_B + 2 * SPR_TILES)  /* 4x1 tiles */
+#define T_SLOW (T_SHADOW + 4)              /* 7.5 Hz screen pack, 2 sprites */
 #define SPEED_MAX 8
 
 const u16 col[4] = {             /* backdrop, dark, mid, light */
@@ -255,6 +256,137 @@ static void ball_screen(void)
     }
 }
 
+/*
+ * 7.5 Hz screen: the game makes a new pose only every 8th frame.
+ *
+ *   60 Hz reference, true path every frame.
+ *   7.5 Hz plain: the sprite jumps once per pose.
+ *   7.5 Hz + 2 palettes, sprite every 2nd frame: one 2-palette pack per
+ *   pose holds the ball and the ball one frame step ahead. The sprite moves
+ *   two steps every 2nd frame and the palette shows the step between, so
+ *   8 positions come from one pack. The packs for every step of -8..8 px
+ *   are built once in RAM; a pose only queues one when the step changes.
+ *   7.5 Hz, sprite every frame: positions interpolated per frame with
+ *   plain tiles. The palette has nothing left to add for a rigid ball.
+ *
+ * Up/Down logic cost per pose, B which rows run, Left/Right speed,
+ * A pause, C step, Start back to the ball screen.
+ */
+static u32 slow_packs[17][2 * SPR_TILES * 8];   /* frame step -8..8 */
+static const u16 slow_cost[] = { 0, 20, 40, 80, 160 };
+
+static void slow_burn(u16 lines)
+{
+    u16 t0 = VDP_getAdjustedVCounter();
+    while ((u16)(VDP_getAdjustedVCounter() - t0 + 262) % 262 < lines) ;
+}
+
+static u16 slow_idle(void)
+{
+    u16 n = 0;
+    while (GET_VDP_STATUS(VDP_VBLANK_FLAG)) ;
+    while (!GET_VDP_STATUS(VDP_VBLANK_FLAG)) n++;
+    return n;
+}
+
+static void slow_hud(u16 ci, u16 mode, u16 idle, u16 dma)
+{
+    static const char *const name[] = { "ALL     ", "60 HZ   ", "7.5 HZ  " };
+    char buf[64];
+    sprintf(buf, "SPEED %u L/R  LOGIC %3u LINES U/D   ", speed, slow_cost[ci]);
+    VDP_drawText(buf, 0, 26);
+    sprintf(buf, "B %s IDLE %3u%%  DMA %4u B/F  ", name[mode], idle, dma);
+    VDP_drawText(buf, 0, 27);
+}
+
+static void slow_screen(void)
+{
+    u16 prev = BUTTON_START, i, cal, ci = 0, mode = 0, k;
+    u32 f = 0, idle_sum = 0, dma_sum = 0;
+    s16 p0 = 0, p8 = 0, D = 0, d = 0, loaded = 99;
+    bool paused = FALSE;
+
+    for (i = 0; i < 17; i++)
+    {
+        s16 h = (s16)i - 8, off[2];
+        off[0] = h < 0 ? -h : 0;
+        off[1] = h < 0 ? 0 : h;
+        build_pack(slow_packs[i], off, 2);
+    }
+    VDP_clearPlane(BG_A, TRUE);
+    VDP_drawText("60 HZ  TRUE PATH", 1, 0);
+    VDP_drawText("7.5 HZ  SPRITE JUMPS PER POSE", 1, 4);
+    VDP_drawText("7.5 HZ + 2 PAL, SPRITE EVERY 2ND FRAME", 1, 8);
+    VDP_drawText("7.5 HZ, SPRITE EVERY FRAME", 1, 12);
+    set_speed(speed);
+    SYS_doVBlankProcess();
+    cal = 1;
+    for (k = 0; k < 4; k++) { u16 c = slow_idle(); if (c > cal) cal = c; SYS_doVBlankProcessEx(IMMEDIATELY); }
+    p8 = pos(0);
+    slow_hud(ci, mode, 100, 0);
+
+    while (TRUE)
+    {
+        u16 joy = JOY_readJoypad(JOY_1), hit = joy & ~prev;
+        bool ref = mode != 2, slow = mode != 1;
+        prev = joy;
+        if (hit & BUTTON_START) { VDP_clearPlane(BG_A, TRUE); return; }
+        if (hit & BUTTON_A) paused = !paused;
+        if (hit & BUTTON_B) mode = mode == 2 ? 0 : mode + 1;
+        if ((hit & BUTTON_UP) && ci < 4) ci++;
+        if ((hit & BUTTON_DOWN) && ci > 0) ci--;
+        if ((hit & BUTTON_RIGHT) && speed < SPEED_MAX) set_speed(speed + 1);
+        if ((hit & BUTTON_LEFT) && speed > 1) set_speed(speed - 1);
+        if (hit & (BUTTON_B | BUTTON_UP | BUTTON_DOWN | BUTTON_LEFT | BUTTON_RIGHT))
+        {
+            f = 0;
+            p8 = pos(0);
+            slow_hud(ci, mode, 100, 0);
+        }
+
+        if (!paused || (hit & BUTTON_C))
+        {
+            VDPSprite *s = vdpSpriteCache;
+            s16 xa;
+            k = f & 7;
+            if (slow && k == 0)             /* 7.5 Hz pose */
+            {
+                p0 = p8;
+                p8 = pos(f + 8);
+                slow_burn(slow_cost[ci]);
+                D = p8 - p0;
+                d = (D >= 0 ? D + 4 : D - 4) / 8;       /* one frame step, rounded */
+                if (d > 8) d = 8;
+                if (d < -8) d = -8;
+                if (d != loaded)
+                {
+                    loaded = d;
+                    VDP_loadTileData(slow_packs[d + 8], T_SLOW, 2 * SPR_TILES, DMA_QUEUE);
+                    dma_sum += 2 * SPR_TILES * 32;
+                }
+            }
+            if (ref) slow_burn(slow_cost[ci]);
+            PAL_setColors(16, pal2[f & 1], 16, DMA_QUEUE);
+            xa = p0 + (s16)((k & ~1) * D) / 8 - (d < 0 ? -d : 0);
+            put(s++, pos(f), 0, T_PLAIN, PAL3, 1);
+            put(s++, p0, 1, T_PLAIN, PAL3, 2);
+            put(s++, xa, 2, T_SLOW, PAL1, 3);
+            put(s++, xa + 32, 2, T_SLOW + SPR_TILES, PAL1, 4);
+            put(s, p0 + (s16)(k * D) / 8, 3, T_PLAIN, PAL3, 0);
+            VDP_updateSprites(5, DMA_QUEUE);
+            dma_sum += 32 + 5 * 8;
+            f++;
+        }
+        idle_sum += slow_idle();
+        if ((f & 63) == 0 && !paused)
+        {
+            slow_hud(ci, mode, (u16)(idle_sum * 100 / ((u32)cal * 64)), (u16)(dma_sum / 64));
+            idle_sum = dma_sum = 0;
+        }
+        SYS_doVBlankProcessEx(IMMEDIATELY);     /* slow_idle ended at VBlank */
+    }
+}
+
 int main(bool hard)
 {
     u16 pal0[16] = { 0 }, pal3[16] = { 0 };
@@ -304,6 +436,7 @@ int main(bool hard)
         ball_screen();
         arm_screen();
         hybrid_screen();
+        slow_screen();
     }
     return 0;
 }

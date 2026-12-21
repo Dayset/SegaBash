@@ -32,7 +32,7 @@ at 30 Hz or 15 Hz, yet the ball steps every frame.
   over a flat background.
 
 Controls: Left/Right speed 1 to 8 px per frame, A pause, C step one frame,
-B drop shadows, Start moves on: ball screen, arm screen, hybrid screen.
+B drop shadows, Start moves on: ball, arm, hybrid and 7.5 Hz screens.
 The bottom line counts tile uploads for the three packed rows that rebuild
 tiles, and the worst scanlines of work (of 262) on update frames and on
 the frames between, over each 64 frames.
@@ -76,6 +76,31 @@ The flat packs come from a second ROM table, `src/packs1.h`, indexed by the
 ball's whole move over the group (-12..12 px per axis). B picks which arm
 runs; read the costs with one arm at a time, since with both, two expensive
 poses land in the same frame and overrun it.
+
+## 7.5 Hz screen
+
+The game makes a new pose only every 8th frame. Rows: the true path, the
+sprite jumping once per pose, a 2-palette pack holding the ball and the
+ball one frame step ahead with the sprite moving two steps every 2nd frame
+(8 positions from one pack), and the sprite moved every frame with plain
+tiles. The packs for every step of -8..8 px are built once in RAM, and a
+pose queues one only when the step changes. In the host check both 7.5 Hz
+rows land on the same pixel as the true path at speed 3.
+
+## Measured in BlastEm (CPU idle, one arm or row group at a time)
+
+| Logic per pose | 0 | 20 | 40 | 80 | 160 lines |
+| --- | --- | --- | --- | --- | --- |
+| Arm, 60 Hz | 99% | 95% | 86% | 68% | 33% |
+| Arm, 15 Hz packed | 94% | 91% | 89% | 85% | 77% |
+| Arm, 15 Hz lerp | 99% | 97% | 95% | 91% | 82% |
+| Adaptive (824 B/frame shaded, 464 flat) | 98% | 92% | 87% | 79% | 82% flat |
+| Layered (1224 B/frame with top, 464 without) | 91% | 88% | 85% | 83% | 82% top off |
+| Ball, 60 Hz | 99% | 93% | 84% | 67% | 31% |
+| Ball, 7.5 Hz rows | 99% | 98% | 97% | 95% | 90% |
+
+The idle meter counts spins from the end of each frame's work to the next
+VBlank, against frames with no work.
 
 Build with the game toolchain (`tools/setup-toolchain.sh`): `./build.sh`,
 output `out/rom.bin`.

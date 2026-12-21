@@ -12,5 +12,6 @@ int main(int argc, char **argv)
     if (argc > 1) frames_left = atol(argv[1]);
     if (argc > 2) speed = (s16)atoi(argv[2]);
     if (argc > 3) { start_arm = 1; rate = (u16)atoi(argv[3]); }
+    if (argc > 4) start_arm = atoi(argv[4]);   /* Start presses: 3 = 7.5 Hz screen */
     return demo_main(TRUE);
 }
