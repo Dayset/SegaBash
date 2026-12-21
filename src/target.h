@@ -1,43 +1,127 @@
 #ifndef SB_TARGET_H
 #define SB_TARGET_H
 #include "physics.h"
+#include "modes.h"
 
-/* A suspended training ball, then free flight. World axes match the
- * fighter. Keep Q16 positions and velocities between simulation ticks. */
+/* World coordinates and velocities are Q16. Prop dimensions are Q8 metres. */
+#define ROPE_X 183
+#define ROPE_Y 290
+#define ROPE_LENGTH 240
+#define FORCE_GOAL 500
+#define BOARD_X 128
+#define BOARD_Y 290
+#define BOARD_HALF 86
+#define BOARD_DEPTH 40
+#define BOARD_FORCE 250
+#define FOOTBALL_R 36
+#define NET_X 384
+#define NET_HALF 164
+#define NET_H 282
 #define TARGET_RADIUS 48 /* Q8, approximately 16 pixels at neutral zoom */
 typedef struct {
     fx pos[3], vel[3];
     uint16_t damage, hit_tick;
-    uint8_t touching;
+    fx start_x, start_y;
+    uint16_t result_tick;
+    uint8_t touching, mode, result;
 } sb_target;
 
 typedef struct {
     int16_t xyz[3];
-    uint16_t damage, hit_tick;
+    uint16_t damage, hit_tick, result_tick;
+    uint16_t result;
 } sb_target_key;
 
 static void target_reset(sb_target *t)
 {
-    sb_target start = {{183*256, 290*256, 0}, {0, 0, 0}, 0, 0, 0};
+    static const sb_target start = {.pos = {ROPE_X*256, ROPE_Y*256, 0}};
     *t = start;
+}
+
+static void target_start(sb_target *t, const sb_body *b, uint8_t mode)
+{
+    target_reset(t);
+    t->mode = mode;
+    t->start_x = b->points[SB_PELVIS].x;
+    t->start_y = b->points[SB_PELVIS].y;
+    if (mode == MODE_SOCCER) {
+        t->pos[0] = 100*256;
+        t->pos[1] = FOOTBALL_R*256;
+        t->pos[2] = -34*256;
+    }
+}
+
+static void resolve(sb_target *t, const sb_body *b, uint8_t result)
+{
+    t->result = result;
+    t->result_tick = (uint16_t)b->step_count;
+}
+
+/* A narrowed word at pos+1 traps on a 68000. Force the aligned long read. */
+static inline int16_t target_q8(fx pos)
+{
+#ifdef SGDK_GCC
+    __asm__("" : "+d"(pos));
+#endif
+    return (int16_t)(pos >> 8);
 }
 
 static void target_capture(sb_target_key *k, const sb_target *t)
 {
     int i;
-    for (i = 0; i < 3; ++i) {
-        /* Force a 32-bit load: (int16_t)(pos >> 8) straight from
-         * memory compiles to a word load at pos+1, an odd address
-         * that traps on the 68000. Same trap as hi16_of in
-         * physics.c, reintroduced here by the training ball. */
-        fx pos = t->pos[i];
-#ifdef SGDK_GCC
-        __asm__("" : "+d" (pos));
-#endif
-        k->xyz[i] = (int16_t)(pos >> 8);
-    }
+    for (i = 0; i < 3; ++i) k->xyz[i] = target_q8(t->pos[i]);
     k->damage = t->damage;
     k->hit_tick = t->hit_tick;
+    k->result = t->result;
+    k->result_tick = t->result_tick;
+}
+
+/* Project a free step back onto the hanging sphere, then remove radial
+ * velocity. Q12 offsets fit the products even at the launch speed cap. */
+static void tether(sb_target *t)
+{
+    static const fx pivot[] = {ROPE_X*256, (ROPE_Y+ROPE_LENGTH)*256, 0};
+    int32_t d[3], dot = 0, n = 0;
+    int i;
+    const int32_t r = ROPE_LENGTH*16;
+    for (i = 0; i < 3; i++) {
+        d[i] = (t->pos[i] - pivot[i]) / 16;
+        n += d[i]*d[i];
+    }
+    int32_t length = fx_sqrt(n >> 8) >> 4;
+    if (!length) return;
+    for (i = 0; i < 3; i++) {
+        d[i] = d[i]*r / length;
+        t->pos[i] = pivot[i] + d[i]*16;
+        dot += t->vel[i]*d[i];
+    }
+    dot /= r;
+    for (i = 0; i < 3; i++) t->vel[i] -= dot*d[i] / r;
+}
+
+/* A horizontal board breaks on a downward strike through its finite
+ * top face. Sample the actual crossing so a fast blow cannot skip it. */
+static int board_step(sb_target *t, const sb_body *b)
+{
+    static const uint8_t ends[] = {SB_R_HAND, SB_L_HAND, SB_R_FOOT, SB_L_FOOT};
+    const fx plane = (BOARD_Y+20)*256;
+    int best = 0;
+    for (int i = 0; i < 4; i++) {
+        const sb_point *p = &b->points[ends[i]];
+        if (p->py <= plane || p->y > plane) continue;
+        fx w = (p->py - plane)*256 / (p->py - p->y);
+        fx x = p->px + (p->x-p->px)*w/256 - BOARD_X*256;
+        fx z = p->pz + (p->z-p->pz)*w/256;
+        if (fx_abs(x) > BOARD_DEPTH*256 || fx_abs(z) > BOARD_HALF*256) continue;
+        int force = target_q8(p->py-p->y)*10;
+        if (force > best) best = force;
+    }
+    if (best) {
+        t->damage = best > 999 ? 999 : best;
+        t->hit_tick = (uint16_t)b->step_count;
+        if (best >= BOARD_FORCE) resolve(t, b, CLEARED);
+    }
+    return best != 0;
 }
 
 /* Sweep each landmark against the moving ball in relative Q8 space.
@@ -47,12 +131,29 @@ static int target_step(sb_target *t, const sb_body *b, uint8_t mass10)
 {
     int i, j, touching = 0, best = 0;
     int16_t strike[3] = {0,0,0};
-    const fx floor_y = TARGET_RADIUS * 256;
+    int soccer = t->mode == MODE_SOCCER;
+    int radius_ball = soccer ? FOOTBALL_R : TARGET_RADIUS;
+    const fx floor_y = radius_ball * 256;
+    if (t->mode == MODE_FREE || (t->result != ACTIVE && t->mode != MODE_ROPE)) return 0;
+    if (t->mode == MODE_PLANK) return board_step(t, b);
+    if (t->mode == MODE_JUMP || t->mode == MODE_STRIDE) {
+        const sb_point *p = &b->points[SB_PELVIS];
+        fx rise = p->y - t->start_y;
+        fx progress = t->mode == MODE_JUMP ? rise : p->x - t->start_x;
+        if (progress > t->damage * 256L) {
+            t->damage = target_q8(progress);
+            t->hit_tick = (uint16_t)b->step_count;
+        }
+        if (t->mode == MODE_STRIDE && rise > FX_ONE) resolve(t, b, MISSED);
+        else if (progress >= 5*FX_ONE) resolve(t, b, CLEARED);
+        return 0;
+    }
     if (t->damage) t->vel[1] += b->gravity_step;
     for (i = 0; i < SB_POINT_COUNT; ++i) {
         const sb_point *p = &b->points[i];
         int16_t d[3], v[3], rel[3];
-        int radius = TARGET_RADIUS + (i == SB_CHEST ? 44 : i == SB_HEAD ? 34 :
+        if (soccer && i != SB_R_FOOT && i != SB_L_FOOT) continue;
+        int radius = radius_ball + (i == SB_CHEST ? 44 : i == SB_HEAD ? 34 :
                      i == SB_LUMBAR ? 37 : i == SB_PELVIS ? 30 : 24);
         int32_t dot = 0, vv = 0, dist = 0, push = 0;
         int fraction;
@@ -61,7 +162,7 @@ static int target_step(sb_target *t, const sb_body *b, uint8_t mass10)
         for (j = 0; j < 3; ++j) {
             int32_t gap = (t->pos[j] - prev[j]) >> 8;
             int32_t delta = (now[j] - prev[j]) >> 8;
-            int32_t move = delta - (t->vel[j] >> 8);
+            int32_t move = delta - target_q8(t->vel[j]);
             /* Reject distant pairs before any multiply. Bound exceptional
              * teleports too, keeping the Q8 fraction in signed 32 bits. */
             if (move < -1024 || move > 1024 ||
@@ -99,8 +200,14 @@ static int target_step(sb_target *t, const sb_body *b, uint8_t mass10)
     if (best) {
         /* Impact score is independent of the mass slider. A unit striker
          * transfers normal speed scaled by 2/(1+mass), plus an arcade lift. */
-        t->hit_tick = (uint16_t)b->step_count;
-        t->damage = best > 333 ? 999 : best * 3;
+        int score = best * (t->mode == MODE_LEGACY ? 3 : t->mode == MODE_ROPE ? 20 : 10);
+        /* A weaker follow-up can still swing the pendulum without
+         * hiding the impact that cleared the challenge. */
+        if (t->mode != MODE_ROPE || score > t->damage) {
+            t->hit_tick = (uint16_t)b->step_count;
+            t->damage = score > 999 ? 999 : score;
+        }
+        if (t->mode == MODE_ROPE && !t->result && score >= FORCE_GOAL) resolve(t, b, CLEARED);
         if (best > 32) best = 32;
         for (j = 0; j < 3; ++j)
             strike[j] = (int16_t)((int32_t)strike[j] * best / 72);
@@ -116,11 +223,21 @@ static int target_step(sb_target *t, const sb_body *b, uint8_t mass10)
             t->pos[j] += t->vel[j];
             t->vel[j] -= t->vel[j] / 32;
         }
+        if (t->mode == MODE_ROPE) {
+            tether(t);
+            return best != 0;
+        }
         if (t->pos[1] <= floor_y) {
             t->pos[1] = floor_y;
             t->vel[1] = t->vel[1] < -1024 ? -t->vel[1]/3 : 0;
             t->vel[0] /= 2;
             t->vel[2] /= 2;
+        }
+        /* The whole ball must enter between the posts under the bar. */
+        if (soccer && t->pos[0] >= (NET_X + FOOTBALL_R)*256) {
+            int inside = fx_abs(t->pos[2]) <= (NET_HALF - FOOTBALL_R)*256 &&
+                         t->pos[1] <= (NET_H - FOOTBALL_R)*256;
+            resolve(t, b, inside ? CLEARED : MISSED);
         }
     }
     return best != 0;

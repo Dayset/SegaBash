@@ -102,14 +102,38 @@ static void test_run_steps(void)
     uint32_t hash[3];
     uint16_t steps, pos = 0, amount = 1, held;
     int bank, i;
-    /* Tap is exact, hold repeat accelerates and clamps at both ends. */
+    /* Ones to 10, tens after that, down reverses 20, 10, 9. */
     assert(run_amount_adjust(1, 1, 0, 500) == 2);
+    assert(run_amount_adjust(9, 1, 0, 500) == 10);
+    assert(run_amount_adjust(10, 1, 0, 500) == 20);
+    assert(run_amount_adjust(20, -1, 0, 500) == 10);
+    assert(run_amount_adjust(10, -1, 0, 500) == 9);
     assert(run_amount_adjust(1, -1, 0, 500) == 0);
+    assert(run_amount_adjust(490, 1, 0, 500) == 500);
+    assert(run_amount_adjust(495, 1, 0, 500) == 500);
     assert(run_amount_adjust(500, 1, 200, 500) == 500);
-    assert(run_amount_adjust(3, -1, 200, 500) == 0);
-    for (held = 16; held < 200 && amount < 500; held += 4)
+    assert(run_amount_adjust(3, -1, 200, 500) == 2);
+    /* Held repeats keep the same step size, only the rate rises. */
+    assert(run_amount_adjust(9, 1, 200, 500) == 10);
+    assert(run_amount_adjust(10, 1, 200, 500) == 20);
+    assert(run_repeat_wait(16) == 4);
+    assert(run_repeat_wait(46) == 2);
+    assert(run_repeat_wait(106) == 1);
+    for (held = 16; held < 400 && amount < 500; held += run_repeat_wait(held))
         amount = run_amount_adjust(amount, 1, held, 500);
-    assert(amount == 500 && held < 180);
+    assert(amount == 500 && held < 220);
+    /* Remaining counter follows chunk progress to completion. */
+    {
+        char text[32];
+        run_progress_text(text, 0, 500);
+        assert(!strcmp(text, "RUN 0/500 LEFT 500"));
+        run_progress_text(text, 135, 500);
+        assert(!strcmp(text, "RUN 135/500 LEFT 365"));
+        run_progress_text(text, 500, 500);
+        assert(!strcmp(text, "RUN DONE 500/500"));
+        run_progress_text(text, 501, 500);
+        assert(!strcmp(text, "RUN DONE 500/500"));
+    }
     /* Segments of 7, 500 and a normal turn replay step for step. */
     memset(&record, 0, sizeof record);
     record.power10 = 20; record.gravity10 = 10;
@@ -139,6 +163,19 @@ static void test_run_steps(void)
     ram[bank+SEQ_MASS] = 49;
     assert(!seq_read(bank, 0));
     ram[bank+SEQ_MASS] = 50;
+    assert(copy.mode == MODE_LEGACY);
+    for (int mode = MODE_ROPE; mode < MODE_COUNT; mode++) {
+        record.mode = mode;
+        assert(seq_save(&record));
+        bank = seq_latest();
+        assert(bank >= 0 && ram[bank+1] == 5 && seq_read(bank, &copy));
+        assert(copy.mode == mode && copy.mass10 == 50);
+        ram[bank+SEQ_MODE] = mode == MODE_ROPE ? MODE_SOCCER : MODE_ROPE;
+        assert(!seq_read(bank, 0));
+        ram[bank+SEQ_MODE] = mode;
+    }
+    record.mode = MODE_COUNT;
+    assert(!seq_save(&record));
     sb_body_init(&b);
     for (i = 0; i < 3; ++i) {
         uint16_t k;
