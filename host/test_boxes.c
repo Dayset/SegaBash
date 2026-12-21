@@ -524,6 +524,148 @@ static void target_hits(void)
     assert(target_step(&light, &body, 10) && light.vel[0] > 0);
 }
 
+static void challenge(sb_target *t, int mode)
+{
+    sb_boxes_init(&body, &motion);
+    motion.power10 = 20;
+    target_start(t, &body, mode);
+    assert(!t->result && !t->damage);
+}
+
+static void play(sb_target *t, int ticks)
+{
+    while (ticks--) {
+        sb_boxes_step(&body, &motion);
+        target_step(t, &body, 10);
+    }
+}
+
+static void challenges(void)
+{
+    sb_target t;
+    sb_target_key key;
+    challenge(&t, MODE_ROPE);
+    one(SB_J_R_ELBOW, SB_EXTEND);
+    play(&t, 5);
+    assert(t.damage > 0 && t.damage < FORCE_GOAL && t.result == ACTIVE);
+    challenge(&t, MODE_ROPE);
+    one(SB_J_ABS, SB_CONTRACT);
+    one(SB_J_R_PEC, SB_CONTRACT);
+    one(SB_J_R_ELBOW, SB_EXTEND);
+    play(&t, 5);
+    target_capture(&key, &t);
+    assert(key.damage == 500 && key.result == CLEARED && key.result_tick == 1);
+    for (int i = 0; i < 180; i++) {
+        play(&t, 1);
+        double x = at(t.pos[0])-ROPE_X/256., y = at(t.pos[1])-(ROPE_Y+ROPE_LENGTH)/256.;
+        double z = at(t.pos[2]);
+        assert(fabs(sqrt(x*x+y*y+z*z)-ROPE_LENGTH/256.) < .005);
+    }
+
+    assert(t.damage >= FORCE_GOAL && t.result == CLEARED && t.result_tick == 1);
+
+    /* A weak blow meets the plank but leaves it whole. A strong one
+     * outside its finite face must miss. */
+    challenge(&t, MODE_PLANK);
+    sb_point *hand = &body.points[SB_R_HAND];
+    hand->px = hand->x = BOARD_X*256;
+    hand->pz = hand->z = 0;
+    hand->py = (BOARD_Y+21)*256;
+    hand->y = (BOARD_Y+18)*256;
+    assert(target_step(&t, &body, 10) && t.result == ACTIVE && t.damage == 30);
+    hand->px = hand->x = (BOARD_X+BOARD_DEPTH+1)*256;
+    hand->y = (BOARD_Y-20)*256;
+    assert(!target_step(&t, &body, 10) && t.result == ACTIVE);
+    challenge(&t, MODE_PLANK);
+    play(&t, 10);
+    assert(t.result == ACTIVE);
+    one(SB_J_R_SHOULDER, SB_EXTEND);
+    play(&t, 5);
+    assert(t.result == CLEARED && t.damage >= BOARD_FORCE);
+
+    challenge(&t, MODE_SOCCER);
+    hand->px = t.pos[0] - 100*256;
+    hand->x = t.pos[0] + 100*256;
+    hand->py = hand->y = t.pos[1];
+    hand->pz = hand->z = t.pos[2];
+    assert(!target_step(&t, &body, 10) && t.damage == 0);
+    challenge(&t, MODE_SOCCER);
+    one(SB_J_R_HIP, SB_CONTRACT);
+    play(&t, 5);
+    assert(t.damage && !t.result);
+    play(&t, 20);
+    assert(t.result == CLEARED);
+    challenge(&t, MODE_SOCCER);
+    t.pos[0] = (NET_X + FOOTBALL_R)*256;
+    t.pos[2] = NET_HALF*256;
+    t.damage = 1;
+    play(&t, 1);
+    assert(t.result == MISSED);
+    challenge(&t, MODE_SOCCER);
+    t.pos[0] = (NET_X+FOOTBALL_R)*256;
+    t.pos[1] = NET_H*256;
+    t.damage = 1;
+    play(&t, 1);
+    assert(t.result == MISSED);
+
+    challenge(&t, MODE_JUMP);
+    body.gravity_step = -18;
+    for (int state = SB_CONTRACT; state <= SB_EXTEND; state++) {
+        one(SB_J_ABS, state);
+        for (int j = SB_J_R_HIP; j <= SB_J_R_ANKLE; j++) both(j, state);
+        play(&t, state == SB_CONTRACT ? 20 : 180);
+    }
+    assert(t.result == CLEARED && t.damage >= 5*256);
+
+    challenge(&t, MODE_STRIDE);
+    for (int i = 0; i < 20; i++) {
+        int state = i%2 ? SB_CONTRACT : SB_EXTEND;
+        one(SB_J_ABS, state);
+        both(SB_J_R_HIP, state);
+        both(SB_J_R_KNEE, SB_EXTEND);
+        both(SB_J_R_ANKLE, state);
+        play(&t, 10);
+    }
+    assert(t.result == CLEARED && t.damage >= 5*256);
+    challenge(&t, MODE_STRIDE);
+    body.points[SB_PELVIS].y += FX_ONE;
+    body.points[SB_PELVIS].z += 5*FX_ONE;
+    target_step(&t, &body, 10);
+    assert(t.result == ACTIVE && !t.damage);
+    body.points[SB_PELVIS].y++;
+    body.points[SB_PELVIS].x += 5*FX_ONE;
+    target_step(&t, &body, 10);
+    assert(t.result == MISSED);
+    challenge(&t, MODE_FREE);
+    one(SB_J_R_ELBOW, SB_EXTEND);
+    play(&t, 5);
+    assert(!t.damage && !t.result);
+}
+
+static void prediction(void)
+{
+    sb_body copy;
+    sb_box_motion state;
+    fx path[6][3], actual[3];
+    sb_boxes_init(&body, &motion);
+    one(SB_J_R_HIP, SB_CONTRACT);
+    one(SB_J_R_ELBOW, SB_EXTEND);
+    uint32_t before = sb_body_hash(&body);
+    for (int i = 0; i < 5; i++)
+        sb_boxes_forecast_step(&body, &motion, &copy, &state, path, i);
+    assert(before == sb_body_hash(&body) && !body.step_count);
+    for (int i = 0; i <= 5; i++) {
+        if (i) sb_boxes_step(&body, &motion);
+        sb_boxes_com(&body, &motion, actual);
+        for (int axis = 0; axis < 3; axis++) assert(actual[axis] == path[i][axis]);
+    }
+    assert(sb_body_hash(&body) == sb_body_hash(&copy));
+    for (int i = 0; i < SB_POINT_COUNT; ++i) {
+        const sb_point *a = &body.points[i], *b = &copy.points[i];
+        assert(a->x == b->x && a->y == b->y && a->z == b->z);
+    }
+}
+
 int main(void)
 {
     int j, state;
@@ -533,6 +675,9 @@ int main(void)
     run(600);
     assert(hash == sb_body_hash(&body));
     target_hits();
+    challenges();
+    prediction();
+    puts("Five challenges, free play and full-turn prediction passed");
     mass_centre();
     flight();
     stepping();

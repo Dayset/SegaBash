@@ -1,14 +1,59 @@
 # SegaBash
 
-A turn-based ragdoll fighting game for the Sega Genesis / Mega Drive,
-inspired by Toribash. Fighters are built entirely from sphere sprites,
-in the tradition of Ballz 3D (1994): no polygons, no rotation, depth
-is just a bigger or smaller pre-rendered ball.
+SegaBash is a turn-based ragdoll fighting game for the Sega Genesis /
+Mega Drive, inspired by Toribash. Choose a challenge, set the warrior’s
+joints, then watch the move play out under physics. The character uses
+shaded spheres for joints and pill-shaped sprites for the long bones and
+torso.
 
-You do not punch or kick directly. Time pauses, you set the state of
-each joint (contract, extend, hold, relax), then a fixed number of
-frames plays out under physics. Single-fighter sandbox for now:
-plan a move, watch it play out, plan the next.
+![A kick with the full-body preview for the following turn](docs/soccer-preview.png)
+
+## Start a challenge
+
+On the **first title row**, press **Left/Right** to choose a mode. Press
+**A** or **Start** to play. Select a joint with **Up/Down**. Tap **A** to
+contract it, **B** to extend it or **C** to toggle hold and relax.
+Tap **Start** for five simulation steps. Hold it and use Up/Down to
+choose an exact step count, then release to run.
+
+| Mode | Goal | Try this from guard at the default settings |
+| --- | --- | --- |
+| Rope Hit | Land one strike worth at least 500 force points. The ball swings on a fixed-length rope. | Extend Elbow R, contract ABS and Pec R, then tap Start. |
+| High Jump | Raise the hips 5 m above their starting height. This mode defaults to 10% gravity. | Contract ABS and both hips, knees and ankles for 20 steps. Extend all seven for another 98 steps. |
+| Advance | Travel 5 m along the starting forward axis without raising the hips more than 1 m above their starting height. | Keep both knees extended. Alternate 10 steps extending ABS, both hips and ankles with 10 steps contracting those five joints. Repeat until clear. |
+| Dojo | Break the plank with a downward hand or foot strike of at least 250 points. | Extend Shoulder R and tap Start. |
+| Soccer | Kick with either foot. The whole ball must cross the goal line between the posts and under the bar. | Contract Hip R and play five turns. |
+| Free Play | Practice without props or scoring. | Try the moves below or experiment with combo presets. |
+
+A score stays cleared until you undo the winning turn or start again.
+**Y** or **A+B+C** opens the menu. Use **Undo Turn** to retry a move,
+**New Sequence** to restart this challenge or **Main Menu** to switch modes.
+Finish & Play saves the mode, settings and commands. Older saves still load
+with their original free-flying training ball.
+
+### Read the next move
+
+Pause after an edit. A translucent cyan outline connects all 21 predicted
+landmarks at the end of the next five steps. A white cross marks the current
+center of mass. A gold track connects its predicted positions, with an arrow
+when the motion is large enough to see. **+COM NEXT (CM)** shows the signed
+displacement in centimeters along X (forward), Y (up) and Z (sideways).
+These axes stay fixed as the camera rotates. The outline disappears when the
+pose would stay unchanged. The Genesis simulates transparency with a dotted
+pattern. The forecast covers one normal turn and is hidden while
+choosing a longer run.
+
+The preview steps a private copy of the entire solver and includes support,
+gravity, momentum and simultaneous commands. It computes one step per idle
+input poll. It leaves the fighter, props, recording and undo history alone.
+
+The floor has half-meter ticks and meter crosses. Gold marks the origin.
+**D** is horizontal distance from guard in any direction. **H** is hip
+height above the floor. **BEST** tracks the jump rise or forward progress
+until the challenge ends. **FORCE** is an arcade impact score based on
+closing speed. Rope Hit keeps the strongest strike. The mass setting
+changes ball launch speed. Props do
+not apply recoil to the warrior.
 
 ## Physics
 
@@ -44,7 +89,8 @@ so a blocked movement can end short of its target.
 
 Select POWER, GRAVITY or MASS on the title screen and tap or hold Left/Right.
 All three range from 10% to 500% in 10 percentage point steps. A adds one
-step and B subtracts one. Defaults are 200% power, 100% gravity and 100% mass.
+step and B subtracts one. Defaults are 200% power, 100% mass and 100% gravity
+except in High Jump, which remembers its own gravity setting.
 Power scales drive and hold torque. Joint speed ramps up by 25% from
 100% to 200% power and stays capped above that to protect collision
 checks. Floor friction and air drag are unchanged. Play Final restores
@@ -81,31 +127,12 @@ five steps.
 | | 4 | Contract both HIPS and KNEES |
 
 Run `make -C host test` for the box solver and the older point solver.
-A sequence saved with an earlier ROM plays out differently here, because
-the save holds commands, not poses.
+Saves record commands. Changes to the physics solver can affect older replays.
 
 ## Warrior and sequence controls
 
-The current fighter draws 27 shaded balls. All 21 landmarks remain,
-with one midpoint on each forearm, thigh and shin. The selection ring,
-eyes, shadow and training ball bring the maximum to 31 sprites. The older captures
-below show the earlier artwork.
-
-The floor uses half-metre ticks and metre crosses. Gold marks the world
-origin. D measures horizontal displacement of the pelvis from guard.
-H measures pelvis height above the floor, including in replay.
-
-The gold target waits in front of the hands. From a fresh guard, tap B
-on the starting right elbow, then tap Start. The strike releases the ball.
-It flies under the selected gravity, bounces and slows on the ground.
-DMG shows the last strike's closing speed as an arcade score. The strongest
-contact counts once until separation. MASS changes launch speed for a
-given strike. The training ball applies no recoil to the warrior.
-
-Choose **Main Menu** at the bottom of the A+B+C or Y menu to change
-settings. This drops unsaved steps and keeps the last saved final.
-Use Undo Turn to repeat a strike from the previous position. Finish & Play
-records the mass setting. Older saves use 100% mass.
+The camera follows the warrior at screen center. During high jumps the
+floor can leave the frame. The joint panel stays on the left.
 
 - Tap or hold Up/Down to navigate all 18 joints in order, wrapping at
   the ends. B+Up jumps to UPPER (ABS, shoulders and elbows), B+Down to
@@ -113,7 +140,8 @@ records the mass setting. Older saves use 100% mass.
   wrists, glutes and ankles).
 - Release A to contract, B to extend or C to toggle hold/relax. Left/Right
   rotates the view. A+Up/Down tilts it during planning. Mode/Z or
-  Start+Left/Right cycles views. X applies the debug translation.
+  Start+Left/Right cycles views. X applies a debug translation in Free Play
+  and legacy training only.
 - **Combo presets** apply several joint commands together. Hold C and tap
   Down to start a draft in a free slot. If full, the selected slot is used.
   Release C and edit joints. C+Right saves to SRAM. C+Up applies the
@@ -163,21 +191,52 @@ records the mass setting. Older saves use 100% mass.
 The title loops through three recorded acrobatic moves, including a
 double backward rotation. At 60 Hz the loop lasts 12 seconds. Sixteen-bit
 Q8 coordinates occupy 23,058 bytes in ROM. Each display frame interpolates
-two poses. The solver runs for gameplay, a saved final's initial cache
-rebuild and explicit benchmarks. STATS starts those benchmarks on demand.
+two poses. The solver runs for gameplay, forecasts, the initial
+cache rebuild of a saved final and explicit benchmarks. STATS starts those benchmarks on demand.
 
 To regenerate the title data after a physics change, run
 `make -C host bake_attract` and redirect `host/bake_attract` to
 `src/attract_poses.h`. The host generator runs each take once.
 
-A host rendering comparison used all 720 display ticks with yaw advancing
-two units per tick. Drawing the six forearm, thigh and shin segments with
-the current dotted line renderer over the floor added 20.1 tiles on
-average. With affected tilemap rows the extra transfer averaged 1,047
-bytes per frame. Dropping six sprite entries saves 48 bytes. These are
-transfer counts, not measured console FPS. The six sprites remain.
-With bones off the floor is reused whenever its projection and centre
-cell match.
+### Warrior proportions and graphics budget
+
+![Front view of the warrior in guard](docs/warrior-front.png)
+
+The projection puts joint centers 10% farther apart at equal zoom. Props
+and the floor use the same projection. Bone lengths, collision checks and
+all measurements in meters stay in physics coordinates. Automatic framing
+can zoom out for a wide pose.
+
+The 21 joints and landmarks use a copper and ceramic palette with a red
+torso and black visor. Nine capsules connect the limbs and trunk. The
+renderer picks from three lengths, seven angles and their reflections.
+It skips a capsule when its ends overlap too closely. Optional BONES
+adds thin lines below the sprites.
+
+Run `python3 -B tools/check_sizes.py` to compare the reference T-pose
+with the neutral guard. It reads the first baked pose, sprite diameters
+and capsule widths. The reference is approximately 198 pixels tall.
+Measurements are percentages of standing height at neutral zoom and
+depth. The two spans are measured center to center.
+
+| Measurement | Reference estimate | Previous fighter | Current fighter |
+| --- | ---: | ---: | ---: |
+| Head diameter | 17.2% | 15.1% | 17.1% |
+| Shoulder diameter | 11.1% | 11.1% | 11.2% |
+| Knee diameter | 7.6% | 10.5% | 8.3% |
+| Shin width | 8.1% | 11.1% | 8.3% |
+| Shoulder span | 25.8% | 24.1% | 23.9% |
+| Hip span | 15.2% | 14.4% | 14.3% |
+
+Across these six dimensions the mean absolute difference fell from
+about 1.8 to 0.6 percentage points. The largest remaining gap is shoulder
+span. The measurements leave out differences in pose, color and
+shading. Sprite rounding and viewing angle also affect the result.
+
+The generated graphics use 1,070 tiles, including 159 for capsules.
+After the dynamic layers, backdrop and system tiles, 81 tiles remain
+before the font. Rebuild the art and release ROM with `sh tools/build.sh`.
+Run `make -C host test` to check the goals, forecast, physics and saves.
 
 ### Live turn playback
 
@@ -193,9 +252,10 @@ sounds play at the corresponding endpoints. A missed refresh stretches
 the move. The ten samples take about 167 ms at 60 Hz or 200 ms at 50 Hz
 if all deadlines are met, plus the initial calculation time.
 
-Each table has room for 31 eight-byte entries. The ten tables, framing
-data and six fighter and target poses occupy 3,496 bytes in the host layout and share storage
-with the full replay backup. The sprite artwork stays in VRAM. The floor
+Each table has room for 34 eight-byte entries including the selection
+ring, visor, target and shadow. The tables, framing data and six fighter
+and target poses share storage with the full replay backup.
+The sprite artwork stays in VRAM. The floor
 and HUD still update during playback. Turning the camera switches the
 rest of that move to drawing from the saved poses. Moving cameras and
 skeleton lines use that path from the start. Neither path advances physics.
