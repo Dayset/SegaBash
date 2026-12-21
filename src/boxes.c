@@ -91,11 +91,11 @@ static const uint16_t parts[SB_JOINT_COUNT] = {
  * slowly than one swinging a free limb. */
 typedef struct { I min, max, guard, rate, torque; } Range;
 static const Range range[SB_JOINT_COUNT] = {
-    {-45,50,0,5,50}, {-28,110,0,5,300},
+    {-45,50,0,5,50}, {-28,110,0,8,300}, /* abs base rate 8 */
 #define ARM {-48,110,12,8,130}, {-60,180,19,12,130}, {0,150,79,16,80}, {-60,70,10,10,20}
     ARM, ARM,
 #undef ARM
-#define LEG {-25,75,0,6,200}, {-40,120,5,10,450}, {0,150,11,16,450}, {-50,30,6,11,300}
+#define LEG {-25,75,0,8,200}, /* glute rate 8, torque tier 200 unchanged */ {-40,120,5,10,450}, {0,150,11,16,450}, {-50,30,6,11,300}
     LEG, LEG
 #undef LEG
 };
@@ -685,17 +685,24 @@ static I goal(int j,int state)
 }
 /* Next speed of a driven or held joint, limited by its torque. Gravity
  * helps or hinders. spent is the share of the torque used, Q8. */
-static I motor(int power10,int j,int state,I angle,I speed,L torque,L inertia,I *spent)
+static I motor(int power10,int abs10,int j,int state,I angle,I speed,L torque,L inertia,I *spent)
 {
     I cap=range[j].rate*BOX_DEG;
     /* Keep the verified 1x and 2x speed caps. Above 2x only
      * increase torque so a single step cannot skip joint contacts. */
     if(power10>10) cap+=mul(cap,power10<20?power10-10:10)/40;
+    /* ABS setting: torque scales in full below, speed cap scales
+     * halfway (x3 setting doubles the cap) so one step still
+     * cannot skip joint contacts. Abs only, both directions. */
+    if(j==SB_J_ABS && abs10>10) cap=(I)mul(cap,(I)(10+abs10))/20;
     I want=state==SB_HOLD?0:clamp(goal(j,state)-angle,-cap,cap);
     I gap=want-speed, most;
     L power, net;
     /* Scale torque before converting to the solver fixed point. */
     power=(mul(range[j].torque,1065)*power10/10)*128;
+    /* Divide first: power*30 overflows int32 at high settings.
+     * x1 skips this so default behaviour is bit exact. */
+    if(j==SB_J_ABS && abs10>10) power=power/10*abs10;
     if(state==SB_HOLD) power*=2;
     net=power+(gap<0?-torque:torque);
     if(net<power>>3) net=power>>3;
@@ -926,7 +933,7 @@ static int overload(const sb_body *b,const sb_box_motion *m,const Pose *p,const 
     }
     if(!boxes) return 0;
     /* Torques here are 1/512 of those from strain(). */
-#define LIMIT(k) mul(b->joints[k].state==SB_HOLD?range[k].torque*2:range[k].torque,266)*m->power10/10
+#define LIMIT(k) (mul(b->joints[k].state==SB_HOLD?range[k].torque*2:range[k].torque,266)*m->power10/10*((k)==SB_J_ABS?(m->abs10?m->abs10:10):10)/10)
     for(k=0;k<SB_JOINT_COUNT;k++) {
         L limit, need, t=0;
         V a, g;
@@ -1018,6 +1025,7 @@ void sb_boxes_init(sb_body *b,sb_box_motion *m)
     sb_body_init(b);
     *m=zero;
     m->power10=10;
+    m->abs10=10;
     m->turn[0]=1L<<30;
     for(i=0;i<SB_JOINT_COUNT;i++) {
         m->angle[i]=range[i].guard*BOX_DEG;
@@ -1110,7 +1118,7 @@ void sb_boxes_step(sb_body *b,sb_box_motion *m)
             m->jam[i]--; m->speed[i]=0; continue;
         } else {
             I slow=speed+(i==SB_J_R_KNEE || i==SB_J_L_KNEE ? 40 : 20);
-            speed=motor(m->power10,i,state,at,speed,torque,inertia,&spent[i]);
+            speed=motor(m->power10,m->abs10,i,state,at,speed,torque,inertia,&spent[i]);
             if(crouch && speed>slow && (parts[i] & 0xfc00)) speed=slow;
         }
         m->angle[i]=clamp(at+speed,range[i].min*BOX_DEG,range[i].max*BOX_DEG);
@@ -1297,7 +1305,7 @@ int sb_boxes_preview_frames(const sb_body *b,const sb_box_motion *m,int j,
     strain(fit(m->angle),weight(m,row,b->gravity_step),j,&torque,&inertia);
     speed=m->speed[j];
     for(i=0;i<5;i++) {
-        speed=motor(m->power10,j,state,angle[j],speed,torque,inertia,&used);
+        speed=motor(m->power10,m->abs10,j,state,angle[j],speed,torque,inertia,&used);
         angle[j]=clamp(angle[j]+speed,range[j].min*BOX_DEG,range[j].max*BOX_DEG);
         for(f=0;f<3;f++) if(at[f]==i+1) shown[f]=angle[j];
     }

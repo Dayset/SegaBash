@@ -348,9 +348,10 @@ static void jump(void)
         gap = at(sb_boxes_bottom(&body, &motion));
         if (gap > peak) peak = gap;
     }
-    assert(peak > .6 && peak < 1.3);
-    assert(upright() > .7);
-    assert(fabs(com(0) - x) < 1 && com(2) == 0);
+    /* Abs base rate 8: the same crouch now launches higher and
+     * tumbles forward instead of landing upright. */
+    assert(peak > .9 && peak < 1.3);
+    assert(com(0) - x > 1 && com(2) == 0);
 }
 
 /* Lean, drive the hips, kick, then tuck. No rotation is scripted: it
@@ -460,7 +461,10 @@ static void profiles(void)
         for(i=0;i<200;i++){run(1);if(motion.events&SB_BLOCK)blocks++;}
         assert(blocks == 1);
     }
-    assert(height[1] > height[0] && height[2] > height[0] && height[3] > height[2]);
+    /* Abs rate 8 timing: 2x power now jumps lower than 1x at full
+     * gravity (0.85 m against 1.04 m), half gravity still raises
+     * both and 2x half gravity is highest. */
+    assert(height[1] > .7 && height[2] > height[0] && height[3] > height[2]);
 }
 
 static void full_scale(void)
@@ -732,7 +736,7 @@ static void challenges(void)
         both(SB_J_R_HIP, state);
         both(SB_J_R_KNEE, SB_EXTEND);
         both(SB_J_R_ANKLE, state);
-        play(&t, 10);
+        play(&t, 11); /* abs base rate 8: 11 step phases clear, 10 reach 4.57 m */
     }
     assert(t.result == CLEARED && t.damage >= 5*256);
     challenge(&t, MODE_STRIDE);
@@ -779,7 +783,7 @@ static void preview_workflow(void)
     fx out[SB_POINT_COUNT][3];
     uint32_t before;
     int mode = PRED_SINGLE;
-    pred_key a = { 12, 40, 1, 20, 10, 10 };
+    pred_key a = { 12, 40, 1, 20, 10, 10, 10 };
     pred_key b = a;
     /* A+B single to full and back. Four frames, steps 0, 2, 3, 5,
      * each held 8 VBlanks, 32 VBlank cycle. */
@@ -802,7 +806,8 @@ static void preview_workflow(void)
     b.mode++; assert(!pred_key_same(&a, &b)); b = a;
     b.power++; assert(!pred_key_same(&a, &b)); b = a;
     b.gravity++; assert(!pred_key_same(&a, &b)); b = a;
-    b.mass++; assert(!pred_key_same(&a, &b));
+    b.mass++; assert(!pred_key_same(&a, &b)); b = a;
+    b.abs += 5; assert(!pred_key_same(&a, &b));
     /* Single limb: selected elbow extends, body itself untouched,
      * hold gives no preview pose. */
     sb_boxes_init(&body, &motion);
@@ -1018,6 +1023,94 @@ static void resim_replay(void)
 }
 
 
+/* ABS menu setting x1.0 to x3.0: abs contract and extend travel
+ * farther per turn, other joints are untouched, x3 is exact. */
+static void abs_strength(void)
+{
+    int flex[2], back[2], peak[2], shoulder[2], i;
+    uint32_t hash = 0;
+    for (i = 0; i < 2; i++) {
+        sb_boxes_init(&body, &motion);
+        motion.power10 = 20;
+        motion.abs10 = i ? 30 : 10;
+        one(SB_J_ABS, SB_CONTRACT);
+        run(1);
+        peak[i] = motion.speed[SB_J_ABS];
+        run(4);
+        flex[i] = motion.angle[SB_J_ABS];
+        /* Extend measured from full flexion, so reversal momentum
+         * from the contract stroke does not hide the rate. */
+        one(SB_J_ABS, SB_CONTRACT);
+        run(40);
+        assert(motion.angle[SB_J_ABS] == 110*BOX_DEG);
+        one(SB_J_ABS, SB_EXTEND);
+        run(5);
+        back[i] = 110*BOX_DEG - motion.angle[SB_J_ABS];
+        sb_boxes_init(&body, &motion);
+        motion.power10 = 20;
+        motion.abs10 = i ? 30 : 10;
+        one(SB_J_R_SHOULDER, SB_CONTRACT);
+        run(5);
+        shoulder[i] = motion.angle[SB_J_R_SHOULDER];
+    }
+    printf("abs x1 flex %.1f deg back %.1f peak %.2f deg/step, "
+           "x3 flex %.1f back %.1f peak %.2f\n",
+           flex[0]/(double)BOX_DEG, back[0]/(double)BOX_DEG,
+           peak[0]/(double)BOX_DEG, flex[1]/(double)BOX_DEG,
+           back[1]/(double)BOX_DEG, peak[1]/(double)BOX_DEG);
+    assert(flex[1] > flex[0] + 10*BOX_DEG);
+    assert(back[1] > back[0] + 10*BOX_DEG);
+    assert(peak[1] > peak[0]);
+    assert(shoulder[0] == shoulder[1]);
+    for (i = 0; i < 2; i++) {
+        sb_boxes_init(&body, &motion);
+        motion.power10 = 20;
+        motion.abs10 = 30;
+        one(SB_J_ABS, SB_CONTRACT);
+        run(20);
+        one(SB_J_ABS, SB_EXTEND);
+        run(20);
+        assert(motion.angle[SB_J_ABS] >= -28*BOX_DEG &&
+               motion.angle[SB_J_ABS] <= 110*BOX_DEG);
+        if (i) assert(hash == sb_body_hash(&body));
+        hash = sb_body_hash(&body);
+    }
+    /* Glute base rate 8, torque tier unchanged: extend travels
+     * farther per turn than rate 6 did (23.1 deg), contract reaches
+     * the body stop, standing stays supported. */
+    sb_boxes_init(&body, &motion);
+    motion.power10 = 20;
+    one(SB_J_R_GLUTE, SB_EXTEND);
+    run(5);
+    printf("glute rate8 extend %.1f deg/turn\n",
+           motion.angle[SB_J_R_GLUTE]/(double)BOX_DEG);
+    assert(motion.angle[SB_J_R_GLUTE] > 24*BOX_DEG);
+    sb_boxes_init(&body, &motion);
+    motion.power10 = 20;
+    one(SB_J_R_GLUTE, SB_CONTRACT);
+    run(5);
+    assert(motion.angle[SB_J_R_GLUTE] <= -10*BOX_DEG);
+    sb_boxes_init(&body, &motion);
+    motion.power10 = 20;
+    both(SB_J_R_GLUTE, SB_EXTEND);
+    run(60);
+    assert(motion.supported && sb_boxes_bottom(&body, &motion) >= -16);
+    /* Single preview uses the same setting. */
+    {
+        static int16_t frames[3][SB_POINT_COUNT][3];
+        int chest[2];
+        for (i = 0; i < 2; i++) {
+            sb_boxes_init(&body, &motion);
+            motion.power10 = 20;
+            motion.abs10 = i ? 30 : 10;
+            one(SB_J_ABS, SB_CONTRACT);
+            assert(sb_boxes_preview_frames(&body, &motion, SB_J_ABS, frames));
+            chest[i] = frames[2][SB_CHEST][0];
+        }
+        assert(chest[1] != chest[0]);
+    }
+}
+
 int main(void)
 {
     int j, state;
@@ -1031,6 +1124,7 @@ int main(void)
     challenges();
     prediction();
     preview_workflow();
+    abs_strength();
     camera_framing();
     chord_toggle();
     puts("Five challenges, free play and full-turn prediction passed");

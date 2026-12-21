@@ -26,7 +26,7 @@ choose an exact step count, then release to run.
 | Training | Hit the free training ball. Older saves load in this mode. | Extend Elbow R and tap Start. |
 | Rope Hit | Land one strike worth at least 500 force points. The ball hangs on an elastic rope. A really strong hit stretches it past three times rest length and sends the ball metres away, still attached. | Extend Elbow R, contract ABS and Pec R, then tap Start. |
 | High Jump | Raise the hips 5 m above their starting height. This mode defaults to 10% gravity. | Contract ABS and both hips, knees and ankles for 20 steps. Extend all seven for another 98 steps. |
-| Advance | Travel 5 m along the starting forward axis without raising the hips more than 1 m above their starting height. | Keep both knees extended. Alternate 10 steps extending ABS, both hips and ankles with 10 steps contracting those five joints. Repeat until clear. |
+| Advance | Travel 5 m along the starting forward axis without raising the hips more than 1 m above their starting height. | Keep both knees extended. Alternate 11 steps extending ABS, both hips and ankles with 11 steps contracting those five joints. Repeat until clear. |
 | Dojo | Break the plank with a downward hand or foot strike of at least 250 points. | Extend Shoulder R and tap Start. |
 | Soccer | Kick with either foot. The whole ball must cross the goal line between the posts and under the bar. | Contract Hip R and play five turns. |
 | Free Play | Practice without props or scoring. | Try the moves below or experiment with combo presets. |
@@ -112,7 +112,7 @@ Relaxing every joint lets the warrior collapse and settle, then sleep
 until a command changes. Arms and legs stop on contact with the body,
 so a blocked movement can end short of its target.
 
-### Power, gravity, target mass and audio
+### Power, gravity, target mass, abs strength and audio
 
 Select POWER, GRAVITY or MASS on the title screen and tap or hold Left/Right.
 All three range from 10% to 500% in 10 percentage point steps. A adds one
@@ -122,6 +122,17 @@ Power scales drive and hold torque. Joint speed ramps up by 25% from
 100% to 200% power and stays capped above that to protect collision
 checks. Floor friction and air drag are unchanged. Play Final restores
 the recorded settings, including older saves with the original toggles.
+
+ABS X on the title screen sets abs strength from X1.0 (default) to X3.0
+in half steps, Left/Right to adjust. It scales only the abs motor, in
+both contract and extend: torque in full, angular rate cap halfway, so
+X3.0 doubles the abs speed cap. Abs and glute base rates are both
+8 degrees per tick, glute torque tier unchanged. At 200% power one
+5 step turn flexes 31.5 degrees at X1.0 and 77.6 degrees at X3.0, and
+extends back from full flexion 24.0 degrees against 76.6 degrees.
+The setting is recorded with the sequence, older saves play back at
+X1.0. The recorded 999-force recipe (Rope Hit, 200% power, 400%
+gravity) now hits for 2300 at X1.0 with the faster base rates.
 
 Up/Down previews the blocked-limb smack. Confirm previews the landing
 thump. The two XGM samples use 5,632 bytes of signed 8-bit mono PCM at
@@ -146,7 +157,7 @@ five steps.
 | | 3 | Hold GLUTE L |
 | | 1 | Contract HIP R, extend ANKLE R and HIP L |
 | | | Hold everything |
-| Jump, about 0.7 m | 4 | Contract ABS, both HIPS, KNEES and ANKLES |
+| Jump, about 1.0 m, tumbles forward | 4 | Contract ABS, both HIPS, KNEES and ANKLES |
 | | | Extend all of them |
 | Flip | 3 | Contract ABS, both KNEES and ANKLES |
 | | 2 | Extend both HIPS |
@@ -181,7 +192,7 @@ Saves record commands. Changes to the physics solver can affect older replays.
 | C+Down, C+Right, C+Up, C+Left | Combo preset draft, save, apply, load for editing. |
 | Replay A or Start | Toggle REPLAY NORMAL / REPLAY SLOW. HUD shows the speed and measured fps. |
 | Replay Left/Right, B+D-pad | Rotate replay camera. B, Y or A+B+C opens replay menu. |
-| Title Up/Down, Left/Right | Title menu, mode and POWER / GRAVITY / MASS settings. A or Start plays. |
+| Title Up/Down, Left/Right | Title menu, mode and POWER / GRAVITY / MASS / ABS X settings. A or Start plays. |
 
 Auto framing keeps the warrior, his floor shadow and the floor ticks
 in frame, including during high jumps, so jump height reads against

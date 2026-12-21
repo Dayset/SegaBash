@@ -160,7 +160,7 @@ static u16 worst_scanline;     /* single fighter worst */
 static u16 sprite_count;       /* sprites in last draw */
 static bool in_playback;
 static sb_sequence sequence;
-static u8 power10 = 20, gravity10 = 10, mass10 = 10;
+static u8 power10 = 20, gravity10 = 10, mass10 = 10, abs10 = 10;
 static u8 mode = MODE_ROPE, normal_gravity = 10, jump_gravity = 1;
 static const char *const modes[MODE_COUNT] = {
     "TRAINING", "ROPE HIT", "HIGH JUMP", "ADVANCE", "DOJO", "SOCCER", "FREE PLAY"
@@ -341,7 +341,7 @@ static fx centers[TURN_STEPS+1][3];
 static bool single_valid, single_moves;
 static u16 single_sel, single_count;
 static u32 single_step;
-static u8 single_state, single_power, single_gravity, single_mode;
+static u8 single_state, single_power, single_gravity, single_mode, single_abs;
 /* Predicted collision markers, see collide.h. Fresh contacts
  * accumulate over the forecast steps and are snapshotted per
  * preview frame, so a red X appears on the first frame whose step
@@ -369,6 +369,7 @@ static void reset_body(void)
     target_start(&ball, &body, mode);
     target_capture(&ball_view, &ball);
     motion.power10 = power10;
+    motion.abs10 = abs10;
     body.gravity_step = -(fx)((178 * gravity10 + 5) / 10);
 }
 
@@ -1195,6 +1196,7 @@ static void preview_pose(u16 sel, bool idle)
         key.power = power10;
         key.gravity = gravity10;
         key.mass = mass10;
+        key.abs = abs10;
         if (!pred_key_same(&key, &prediction_key))
         {
             prediction_key = key;
@@ -1240,7 +1242,7 @@ static void preview_pose(u16 sel, bool idle)
         single_count != sequence.count || single_step != body.step_count ||
         single_state != body.joints[sel].state ||
         single_power != power10 || single_gravity != gravity10 ||
-        single_mode != mode)
+        single_mode != mode || single_abs != abs10)
     {
         u16 slot;
         single_valid = TRUE;
@@ -1251,6 +1253,7 @@ static void preview_pose(u16 sel, bool idle)
         single_power = power10;
         single_gravity = gravity10;
         single_mode = mode;
+        single_abs = abs10;
         single_moves = sb_boxes_preview_frames(&body, &motion, sel,
                                                single_frames);
         hit_baseline();
@@ -2164,12 +2167,13 @@ static void draw_sequence_menu(void)
                      choice == 0 && !at_end ? "SAVE FINAL AND PLAY" : "");
 }
 
-#define MENU_ITEMS (saved ? 8 : 7)
+#define MENU_ITEMS (saved ? 9 : 8)
 static u16 menu_sel;
 static void draw_menu(void)
 {
-    static const char *item[8] = { "", "STATS", "BONES", "FREE CAM",
-                                   "POWER ", "GRAVITY ", "MASS ", "PLAY FINAL" };
+    static const char *item[9] = { "", "STATS", "BONES", "FREE CAM",
+                                   "POWER ", "GRAVITY ", "MASS ", "ABS X",
+                                   "PLAY FINAL" };
     static char buf[20] __attribute__((aligned(2)));
     u16 i;
     for (i = 0; i < MENU_ITEMS; i++)
@@ -2181,6 +2185,12 @@ static void draw_menu(void)
             p = put_u(p, 10 * (i == 4 ? power10 : i == 5 ? gravity10 : mass10));
             *p++ = '%';
         }
+        if (i == 7)
+        {
+            *p++ = (char)('0' + abs10 / 10);
+            *p++ = '.';
+            *p++ = (char)('0' + abs10 % 10);
+        }
         if (i > 0 && i < 4)
         {
             while (p < buf + 10) *p++ = ' ';
@@ -2188,7 +2198,7 @@ static void draw_menu(void)
         }
         *p = 0;
         VDP_setTextPalette(i == menu_sel ? PAL1 : PAL0);
-        VDP_drawTextFill(buf, 27, 18 + i, 13);
+        VDP_drawTextFill(buf, 27, 17 + i, 13);
     }
     VDP_setTextPalette(PAL0);
     if (!debug_hud)
@@ -2198,6 +2208,7 @@ static void draw_menu(void)
         VDP_setTextPalette(PAL0);
         VDP_drawTextFill(!menu_sel ? "LEFT/RIGHT MODE     A / START PLAY" :
                          menu_sel >= 4 && menu_sel <= 6 ? "LEFT/RIGHT  -/+10%" :
+                         menu_sel == 7 ? "LEFT/RIGHT  ABS X1.0 TO X3.0" :
                          "A SELECT     START PLAY", 1, 27, 38);
     }
 }
@@ -2611,7 +2622,7 @@ int main(bool hardReset)
             sound(SB_BLOCK);
             draw_menu();
         }
-        if (title && (menu_sel >= 4 && menu_sel <= 6))
+        if (title && (menu_sel >= 4 && menu_sel <= 7))
         {
             u16 lr = pad & (BUTTON_LEFT | BUTTON_RIGHT);
             u16 change = pressed & (BUTTON_LEFT | BUTTON_RIGHT | BUTTON_A | BUTTON_B);
@@ -2620,8 +2631,16 @@ int main(bool hardReset)
             else if (!change) change = lr;
             if (change)
             {
-                u8 *setting = menu_sel == 4 ? &power10 : menu_sel == 5 ? &gravity10 : &mass10;
-                *setting = adjust10(*setting + (change & (BUTTON_LEFT | BUTTON_B) ? -1 : 1));
+                if (menu_sel == 7)
+                {
+                    int v = abs10 + (change & (BUTTON_LEFT | BUTTON_B) ? -5 : 5);
+                    abs10 = (u8)(v < 10 ? 10 : v > 30 ? 30 : v);
+                }
+                else
+                {
+                    u8 *setting = menu_sel == 4 ? &power10 : menu_sel == 5 ? &gravity10 : &mass10;
+                    *setting = adjust10(*setting + (change & (BUTTON_LEFT | BUTTON_B) ? -1 : 1));
+                }
                 adjust_wait = pressed & lr ? 14 : 4;
                 if (pressed & lr) sound(SB_BLOCK);
                 draw_menu();
@@ -2667,7 +2686,7 @@ int main(bool hardReset)
             draw_hud_line(1, sel, turn);
         }
         else if ((pad & (BUTTON_LEFT | BUTTON_RIGHT)) &&
-                 !(title && (!menu_sel || (menu_sel >= 4 && menu_sel <= 6))) &&
+                 !(title && (!menu_sel || (menu_sel >= 4 && menu_sel <= 7))) &&
                  !group && !combo && !sequence_menu && !(pad & BUTTON_START))
         {
             s16 v = (pressed & (BUTTON_LEFT | BUTTON_RIGHT)) ? 16 : 3 * dt;
@@ -2703,10 +2722,10 @@ int main(bool hardReset)
         if (title)
         {
             if ((pressed & BUTTON_START) ||
-                ((menu_sel == 0 || menu_sel == 7) && (pressed & BUTTON_A)))
+                ((menu_sel == 0 || (saved && menu_sel == 8)) && (pressed & BUTTON_A)))
             {
                 restart = TRUE;
-                watch = menu_sel == 7;
+                watch = saved && menu_sel == 8;
             }
         }
         else if (sequence_menu)
@@ -2873,6 +2892,7 @@ int main(bool hardReset)
                     power10 = sequence.power10;
                     gravity10 = sequence.gravity10;
                     mass10 = sequence.mass10;
+                    abs10 = sequence.abs10 ? sequence.abs10 : 10;
                 }
                 else
                 {
@@ -2880,6 +2900,7 @@ int main(bool hardReset)
                     sequence.power10 = power10;
                     sequence.gravity10 = gravity10;
                     sequence.mass10 = mass10;
+                    sequence.abs10 = abs10;
                 }
                 editing = FALSE;
                 reset_body();

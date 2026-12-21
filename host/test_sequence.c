@@ -174,7 +174,7 @@ static void test_run_steps(void)
     assert(seq_save(&record));
     bank = seq_latest();
     assert(bank >= 0 && ram[bank+1] == 3 && seq_read(bank, &copy));
-    assert(copy.mass10 == 10);
+    assert(copy.mass10 == 10 && copy.abs10 == 10);
     record.mass10 = 50;
     assert(seq_save(&record));
     bank = seq_latest();
@@ -196,6 +196,19 @@ static void test_run_steps(void)
     }
     record.mode = MODE_COUNT;
     assert(!seq_save(&record));
+    /* ABS strength saves as version 6, old saves read back x1.0. */
+    record.mode = MODE_ROPE;
+    record.abs10 = 30;
+    assert(seq_save(&record));
+    bank = seq_latest();
+    assert(bank >= 0 && ram[bank+1] == 6 && seq_read(bank, &copy));
+    assert(copy.abs10 == 30 && copy.mode == MODE_ROPE && copy.mass10 == 50);
+    ram[bank+SEQ_ABS] = 25;
+    assert(!seq_read(bank, 0));
+    ram[bank+SEQ_ABS] = 30;
+    record.abs10 = 31;
+    assert(!seq_save(&record));
+    record.abs10 = 10;
     sb_body_init(&b);
     for (i = 0; i < 3; ++i) {
         uint16_t k;

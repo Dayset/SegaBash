@@ -55,14 +55,15 @@ static int pred_frame_slot(int step)
 typedef struct {
     uint16_t count;      /* recorded commands, edits append here */
     uint32_t step;       /* simulated steps in the live body */
-    uint8_t mode, power, gravity, mass;
+    uint8_t mode, power, gravity, mass, abs;
 } pred_key;
 
 static int pred_key_same(const pred_key *a, const pred_key *b)
 {
     return a->count == b->count && a->step == b->step &&
            a->mode == b->mode && a->power == b->power &&
-           a->gravity == b->gravity && a->mass == b->mass;
+           a->gravity == b->gravity && a->mass == b->mass &&
+           a->abs == b->abs;
 }
 
 #endif
