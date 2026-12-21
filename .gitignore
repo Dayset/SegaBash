@@ -12,3 +12,4 @@ build/
 
 # SGDK copies boot code here at build time
 src/boot/
+demos/palball/src/packs.h

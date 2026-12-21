@@ -1,3 +1,5 @@
+#ifndef HOST_GENESIS_H
+#define HOST_GENESIS_H
 /* Host stand-in for the few SGDK calls the demo uses. It keeps VRAM,
  * CRAM and the sprite table in memory and draws each VBlank to a PPM
  * frame on stdout, so the demo's own code can be checked without a
@@ -18,6 +20,12 @@ enum { PAL0, PAL1, PAL2, PAL3 };
 enum { CPU, DMA, DMA_QUEUE };
 enum { JOY_1 };
 #define BUTTON_A 0x40
+#define BUTTON_START 0x80
+enum { BG_A, BG_B };
+static void VDP_clearPlane(int p, int w) { (void)p; (void)w; }
+static void VDP_setHilightShadow(int v) { (void)v; }
+static void VDP_fillTileMapRect(int p, u16 t, u16 x, u16 y, u16 w, u16 h) { (void)p; (void)t; (void)x; (void)y; (void)w; (void)h; }
+static int start_arm;
 #define BUTTON_C 0x20
 #define BUTTON_LEFT 0x04
 #define BUTTON_RIGHT 0x08
@@ -31,8 +39,14 @@ static void PAL_setPalette(u16 p, const u16 *c, int tm) { PAL_setColors(p * 16, 
 static void VDP_setBackgroundColor(u16 i) { bg_color = i; }
 static void VDP_updateSprites(u16 n, int tm) { (void)n; (void)tm; }
 static void VDP_drawText(const char *s, u16 x, u16 y) { (void)s; (void)x; (void)y; }
-static u16 VDP_getAdjustedVCounter(void) { return 0; }
-static u16 JOY_readJoypad(int j) { (void)j; return 0; }
+static u16 VDP_getAdjustedVCounter(void) { static u16 v; return v++ % 262; }
+static int host_status(int flag) { static int n; return (n++ & 1) ? flag : 0; }
+#define GET_VDP_STATUS(f) host_status(f)
+#define VDP_VBLANK_FLAG 8
+#define BUTTON_B 0x10
+#define BUTTON_UP 0x01
+#define BUTTON_DOWN 0x02
+static u16 JOY_readJoypad(int j) { static int n; (void)j; return start_arm && ++n == 2 ? BUTTON_START : 0; }
 static u8 rgb[224][320][3];
 static long frames_left = 600;
 static void put_px(int x, int y, u16 c)
@@ -65,3 +79,4 @@ static void SYS_doVBlankProcess(void)
     fwrite(rgb, 1, sizeof(rgb), stdout);
     if (--frames_left <= 0) exit(0);
 }
+#endif

@@ -31,10 +31,33 @@ at 30 Hz or 15 Hz, yet the ball steps every frame.
   palette entries are painted the backdrop colour. The trick hides only
   over a flat background.
 
-Controls: Left/Right speed 1 to 8 px per frame, A pause, C step one frame.
+Controls: Left/Right speed 1 to 8 px per frame, A pause, C step one frame,
+B drop shadows, Start switches between the ball and arm screens.
 The bottom line counts tile uploads for the three packed rows that rebuild
 tiles, and the worst scanlines of work (of 262) on update frames and on
 the frames between, over each 64 frames.
+
+## Drop shadows (B on the ball screen)
+
+B turns on shadow/highlight mode and puts a shadow-operator sprite (palette 3
+colour 15, a 24x6 ellipse) under each ball. Plane B is filled with empty
+high-priority tiles so the rest of the screen is not darkened. The mode
+itself costs no CPU, tiles or colours beyond palette 3 entries 14 and 15;
+each shadow is one more sprite on its lines. Under the packed balls the
+shadow is cut off where the other frame's pixels paint the backdrop colour.
+
+## Arm screen
+
+A two-joint arm of 5 balls, three times: true pose at 60 Hz, 15 Hz with
+2-palette packs, and 15 Hz with sprite positions interpolated each frame.
+Both 15 Hz arms see the same two poses per update. The packs come from a
+ROM table (`tools/gen_packs.py`, every step of -8..8 px per axis), so the CPU
+builds no tiles; building them in C took about 115 scanlines per update.
+Up/Down adds a stand-in for game logic per pose (0 to 160 scanlines of
+busy wait), B picks which arms run, and the HUD shows CPU idle time.
+
+Where packed balls overlap, the backdrop-coloured pixels of one ball cover
+up to 32 pixels of its neighbours per frame.
 
 Build with the game toolchain (`tools/setup-toolchain.sh`): `./build.sh`,
 output `out/rom.bin`.

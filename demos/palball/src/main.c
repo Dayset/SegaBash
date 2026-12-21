@@ -24,9 +24,11 @@
  *
  * Rows, top to bottom: 60 Hz reference, plain 30 Hz, 30 Hz + 2 palettes,
  * plain 15 Hz, 15 Hz + 4 palettes, 15 Hz + 2 palettes.
- * Left/Right speed, A pause, C step.
+ * Left/Right speed, A pause, B drop shadows (shadow/highlight mode), C step,
+ * Start switches to the arm screen.
  */
 #include <genesis.h>
+#include "demo.h"
 
 #define BALL 24                 /* ball diameter, px */
 #define BUF_W 64                /* packed image: two 32x24 sprites */
@@ -37,9 +39,10 @@
 #define T_PACK4 (T_PACK2 + 2 * SPR_TILES)
 #define T_SET_A (T_PACK4 + 2 * SPR_TILES)
 #define T_SET_B (T_SET_A + 2 * SPR_TILES)
+#define T_SHADOW (T_SET_B + 2 * SPR_TILES)  /* 4x1 tiles */
 #define SPEED_MAX 8
 
-static const u16 col[4] = {             /* backdrop, dark, mid, light */
+const u16 col[4] = {             /* backdrop, dark, mid, light */
     RGB24_TO_VDPCOLOR(0x102040), RGB24_TO_VDPCOLOR(0x802000),
     RGB24_TO_VDPCOLOR(0xE06020), RGB24_TO_VDPCOLOR(0xFFC080)
 };
@@ -50,13 +53,16 @@ static u32 plain_tiles[SPR_TILES * 8];
 static u32 pack2_tiles[2 * SPR_TILES * 8];
 static u32 pack4_tiles[2 * SPR_TILES * 8];
 static u32 seta_tiles[2 * SPR_TILES * 8], setb_tiles[2 * SPR_TILES * 8];
-static u16 pal2[2][16], pal4[4][16];
+u16 pal2[2][16];
+static u16 pal4[4][16];
 
 static s16 speed = 3, steps;
 static u32 frame;
 static s16 ld2[2], ld4[4], lda[2], ldb[2]; /* offsets in the loaded tiles */
 static s16 x2, x4, xa, xb;              /* packed sprite positions */
 static u16 up2, up4, upab;              /* tile uploads since start */
+static bool shadows;                    /* B: drop shadows on/off */
+static u32 shadow_tiles[4 * 8];
 static u16 busy_upd, busy_mid;          /* worst scanlines of work: update */
                                         /* frames (even) and frames between */
 
@@ -163,34 +169,12 @@ static void hud(void)
     VDP_drawText(buf, 0, 27);
 }
 
-int main(bool hard)
+static void ball_screen(void)
 {
-    u16 pal0[16] = { 0 }, pal3[16] = { 0 };
-    u16 i, k, prev = 0;
+    u16 prev = BUTTON_START, i;
     bool paused = FALSE;
-    (void)hard;
 
-    for (i = 0; i < 16; i++)
-    {
-        pal2[0][i] = col[i & 3];
-        pal2[1][i] = col[i >> 2];
-        for (k = 0; k < 4; k++) pal4[k][i] = (i >> k) & 1 ? col[2] : col[0];
-    }
-    for (i = 0; i < 4; i++) pal3[i] = col[i];
-    pal0[0] = col[0];
-    pal0[15] = RGB24_TO_VDPCOLOR(0xFFFFFF);
-    PAL_setPalette(PAL0, pal0, DMA);
-    PAL_setPalette(PAL1, pal2[0], DMA);
-    PAL_setPalette(PAL2, pal4[0], DMA);
-    PAL_setPalette(PAL3, pal3, DMA);
-    VDP_setBackgroundColor(0);
-
-    make_ball();
-    memset(pix, 0, sizeof(pix));
-    for (i = 0; i < BALL; i++) memcpy(pix[i], ball[i], BALL);
-    pix_to_tiles(plain_tiles, 1);
-    VDP_loadTileData(plain_tiles, T_PLAIN, SPR_TILES, DMA);
-
+    VDP_clearPlane(BG_A, TRUE);
     VDP_drawText("60 HZ  SPRITE MOVES EVERY FRAME", 1, 0);
     VDP_drawText("30 HZ  SPRITE MOVES EVERY 2ND FRAME", 1, 4);
     VDP_drawText("30 HZ + 2 PALETTES, 4 COLOURS", 1, 8);
@@ -206,7 +190,9 @@ int main(bool hard)
         u16 joy = JOY_readJoypad(JOY_1), hit = joy & ~prev;
         VDPSprite *s = vdpSpriteCache;
         prev = joy;
+        if (hit & BUTTON_START) return;
         if (hit & BUTTON_A) paused = !paused;
+        if (hit & BUTTON_B) { shadows = !shadows; VDP_setHilightShadow(shadows); }
         if ((hit & BUTTON_RIGHT) && speed < SPEED_MAX) { set_speed(speed + 1); hud(); }
         if ((hit & BUTTON_LEFT) && speed > 1) { set_speed(speed - 1); hud(); }
 
@@ -236,7 +222,27 @@ int main(bool hard)
                 put(s++, x, 5, t, PAL1, 8);
                 put(s, x + 32, 5, t + SPR_TILES, PAL1, 0);
             }
-            VDP_updateSprites(9, DMA_QUEUE);
+            if (shadows)
+            {   /* Shadow operator sprites under each ball, at its shown
+                 * position, after the balls in the list so they draw below. */
+                s16 sx[6];
+                sx[0] = pos(frame);
+                sx[1] = pos(frame & ~1UL);
+                sx[2] = x2 + ld2[k2];
+                sx[3] = pos(frame & ~3UL);
+                sx[4] = x4 + ld4[k4];
+                sx[5] = k4 < 2 ? xa + lda[k4] : xb + ldb[k4 - 2];
+                for (i = 0; i < 6; i++)
+                {
+                    s->size_link = (s->size_link & 0xFF00) | (9 + i);
+                    s++;
+                    s->y = (i * 4 + 1) * 8 + 19 + 0x80;
+                    s->size_link = SPRITE_SIZE(4, 1) << 8;
+                    s->attribut = TILE_ATTR_FULL(PAL3, FALSE, FALSE, FALSE, T_SHADOW);
+                    s->x = sx[i] + 4 + 0x80;
+                }
+            }
+            VDP_updateSprites(shadows ? 15 : 9, DMA_QUEUE);
             frame++;
         }
         /* Work time up to here, HUD text excluded; worst of each 64 frames. */
@@ -247,6 +253,57 @@ int main(bool hard)
             if ((frame & 63) == 0) { hud(); busy_upd = busy_mid = 0; }
         }
         SYS_doVBlankProcess();
+    }
+}
+
+int main(bool hard)
+{
+    u16 pal0[16] = { 0 }, pal3[16] = { 0 };
+    u16 i, k;
+    (void)hard;
+
+    for (i = 0; i < 16; i++)
+    {
+        pal2[0][i] = col[i & 3];
+        pal2[1][i] = col[i >> 2];
+        for (k = 0; k < 4; k++) pal4[k][i] = (i >> k) & 1 ? col[2] : col[0];
+    }
+    for (i = 0; i < 4; i++) pal3[i] = col[i];
+    pal3[15] = RGB24_TO_VDPCOLOR(0x080810);  /* shadow operator in S/H mode */
+    /* 24x6 ellipse of colour 15 in a 32x8 sprite: the drop shadow. */
+    for (i = 0; i < 4 * 8; i++)
+    {
+        u16 c, x0 = (i >> 3) * 8, y = i & 7;
+        u32 v = 0;
+        for (c = 0; c < 8; c++)
+        {
+            s16 X = 2 * (x0 + c) + 1 - 24, Y = 2 * y + 1 - 6;
+            v = v << 4 | (y < 6 && X * X * 9 + Y * Y * 144 <= 144 * 36 ? 15 : 0);
+        }
+        shadow_tiles[i] = v;
+    }
+    VDP_loadTileData(shadow_tiles, T_SHADOW, 4, DMA);
+    /* High-priority empty tiles on plane B keep the screen unshadowed in
+     * S/H mode; only the shadow sprites darken. */
+    VDP_fillTileMapRect(BG_B, TILE_ATTR_FULL(PAL0, TRUE, FALSE, FALSE, 0), 0, 0, 64, 32);
+    pal0[0] = col[0];
+    pal0[15] = RGB24_TO_VDPCOLOR(0xFFFFFF);
+    PAL_setPalette(PAL0, pal0, DMA);
+    PAL_setPalette(PAL1, pal2[0], DMA);
+    PAL_setPalette(PAL2, pal4[0], DMA);
+    PAL_setPalette(PAL3, pal3, DMA);
+    VDP_setBackgroundColor(0);
+
+    make_ball();
+    memset(pix, 0, sizeof(pix));
+    for (i = 0; i < BALL; i++) memcpy(pix[i], ball[i], BALL);
+    pix_to_tiles(plain_tiles, 1);
+    VDP_loadTileData(plain_tiles, T_PLAIN, SPR_TILES, DMA);
+
+    while (TRUE)
+    {
+        ball_screen();
+        arm_screen();
     }
     return 0;
 }
