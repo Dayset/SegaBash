@@ -14,3 +14,4 @@ build/
 src/boot/
 demos/palball/src/packs.h
 demos/palball/src/packs1.h
+demos/palball/src/boot/
