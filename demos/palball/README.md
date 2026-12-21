@@ -13,11 +13,17 @@ at 30 Hz or 15 Hz, yet the ball steps every frame.
 | 30 Hz + 2 palettes | every 2nd frame | one 16-colour palette line (32 bytes) |
 | 15 Hz | every 4th frame | none between updates |
 | 15 Hz + 4 palettes | every 4th frame | one 16-colour palette line (32 bytes) |
+| 15 Hz + 2 palettes | every 4th frame, two tile sets | one palette line, one prebuilt sprite switch on frame 2 |
 
 - **2 palettes:** index = A + 4 x B, three shades per position. Palette A
   maps index i to colour i & 3, palette B to i >> 2.
 - **4 palettes:** bit k of the index means "ball here in frame k", so each
   frame has one flat colour plus the backdrop.
+- **15 Hz, 2 palettes:** frames 0-1 and 2-3 are two packed tile sets in
+  the 2-palette layout, both built at the 15 Hz update. The palette flips
+  every frame and the sprite entry points at the second set on frame 2,
+  so the ball gets 4 positions per update with 4 colours. Using one tile
+  set alone would give only 2 positions per update, which looks like 30 Hz.
 - **Tile uploads:** the packed tiles depend only on the shape of the next
   2 or 4 steps. With constant speed they are rebuilt only when the ball
   turns: 8 uploads per 10 s at 3 px/frame for each packed row.
@@ -26,6 +32,9 @@ at 30 Hz or 15 Hz, yet the ball steps every frame.
   over a flat background.
 
 Controls: Left/Right speed 1 to 8 px per frame, A pause, C step one frame.
+The bottom line counts tile uploads for the three packed rows that rebuild
+tiles, and the worst scanlines of work (of 262) on update frames and on
+the frames between, over each 64 frames.
 
 Build with the game toolchain (`tools/setup-toolchain.sh`): `./build.sh`,
 output `out/rom.bin`.
@@ -33,7 +42,8 @@ output `out/rom.bin`.
 `host/` builds the same `src/main.c` against a small stand-in for the SGDK
 calls and writes each VBlank as a PPM frame, for checking without the
 toolchain. It is not an emulator. With it, both packed rows match the
-60 Hz reference pixel for pixel over 600 frames at speeds 1, 3 and 8.
+60 Hz reference pixel for pixel over 600 frames at speeds 1, 3 and 8
+(silhouette only for the 2-colour row).
 
     cc -I host -o /tmp/preview host/preview.c
     /tmp/preview 600 3 | ffmpeg -f image2pipe -framerate 60 -c:v ppm -i - preview.mp4

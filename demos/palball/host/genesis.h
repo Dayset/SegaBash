@@ -31,6 +31,7 @@ static void PAL_setPalette(u16 p, const u16 *c, int tm) { PAL_setColors(p * 16, 
 static void VDP_setBackgroundColor(u16 i) { bg_color = i; }
 static void VDP_updateSprites(u16 n, int tm) { (void)n; (void)tm; }
 static void VDP_drawText(const char *s, u16 x, u16 y) { (void)s; (void)x; (void)y; }
+static u16 VDP_getAdjustedVCounter(void) { return 0; }
 static u16 JOY_readJoypad(int j) { (void)j; return 0; }
 static u8 rgb[224][320][3];
 static long frames_left = 600;

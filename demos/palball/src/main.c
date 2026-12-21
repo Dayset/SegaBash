@@ -16,8 +16,15 @@
  * sprite, so those entries are painted the backdrop colour. The trick is
  * invisible only over a flat background.
  *
+ *   15 Hz, 2 palettes: two packed tile sets, frames 0-1 and 2-3, both
+ *                         built at the 15 Hz update. The palette flips
+ *                         every frame and the sprite entry switches to
+ *                         the second set on frame 2: 4 positions per
+ *                         update with 4 colours.
+ *
  * Rows, top to bottom: 60 Hz reference, plain 30 Hz, 30 Hz + 2 palettes,
- * plain 15 Hz, 15 Hz + 4 palettes. Left/Right speed, A pause, C step.
+ * plain 15 Hz, 15 Hz + 4 palettes, 15 Hz + 2 palettes.
+ * Left/Right speed, A pause, C step.
  */
 #include <genesis.h>
 
@@ -28,6 +35,8 @@
 #define T_PLAIN TILE_USER_INDEX
 #define T_PACK2 (T_PLAIN + SPR_TILES)
 #define T_PACK4 (T_PACK2 + 2 * SPR_TILES)
+#define T_SET_A (T_PACK4 + 2 * SPR_TILES)
+#define T_SET_B (T_SET_A + 2 * SPR_TILES)
 #define SPEED_MAX 8
 
 static const u16 col[4] = {             /* backdrop, dark, mid, light */
@@ -40,13 +49,16 @@ static u8 pix[BUF_H][BUF_W];
 static u32 plain_tiles[SPR_TILES * 8];
 static u32 pack2_tiles[2 * SPR_TILES * 8];
 static u32 pack4_tiles[2 * SPR_TILES * 8];
+static u32 seta_tiles[2 * SPR_TILES * 8], setb_tiles[2 * SPR_TILES * 8];
 static u16 pal2[2][16], pal4[4][16];
 
 static s16 speed = 3, steps;
 static u32 frame;
-static s16 ld2[2], ld4[4];              /* offsets in the loaded tiles */
-static s16 x2, x4;                      /* packed sprite positions */
-static u16 up2, up4;                    /* tile uploads since start */
+static s16 ld2[2], ld4[4], lda[2], ldb[2]; /* offsets in the loaded tiles */
+static s16 x2, x4, xa, xb;              /* packed sprite positions */
+static u16 up2, up4, upab;              /* tile uploads since start */
+static u16 busy_upd, busy_mid;          /* worst scanlines of work: update */
+                                        /* frames (even) and frames between */
 
 static void make_ball(void)
 {
@@ -99,7 +111,7 @@ static void set_speed(s16 v)
     speed = v;
     steps = (320 - BUF_W - 16) / v;
     frame = 0;
-    ld2[0] = ld4[0] = -1;
+    ld2[0] = ld4[0] = lda[0] = ldb[0] = -1;
 }
 
 static s16 pos(u32 f)
@@ -135,7 +147,7 @@ static s16 group(u32 f, u16 n, s16 *ld, u32 *tiles, u16 vram, u16 *ups)
 
 static void put(VDPSprite *s, s16 x, s16 row, u16 tile, u16 pal, u8 link)
 {
-    s->y = (row + 1) * 8 + 0x80;
+    s->y = (row * 4 + 1) * 8 + 0x80;
     s->size_link = SPRITE_SIZE(4, 3) << 8 | link;
     s->attribut = TILE_ATTR_FULL(pal, TRUE, FALSE, FALSE, tile);
     s->x = x + 0x80;
@@ -143,10 +155,11 @@ static void put(VDPSprite *s, s16 x, s16 row, u16 tile, u16 pal, u8 link)
 
 static void hud(void)
 {
-    char buf[41];
+    char buf[64];
     sprintf(buf, "SPEED %u PX/FRAME   L/R  A PAUSE  C STEP", speed);
     VDP_drawText(buf, 0, 26);
-    sprintf(buf, "TILE UPLOADS  2 PAL %5u  4 PAL %5u", up2, up4);
+    sprintf(buf, "UPLOADS %3u %3u %3u  LINES %2u UPD %2u MID",
+            up2, up4, upab, busy_upd, busy_mid);
     VDP_drawText(buf, 0, 27);
 }
 
@@ -179,15 +192,17 @@ int main(bool hard)
     VDP_loadTileData(plain_tiles, T_PLAIN, SPR_TILES, DMA);
 
     VDP_drawText("60 HZ  SPRITE MOVES EVERY FRAME", 1, 0);
-    VDP_drawText("30 HZ  SPRITE MOVES EVERY 2ND FRAME", 1, 5);
-    VDP_drawText("30 HZ + 2 PALETTES, 4 COLOURS", 1, 10);
-    VDP_drawText("15 HZ  SPRITE MOVES EVERY 4TH FRAME", 1, 15);
-    VDP_drawText("15 HZ + 4 PALETTES, 2 COLOURS", 1, 20);
+    VDP_drawText("30 HZ  SPRITE MOVES EVERY 2ND FRAME", 1, 4);
+    VDP_drawText("30 HZ + 2 PALETTES, 4 COLOURS", 1, 8);
+    VDP_drawText("15 HZ  SPRITE MOVES EVERY 4TH FRAME", 1, 12);
+    VDP_drawText("15 HZ + 4 PALETTES, 2 COLOURS", 1, 16);
+    VDP_drawText("15 HZ + 2 PALETTES, 4 COLOURS", 1, 20);
     set_speed(speed);
     hud();
 
     while (TRUE)
     {
+        u16 t0 = VDP_getAdjustedVCounter();
         u16 joy = JOY_readJoypad(JOY_1), hit = joy & ~prev;
         VDPSprite *s = vdpSpriteCache;
         prev = joy;
@@ -202,20 +217,34 @@ int main(bool hard)
             if (k4 == 0)
             {
                 x4 = group(frame, 4, ld4, pack4_tiles, T_PACK4, &up4);
-                hud();
+                xa = group(frame, 2, lda, seta_tiles, T_SET_A, &upab);
+                xb = group(frame + 2, 2, ldb, setb_tiles, T_SET_B, &upab);
             }
             PAL_setColors(16, pal2[k2], 16, DMA_QUEUE);
             PAL_setColors(32, pal4[k4], 16, DMA_QUEUE);
 
             put(s++, pos(frame), 0, T_PLAIN, PAL3, 1);
-            put(s++, pos(frame & ~1UL), 5, T_PLAIN, PAL3, 2);
-            put(s++, x2, 10, T_PACK2, PAL1, 3);
-            put(s++, x2 + 32, 10, T_PACK2 + SPR_TILES, PAL1, 4);
-            put(s++, pos(frame & ~3UL), 15, T_PLAIN, PAL3, 5);
-            put(s++, x4, 20, T_PACK4, PAL2, 6);
-            put(s, x4 + 32, 20, T_PACK4 + SPR_TILES, PAL2, 0);
-            VDP_updateSprites(7, DMA_QUEUE);
+            put(s++, pos(frame & ~1UL), 1, T_PLAIN, PAL3, 2);
+            put(s++, x2, 2, T_PACK2, PAL1, 3);
+            put(s++, x2 + 32, 2, T_PACK2 + SPR_TILES, PAL1, 4);
+            put(s++, pos(frame & ~3UL), 3, T_PLAIN, PAL3, 5);
+            put(s++, x4, 4, T_PACK4, PAL2, 6);
+            put(s++, x4 + 32, 4, T_PACK4 + SPR_TILES, PAL2, 7);
+            {   /* both sets were built at the 15 Hz update */
+                s16 x = k4 < 2 ? xa : xb;
+                u16 t = k4 < 2 ? T_SET_A : T_SET_B;
+                put(s++, x, 5, t, PAL1, 8);
+                put(s, x + 32, 5, t + SPR_TILES, PAL1, 0);
+            }
+            VDP_updateSprites(9, DMA_QUEUE);
             frame++;
+        }
+        /* Work time up to here, HUD text excluded; worst of each 64 frames. */
+        {
+            u16 busy = (VDP_getAdjustedVCounter() - t0 + 262) % 262;
+            u16 *worst = frame & 1 ? &busy_upd : &busy_mid;
+            if (busy > *worst) *worst = busy;
+            if ((frame & 63) == 0) { hud(); busy_upd = busy_mid = 0; }
         }
         SYS_doVBlankProcess();
     }
