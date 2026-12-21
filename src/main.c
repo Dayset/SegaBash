@@ -397,7 +397,9 @@ static inline s32 m16(s16 a, s16 b)
 }
 
 #include "replay.h"
+#include "resim.h"
 static sb_replay movie;
+static sb_resim resim;
 static sb_target_key track[REPLAY_INTERVALS + 1];
 
 static void reset_movie(void)
@@ -2974,6 +2976,8 @@ int main(bool hardReset)
             scratch.backup = body;
             bench_motion = motion;
             reset_body();
+            if (replay_slow)
+                resim_init(&resim, &sequence, &body, &ball);
             preparing = FALSE;
             replaying = in_playback = TRUE;
             pv_show = FALSE;
@@ -2990,7 +2994,10 @@ int main(bool hardReset)
             cue_pos = 0;
             replay_pos = 0;
             replay_seg_end = 0;
-            turn = 0;
+            turn = replay_slow ? resim.turn : 0;
+            replay_dirty = replay_slow ? resim.dirty : 0;
+            resim.dirty = 0;
+            replay_hud_stage = 1;
             movie_start = vtimer;
         }
 
@@ -3010,14 +3017,48 @@ int main(bool hardReset)
                 (pad & abc) != abc)
             {
                 replay_slow = !replay_slow;
+                if (replay_slow)
+                {
+                    /* Exact Slow re-simulates from the start.
+                     * Fast-forwarding the solver to the current
+                     * tick would pause for seconds on a long run,
+                     * and decimated keys are what cut limb range. */
+                    replay_clock = 0;
+                    cue_pos = 0;
+                    reset_body();
+                    resim_init(&resim, &sequence, &body, &ball);
+                    turn = resim.turn;
+                    replay_dirty = (1UL << SB_JOINT_COUNT) - 1;
+                    resim.dirty = 0;
+                    replay_hud_stage = 1;
+                    snap_framing = TRUE;
+                }
+                else
+                {
+                    replay_pos = 0;
+                    replay_seg_end = 0;
+                    turn = 0;
+                    for (u16 j = 0; j < SB_JOINT_COUNT; j++)
+                        body.joints[j].state = SB_HOLD;
+                    replay_dirty = (1UL << SB_JOINT_COUNT) - 1;
+                    replay_hud_stage = 1;
+                }
                 draw_hud_line(0, sel, turn);
                 sound(replay_slow ? SB_BLOCK : SB_LAND);
             }
             if (!stop)
             {
-                u32 adv = vtimer - replay_last_vt;
-                if (adv > 8) adv = 8;
-                replay_clock += adv * (replay_slow ? 32 : 128);
+                if (replay_slow)
+                    /* One eighth step per drawn frame. Following
+                     * VBlank time here would demand extra solver
+                     * steps after a missed refresh and spiral. */
+                    replay_clock += 32;
+                else
+                {
+                    u32 adv = vtimer - replay_last_vt;
+                    if (adv > 8) adv = 8;
+                    replay_clock += adv * 128;
+                }
             }
             replay_last_vt = vtimer;
             /* Include the final pose briefly. Wrap the display
@@ -3027,25 +3068,66 @@ int main(bool hardReset)
             {
                 replay_clock %= period;
                 cue_pos = 0;
-                replay_pos = turn = 0;
+                replay_pos = 0;
                 replay_seg_end = 0;
-                for (u16 j = 0; j < SB_JOINT_COUNT; j++)
-                    body.joints[j].state = SB_HOLD;
+                if (replay_slow)
+                {
+                    reset_body();
+                    resim_init(&resim, &sequence, &body, &ball);
+                    turn = resim.turn;
+                    resim.dirty = 0;
+                }
+                else
+                {
+                    turn = 0;
+                    for (u16 j = 0; j < SB_JOINT_COUNT; j++)
+                        body.joints[j].state = SB_HOLD;
+                }
                 replay_dirty = (1UL << SB_JOINT_COUNT) - 1;
                 replay_hud_stage = 1;
                 snap_framing = TRUE;
-                sample_movie_q8(0);
+                if (replay_slow)
+                {
+                    resim_sample(&resim, &body, &motion, &ball, mass10,
+                                 replay_clock, display.live, &ball_view);
+                    view_points = display.live;
+                }
+                else
+                {
+                    sample_movie_q8(0);
+                    view_points = body.points;
+                }
                 compute_proj(TRUE);
                 snap_framing = FALSE;
             }
             tick = stop ? duration :
                    (u16)((replay_clock >> 8) > duration ? duration :
                          (replay_clock >> 8));
+            if (!stop && replay_slow)
+            {
+                /* Exact trajectory: simulate every step, interpolate
+                 * only between adjacent steps, full limb range. */
+                resim_sample(&resim, &body, &motion, &ball, mass10,
+                             replay_clock, display.live, &ball_view);
+                view_points = display.live;
+                if (resim.turn != turn)
+                {
+                    turn = resim.turn;
+                    replay_hud_stage = 1;
+                }
+                if (resim.dirty)
+                {
+                    replay_dirty |= resim.dirty;
+                    resim.dirty = 0;
+                    replay_hud_stage = 1;
+                }
+            }
             /* Follow VBlank time rather than slowing down when a draw
              * misses a refresh. Commands update only the state icons.
              * Segment lengths vary, so track the tick each segment
              * ends instead of dividing by the turn length. */
-            while (tick >= replay_seg_end && replay_pos < sequence.count)
+            while (!replay_slow && tick >= replay_seg_end &&
+                   replay_pos < sequence.count)
             {
                 u32 dirty = 0;
                 u16 j;
@@ -3117,6 +3199,7 @@ int main(bool hardReset)
             {
                 wait_release = (pad & abc) != 0;
                 body = scratch.backup;
+                view_points = body.points;
                 motion = bench_motion;
                 ball = boundary.target;
                 target_capture(&ball_view, &ball);
@@ -3128,8 +3211,11 @@ int main(bool hardReset)
                 draw_hud_line(0, sel, turn);
                 draw_sequence_menu();
             }
-            else
+            else if (!replay_slow)
+            {
                 sample_movie_q8(replay_clock);
+                view_points = body.points;
+            }
             draw_fighter(sel, FALSE);
         }
         else if (play_steps_left > 0)

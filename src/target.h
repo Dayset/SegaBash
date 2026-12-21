@@ -18,6 +18,14 @@
 #define NET_HALF 164
 #define NET_H 282
 #define TARGET_RADIUS 48 /* Q8, approximately 16 pixels at neutral zoom */
+/* Force is shown in full, never capped at 999. Storage is uint16, so
+ * the only saturation left is the storage limit itself. The HUD row
+ * fits five digits: "D 0.22M H 1.15M FORCE 65535 C1" is 31 of 38. */
+#define FORCE_MAX 65535
+static inline uint16_t force_store(int force)
+{
+    return force > FORCE_MAX ? FORCE_MAX : force < 0 ? 0 : (uint16_t)force;
+}
 typedef struct {
     fx pos[3], vel[3];
     uint16_t damage, hit_tick;
@@ -117,7 +125,7 @@ static int board_step(sb_target *t, const sb_body *b)
         if (force > best) best = force;
     }
     if (best) {
-        t->damage = best > 999 ? 999 : best;
+        t->damage = force_store(best);
         t->hit_tick = (uint16_t)b->step_count;
         if (best >= BOARD_FORCE) resolve(t, b, CLEARED);
     }
@@ -205,17 +213,23 @@ static int target_step(sb_target *t, const sb_body *b, uint8_t mass10)
          * hiding the impact that cleared the challenge. */
         if (t->mode != MODE_ROPE || score > t->damage) {
             t->hit_tick = (uint16_t)b->step_count;
-            t->damage = score > 999 ? 999 : score;
+            t->damage = force_store(score);
         }
         if (t->mode == MODE_ROPE && !t->result && score >= FORCE_GOAL) resolve(t, b, CLEARED);
-        if (best > 32) best = 32;
+        /* Launch keeps growing past the old best=32 saturation, so a
+         * 999-plus hit visibly out-flies a 640 hit instead of landing
+         * beside the warrior. Soft cap: half rate above 32, hard cap
+         * 96. Velocity cap 16384 keeps tether products in int32:
+         * |vel|*|d| stays under 2^28 at rope length. */
+        if (best > 32) best = 32 + (best - 32) / 2;
+        if (best > 96) best = 96;
         for (j = 0; j < 3; ++j)
             strike[j] = (int16_t)((int32_t)strike[j] * best / 72);
         if (strike[1] < 0) strike[1] /= 4;
         strike[1] += 6 + best / 2;
         for (j = 0; j < 3; ++j) {
             fx v = t->vel[j] + (int32_t)strike[j]*5120/(10+mass10);
-            t->vel[j] = v < -8192 ? -8192 : v > 8192 ? 8192 : v;
+            t->vel[j] = v < -16384 ? -16384 : v > 16384 ? 16384 : v;
         }
     }
     if (t->damage) {

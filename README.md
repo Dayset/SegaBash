@@ -71,7 +71,9 @@ The floor has half-meter ticks and meter crosses. Gold marks the origin.
 **D** is horizontal distance from guard in any direction. **H** is hip
 height above the floor. **BEST** tracks the jump rise or forward progress
 until the challenge ends. **FORCE** is an arcade impact score based on
-closing speed. Rope Hit keeps the strongest strike. The mass setting
+closing speed, shown in full with no 999 cap. Ball launch keeps
+growing with force past the old saturation, so a very hard hit
+flies visibly farther. Rope Hit keeps the strongest strike. The mass setting
 changes ball launch speed. Props do
 not apply recoil to the warrior.
 
@@ -205,17 +207,17 @@ contact shadow shrinks at wide zoom.
   an option. Choose with Up/Down, confirm with A or return with B.
 - **Finish & Play** commits any pending edits as one last five-step turn,
   saves the final and replays all turns from guard without planning pauses.
-  Live play caches each step's coordinates. Replay runs on a sub-step
-  clock and interpolates warrior and prop between recorded steps on
-  every refresh, up to 60 interpolated frames per second. **REPLAY
-  NORMAL** advances half a step per refresh, matching turn playback,
-  so each step gets an inbetween frame. **A** or **Start** toggles
-  **REPLAY SLOW** at an eighth of a step per refresh, still with a
-  fresh interpolated pose every refresh, never a held keyframe. The
-  HUD shows the measured replay fps. Physics is idle during playback.
-  The fighter and target caches hold 128 steps at full resolution. Longer
-  sequences progressively double the sample spacing and keep both ends,
-  and interpolation spans the whole spacing.
+  Replay runs on a sub-step clock and interpolates warrior and
+  prop on every refresh, up to 60 interpolated frames per second.
+  **REPLAY NORMAL** advances half a step per refresh from the
+  cached pose keys, matching turn playback, so each step gets an
+  inbetween frame. **A** or **Start** toggles **REPLAY SLOW**:
+  Slow restarts and re-simulates the recorded commands step by
+  step at an eighth of a step per drawn frame, interpolating only
+  between adjacent steps, never a held keyframe and never a
+  straight line to a distant decimated key, so it shows the full
+  limb range even after a 500-step run. The HUD shows the measured
+  replay fps.
   With no pending edits it ends on the last played turn. To finish on
   an unchanged pose, play a turn before opening the menu.
 - Playback loops at the current camera angle. Rotate with Left/Right,

@@ -4,6 +4,16 @@
 #include <math.h>
 #include "boxes.h"
 #include "target.h"
+static uint8_t sram_stub[2164];
+static uint8_t SRAM_readByte(uint32_t address) { return sram_stub[address]; }
+static void SRAM_writeByte(uint32_t address, uint8_t value)
+{ sram_stub[address] = value; }
+#include "sequence.h"
+static int16_t fx8(fx v) { return (int16_t)(v >> 8); }
+static int32_t m16(int16_t a, int16_t b) { return (int32_t)a * b; }
+static uint16_t divu(uint32_t a, uint16_t b) { return (uint16_t)(a / b); }
+#include "replay.h"
+#include "resim.h"
 #include "attract.h"
 #include "chord.h"
 #include "preview.h"
@@ -525,6 +535,65 @@ static void target_hits(void)
     body.points[SB_R_HAND].py = body.points[SB_R_HAND].y = light.pos[1];
     body.points[SB_R_HAND].pz = body.points[SB_R_HAND].z = 0;
     assert(target_step(&light, &body, 10) && light.vel[0] > 0);
+
+    /* Full force, no 999 cap. The same crossing strike in Rope Hit
+     * scores closing speed 277 times 20. Storage saturates only at
+     * the uint16 limit, and the measures HUD line fits five digits
+     * inside its 38 columns. */
+    assert(force_store(999) == 999 && force_store(1000) == 1000);
+    assert(force_store(FORCE_MAX) == FORCE_MAX);
+    assert(force_store(FORCE_MAX + 1) == FORCE_MAX && !force_store(-5));
+    target_reset(&light);
+    light.mode = MODE_ROPE;
+    sb_boxes_init(&body, &motion);
+    body.points[SB_R_HAND].px = light.pos[0] - 100*256;
+    body.points[SB_R_HAND].x = light.pos[0] + 100*256;
+    body.points[SB_R_HAND].py = body.points[SB_R_HAND].y = light.pos[1];
+    body.points[SB_R_HAND].pz = body.points[SB_R_HAND].z = 0;
+    assert(target_step(&light, &body, 10));
+    assert(light.damage == 5540 && light.result == CLEARED);
+    {
+        char line[64];
+        int n = snprintf(line, sizeof line, "D 0.22M H 1.15M FORCE %u C1 REC",
+                         (unsigned)FORCE_MAX);
+        assert(n > 0 && n <= 38);
+    }
+
+    /* A harder hit must fly farther. Launch used to saturate at
+     * closing speed 32, so force 999 launched like force 640 and
+     * the ball stayed near the warrior. Rendered capture must match
+     * physics position within Q8 truncation. */
+    {
+        int reach[2], s;
+        for (s = 0; s < 2; s++) {
+            int span = s ? 100 : 36, step, far = 0;
+            target_reset(&light);
+            light.mode = MODE_ROPE;
+            sb_boxes_init(&body, &motion);
+            body.points[SB_R_HAND].px = light.pos[0] - span*256;
+            body.points[SB_R_HAND].x = light.pos[0] + span*256;
+            body.points[SB_R_HAND].py = body.points[SB_R_HAND].y = light.pos[1];
+            body.points[SB_R_HAND].pz = body.points[SB_R_HAND].z = 0;
+            assert(target_step(&light, &body, 10));
+            for (step = 0; step < 16; step++) {
+                int dx, dy, dz, dist;
+                target_step(&light, &body, 10);
+                target_capture(&key, &light);
+                assert(key.xyz[0] == light.pos[0] / 256);
+                assert(key.xyz[1] == light.pos[1] / 256);
+                assert(key.xyz[2] == light.pos[2] / 256);
+                dx = key.xyz[0] - ROPE_X;
+                dy = key.xyz[1] - ROPE_Y;
+                dz = key.xyz[2];
+                dist = dx*dx + dy*dy + dz*dz;
+                if (dist > far) far = dist;
+            }
+            reach[s] = far;
+        }
+        printf("ball reach weak %d strong %d (Q8 squared)\n",
+               reach[0], reach[1]);
+        assert(reach[1] > reach[0] * 2);
+    }
 }
 
 static void challenge(sb_target *t, int mode)
@@ -769,6 +838,120 @@ static void chord_toggle(void)
     puts("A+B prediction chord passed");
 }
 
+/* Exact replay: Slow samples must pass through intermediate limb
+ * positions, Normal and Slow must agree at the same tick, and a
+ * long run must not lose limb range to decimated movie keys. */
+static void resim_replay(void)
+{
+    static sb_sequence seq;
+    static sb_replay movie;
+    static int16_t truth[320][3];
+    sb_body b2;
+    sb_box_motion m2;
+    sb_target ball, ball2;
+    sb_resim slow, normal;
+    sb_point out[SB_POINT_COUNT], out2[SB_POINT_COUNT];
+    sb_target_key key, key2;
+    uint16_t pos = 0, steps = 0, tick = 0;
+    uint32_t q;
+    int max_movie_err = 0, distinct_mid = 0;
+    seq.count = 0;
+    seq.power10 = 20; seq.gravity10 = 10; seq.mass10 = 10;
+    seq.mode = MODE_ROPE;
+    seq.code[seq.count++] = SB_J_ABS * 4 + SB_CONTRACT;
+    seq.code[seq.count++] = SB_J_R_PEC * 4 + SB_CONTRACT;
+    seq.code[seq.count++] = SB_J_R_ELBOW * 4 + SB_EXTEND;
+    seq.code[seq.count++] = SB_J_R_SHOULDER * 4 + SB_EXTEND;
+    assert(seq_commit(&seq));
+    assert(seq_run_commit(&seq, 300));
+
+    /* True trajectory, step by step, plus the decimated movie. */
+    sb_boxes_init(&body, &motion);
+    motion.power10 = 20;
+    body.gravity_step = -178;
+    target_start(&ball, &body, MODE_ROPE);
+    replay_reset(&movie, &body);
+    truth[0][0] = fx8(body.points[SB_R_HAND].x);
+    truth[0][1] = fx8(body.points[SB_R_HAND].y);
+    truth[0][2] = fx8(body.points[SB_R_HAND].z);
+    while (pos < seq.count) {
+        uint16_t i;
+        pos = seq_next_steps(&seq, &body, pos, &steps);
+        for (i = 0; i < steps; i++) {
+            sb_boxes_step(&body, &motion);
+            target_step(&ball, &body, 10);
+            replay_append(&movie, &body);
+            ++tick;
+            truth[tick][0] = fx8(body.points[SB_R_HAND].x);
+            truth[tick][1] = fx8(body.points[SB_R_HAND].y);
+            truth[tick][2] = fx8(body.points[SB_R_HAND].z);
+        }
+    }
+    assert(tick == 305 && movie.shift >= 2);
+
+    /* Slow: eighth-step samples. Integer ticks exact, eighth
+     * samples between steps distinct where the hand moves. */
+    sb_boxes_init(&body, &motion);
+    motion.power10 = 20;
+    body.gravity_step = -178;
+    target_start(&ball, &body, MODE_ROPE);
+    resim_init(&slow, &seq, &body, &ball);
+    sb_boxes_init(&b2, &m2);
+    m2.power10 = 20;
+    b2.gravity_step = -178;
+    target_start(&ball2, &b2, MODE_ROPE);
+    resim_init(&normal, &seq, &b2, &ball2);
+    for (q = 0; q <= 305u * 256; q += 32) {
+        int j;
+        resim_sample(&slow, &body, &motion, &ball, 10, q, out, &key);
+        if (!(q & 255)) {
+            uint16_t t = (uint16_t)(q >> 8);
+            assert(abs(fx8(out[SB_R_HAND].x) - truth[t][0]) <= 1);
+            assert(abs(fx8(out[SB_R_HAND].y) - truth[t][1]) <= 1);
+            assert(abs(fx8(out[SB_R_HAND].z) - truth[t][2]) <= 1);
+            /* Normal at the same tick must match Slow exactly. */
+            resim_sample(&normal, &b2, &m2, &ball2, 10, q, out2, &key2);
+            for (j = 0; j < SB_POINT_COUNT; j++) {
+                assert(out[j].x == out2[j].x);
+                assert(out[j].y == out2[j].y);
+                assert(out[j].z == out2[j].z);
+            }
+            assert(key.xyz[0] == key2.xyz[0] &&
+                   key.damage == key2.damage);
+            /* Decimated movie error at the same tick, for scale. */
+            {
+                sb_body view = {0};
+                int err;
+                replay_sample_q8(&movie, q, &view);
+                err = abs(fx8(view.points[SB_R_HAND].x) - truth[t][0]) +
+                      abs(fx8(view.points[SB_R_HAND].y) - truth[t][1]) +
+                      abs(fx8(view.points[SB_R_HAND].z) - truth[t][2]);
+                if (err > max_movie_err) max_movie_err = err;
+            }
+        } else if (q > 256) {
+            /* Mid-step sample lies between the step endpoints,
+             * not already at the final pose. */
+            uint16_t t = (uint16_t)(q >> 8);
+            int moved = abs(truth[t+1][0] - truth[t][0]) +
+                        abs(truth[t+1][1] - truth[t][1]);
+            if (moved > 16) {
+                int hx = fx8(out[SB_R_HAND].x);
+                int lo = truth[t][0] < truth[t+1][0] ?
+                         truth[t][0] : truth[t+1][0];
+                int hi = truth[t][0] < truth[t+1][0] ?
+                         truth[t+1][0] : truth[t][0];
+                if (hx > lo && hx < hi) distinct_mid++;
+            }
+        }
+    }
+    printf("resim replay: slow exact, mid-step samples %d, "
+           "movie key hand error up to %d Q8\n",
+           distinct_mid, max_movie_err);
+    assert(distinct_mid > 20);
+    assert(max_movie_err > 8);
+}
+
+
 int main(void)
 {
     int j, state;
@@ -778,6 +961,7 @@ int main(void)
     run(600);
     assert(hash == sb_body_hash(&body));
     target_hits();
+    resim_replay();
     challenges();
     prediction();
     preview_workflow();
