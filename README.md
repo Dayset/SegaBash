@@ -52,6 +52,14 @@ gravity and momentum included. No ghost outline is drawn. The forecast
 leaves the fighter, props, recording and undo history alone, and moving
 the joint cursor does not invalidate the cache. Any command edit does.
 
+Predicted collisions get a red **X** at the contact spot in the
+predicted phase, in both single and full preview, with **HIT X*n*** on
+the prediction line. Body parts hitting each other, floor penetration
+or landing impact, a joint stopped by the body, and prop contact all
+mark. Resting floor contact and contact already present in the current
+pose do not, only new or clearly deeper contact counts. Nearby marks
+merge, deepest first, at most four show.
+
 In full preview, tap **Start** to approve and play the turn, or hold Start
 to choose a longer run. Press **A+B** to return to single editing with the
 commands unchanged. A direct joint edit, selection move or combo action
@@ -152,6 +160,7 @@ Saves record commands. Changes to the physics solver can affect older replays.
 | Release C | Toggle selected joint hold / relax. |
 | PRED SINGLE | Default editing. Warrior flips every 16 frames between current pose and selected limb preview. |
 | A+B | Toggle PRED FULL full-body forecast preview. A+B again returns to single editing. |
+| Prediction | Red X marks predicted collision spots, HIT Xn counts them. Resting contact is not marked. |
 | Tap Start | Approve and play one turn, five simulation steps. |
 | Hold Start | Run prompt. Up adds 1 to 10, then 10 at a time to 500. Down reverses, 20 to 10 to 9. Hold repeats faster, same step size. Release Start to run, 0 cancels. |
 | During run | HUD shows progress and remaining, `RUN 135/500 LEFT 365`, then `RUN DONE 500/500`. |
@@ -163,6 +172,7 @@ Saves record commands. Changes to the physics solver can affect older replays.
 | Mode / Z, Start+Left/Right | Cycle camera view presets. |
 | A+B+C or Y | Sequence menu: Finish & Play, Continue, Combo, Undo Turn, New Sequence, Main Menu. |
 | C+Down, C+Right, C+Up, C+Left | Combo preset draft, save, apply, load for editing. |
+| Replay A or Start | Toggle REPLAY NORMAL / REPLAY SLOW. HUD shows the speed and measured fps. |
 | Replay Left/Right, B+D-pad | Rotate replay camera. B, Y or A+B+C opens replay menu. |
 | Title Up/Down, Left/Right | Title menu, mode and POWER / GRAVITY / MASS settings. A or Start plays. |
 
@@ -171,6 +181,10 @@ in frame, including during high jumps, so jump height reads against
 the ground. Manual B+Up / B+Down zoom overrides auto framing until
 B+C resets it. The joint panel stays on the left. **H** in the HUD is
 pelvis height in metres, **D** is horizontal distance from guard.
+Wide zoom uses ball sizes down to 3 px and six capsule widths that
+follow screen length, so limbs thin with the torso instead of staying
+fat or dropping out. The visor hides on a head under 12 px and the
+contact shadow shrinks at wide zoom.
 
 - X applies a debug translation in Free Play and Training only.
 - **Combo presets** apply several joint commands together. Hold C and tap
@@ -191,11 +205,17 @@ pelvis height in metres, **D** is horizontal distance from guard.
   an option. Choose with Up/Down, confirm with A or return with B.
 - **Finish & Play** commits any pending edits as one last five-step turn,
   saves the final and replays all turns from guard without planning pauses.
-  Live play caches each step's coordinates. Playback interpolates on the
-  display clock, targeting 60 Hz on NTSC and 50 Hz on PAL with one step
-  per refresh (twice the former replay speed). Missed refreshes skip display samples. Physics is idle during
-  playback. The fighter and target caches hold 128 steps at full resolution. Longer
-  sequences progressively double the sample spacing and keep both ends.
+  Live play caches each step's coordinates. Replay runs on a sub-step
+  clock and interpolates warrior and prop between recorded steps on
+  every refresh, up to 60 interpolated frames per second. **REPLAY
+  NORMAL** advances half a step per refresh, matching turn playback,
+  so each step gets an inbetween frame. **A** or **Start** toggles
+  **REPLAY SLOW** at an eighth of a step per refresh, still with a
+  fresh interpolated pose every refresh, never a held keyframe. The
+  HUD shows the measured replay fps. Physics is idle during playback.
+  The fighter and target caches hold 128 steps at full resolution. Longer
+  sequences progressively double the sample spacing and keep both ends,
+  and interpolation spans the whole spacing.
   With no pending edits it ends on the last played turn. To finish on
   an unchanged pose, play a turn before opening the menu.
 - Playback loops at the current camera angle. Rotate with Left/Right,
@@ -234,9 +254,10 @@ can zoom out for a wide pose.
 
 The 21 joints and landmarks use a copper and ceramic palette with a red
 torso and black visor. Nine capsules connect the limbs and trunk. The
-renderer picks from three lengths, seven angles and their reflections.
-It skips a capsule when its ends overlap too closely. Optional BONES
-adds thin lines below the sprites.
+renderer picks from six lengths, seven angles and their reflections,
+with capsule width following screen length down to a 6x3 capsule at
+wide zoom. It skips a capsule only when its ends are under 5 px apart.
+Optional BONES adds thin lines below the sprites.
 
 Run `python3 -B tools/check_sizes.py` to compare the reference T-pose
 with the neutral guard. It reads the first baked pose, sprite diameters
