@@ -1347,9 +1347,9 @@ int sb_boxes_preview(const sb_body *b,const sb_box_motion *m,int j,fx out[][3])
     int i;
     if(!sb_boxes_preview_frames(b,m,j,frames)) return 0;
     for(i=0;i<SB_POINT_COUNT;i++) {
-        out[i][0]=(fx)frames[2][i][0]<<8;
-        out[i][1]=(fx)frames[2][i][1]<<8;
-        out[i][2]=(fx)frames[2][i][2]<<8;
+        out[i][0]=(fx)frames[2][i][0]*256;
+        out[i][1]=(fx)frames[2][i][1]*256;
+        out[i][2]=(fx)frames[2][i][2]*256;
     }
     return 1;
 }
