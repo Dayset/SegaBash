@@ -34,13 +34,13 @@ with their original free-flying training ball.
 ### Edit, preview, approve
 
 Planning starts in **PRED SINGLE**, the editing mode. Set each joint
-individually. The warrior itself flips every 8 frames between the current
+individually. The warrior itself flips every 16 frames between the current
 pose and where the selected limb alone would move over one turn. Hold and
 relax show no flip for that joint.
 
 Press **A+B** for **PRED FULL**. The game first caches the full five-step
 forecast, one solver step per idle input poll, showing **PRED FULL ...**
-while it computes. Then the warrior flips every 8 frames between the
+while it computes. Then the warrior flips every 16 frames between the
 current pose and the full predicted pose, with all commands, support,
 gravity and momentum included. No ghost outline is drawn. The forecast
 leaves the fighter, props, recording and undo history alone, and moving

@@ -675,14 +675,14 @@ static void preview_workflow(void)
     int mode = PRED_SINGLE;
     pred_key a = { 12, 40, 1, 20, 10, 10 };
     pred_key b = a;
-    /* A+B single to full and back, phase flips every 8 VBlanks. */
+    /* A+B single to full and back, phase flips every 16 VBlanks. */
     mode = pred_toggle_mode(mode);
     assert(mode == PRED_FULL);
     mode = pred_toggle_mode(mode);
     assert(mode == PRED_SINGLE);
-    for (unsigned f = 0; f < 8; f++) assert(!pred_phase(f));
-    for (unsigned f = 8; f < 16; f++) assert(pred_phase(f));
-    for (unsigned f = 16; f < 24; f++) assert(!pred_phase(f));
+    for (unsigned f = 0; f < 16; f++) assert(!pred_phase(f));
+    for (unsigned f = 16; f < 32; f++) assert(pred_phase(f));
+    for (unsigned f = 32; f < 48; f++) assert(!pred_phase(f));
     /* Cache key: selection is not in it, every real input is. */
     assert(pred_key_same(&a, &b));
     b.count++; assert(!pred_key_same(&a, &b)); b = a;

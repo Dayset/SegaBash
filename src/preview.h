@@ -17,11 +17,11 @@ static int pred_toggle_mode(int mode)
     return mode == PRED_FULL ? PRED_SINGLE : PRED_FULL;
 }
 
-/* Back-and-forth phase: predicted pose for 8 VBlanks, current pose
- * for 8, twice the previous 16-frame flip. */
+/* Back-and-forth phase: predicted pose for 16 VBlanks, current pose
+ * for 16. */
 static int pred_phase(unsigned vblanks)
 {
-    return (int)((vblanks >> 3) & 1u);
+    return (int)((vblanks >> 4) & 1u);
 }
 
 /* Everything a full forecast depends on. Joint selection is absent
