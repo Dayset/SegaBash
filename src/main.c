@@ -1250,8 +1250,24 @@ static void hit_scan_pose(sb_hits *h)
 }
 static void hit_baseline(void)
 {
+    /* Moving the joint cursor keeps the pose, so keep the baseline
+     * scan unless the pose, mode or ball changed. */
+    static s16 base_pts[SB_POINT_COUNT][3], base_ball[3];
+    static u8 base_mode = 0xFF;
+    bool same = base_mode == mode;
+    u16 i;
     hit_load(body.points);
-    hit_scan_pose(&hit_base);
+    for (i = 0; same && i < 3; i++) same = base_ball[i] == ball_view.xyz[i];
+    for (i = 0; same && i < SB_POINT_COUNT; i++)
+        same = base_pts[i][0] == hit_pts[i][0] &&
+               base_pts[i][1] == hit_pts[i][1] && base_pts[i][2] == hit_pts[i][2];
+    if (!same)
+    {
+        base_mode = mode;
+        memcpy(base_pts, hit_pts, sizeof(hit_pts));
+        memcpy(base_ball, ball_view.xyz, sizeof(base_ball));
+        hit_scan_pose(&hit_base);
+    }
     sb_hits_clear(&hit_fresh);
     hit_count = 0;
     hit_ready = FALSE;
