@@ -32,7 +32,7 @@ at 30 Hz or 15 Hz, yet the ball steps every frame.
   over a flat background.
 
 Controls: Left/Right speed 1 to 8 px per frame, A pause, C step one frame,
-B drop shadows, Start switches between the ball and arm screens.
+B drop shadows, Start moves on: ball screen, arm screen, hybrid screen.
 The bottom line counts tile uploads for the three packed rows that rebuild
 tiles, and the worst scanlines of work (of 262) on update frames and on
 the frames between, over each 64 frames.
@@ -58,6 +58,24 @@ busy wait), B picks which arms run, and the HUD shows CPU idle time.
 
 Where packed balls overlap, the backdrop-coloured pixels of one ball cover
 up to 32 pixels of its neighbours per frame.
+
+## Hybrid screen
+
+Two ways to spend spare time on colour, on the same arm, with the same
+logic stand-in, idle meter and a DMA bytes-per-frame readout:
+
+- **Adaptive:** each 4-frame group is either shaded (2 frames x 2 bits, a
+  new pose every 2 frames) or flat (4 frames x 1 bit, a new pose every 4
+  frames). It goes flat when one pose costs over 100 scanlines and back to
+  shaded under 60, deciding only at group starts.
+- **Layered:** a flat 4-frame silhouette is always drawn, with poses every
+  4 frames; the shaded balls (two 2-bit sets per update) go on top under
+  the same 100/60 rule.
+
+The flat packs come from a second ROM table, `src/packs1.h`, indexed by the
+ball's whole move over the group (-12..12 px per axis). B picks which arm
+runs; read the costs with one arm at a time, since with both, two expensive
+poses land in the same frame and overrun it.
 
 Build with the game toolchain (`tools/setup-toolchain.sh`): `./build.sh`,
 output `out/rom.bin`.

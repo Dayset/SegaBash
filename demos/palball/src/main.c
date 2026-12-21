@@ -53,8 +53,7 @@ static u32 plain_tiles[SPR_TILES * 8];
 static u32 pack2_tiles[2 * SPR_TILES * 8];
 static u32 pack4_tiles[2 * SPR_TILES * 8];
 static u32 seta_tiles[2 * SPR_TILES * 8], setb_tiles[2 * SPR_TILES * 8];
-u16 pal2[2][16];
-static u16 pal4[4][16];
+u16 pal2[2][16], pal4[4][16];
 
 static s16 speed = 3, steps;
 static u32 frame;
@@ -304,6 +303,7 @@ int main(bool hard)
     {
         ball_screen();
         arm_screen();
+        hybrid_screen();
     }
     return 0;
 }
