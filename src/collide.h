@@ -129,6 +129,25 @@ static uint8_t sb_hits_markers(const sb_hits *h, sb_hit *out)
     return n;
 }
 
+/* n / d for d 1..5, truncated toward zero like C division, with a
+ * 16x16 multiply instead of a libgcc 32-bit divide. Exact for
+ * |n| < 13000; a part never spans that (it is about 50 m). */
+static inline int16_t sb_div_small(int16_t n, uint8_t d)
+{
+    static const uint16_t recip[6] = { 0, 0, 32768, 21846, 16384, 13108 };
+    uint16_t m;
+    if (d == 1) return n;
+    m = (uint16_t)(n < 0 ? -n : n);
+    m = (uint16_t)(((uint32_t)m * recip[d]) >> 16);
+    return n < 0 ? (int16_t)-m : (int16_t)m;
+}
+
+/* mm to Q8 metres, x * 256 / 1000 for x 0..600, by multiply. */
+static inline int16_t sb_mm_q8(uint16_t x)
+{
+    return (int16_t)(((uint32_t)x * 16778u) >> 16);
+}
+
 /* Sample spheres along one part. Returns count, fills Q8 centres. */
 static uint8_t sb_part_samples(const int16_t pts[][3], const sb_part *p,
                                int16_t out[][3])
@@ -140,17 +159,17 @@ static uint8_t sb_part_samples(const int16_t pts[][3], const sb_part *p,
     {
         a[i] = pts[p->a][i];
         b[i] = pts[p->b][i];
-        len2 += (int32_t)(b[i] - a[i]) * (b[i] - a[i]);
+        len2 += (int32_t)(int16_t)(b[i] - a[i]) * (int16_t)(b[i] - a[i]);
     }
     /* One sample per 55 mm or so, endpoints included. */
     steps = 1;
-    while (steps < 5 && len2 > (int32_t)(14 * steps) * (14 * steps))
+    while (steps < 5 && len2 > (int32_t)(int16_t)(14 * steps) * (int16_t)(14 * steps))
         steps++;
     for (i = 0; i <= steps; i++)
     {
         uint8_t k;
         for (k = 0; k < 3; k++)
-            out[i][k] = (int16_t)(a[k] + ((b[k] - a[k]) * i) / steps);
+            out[i][k] = (int16_t)(a[k] + sb_div_small((int16_t)((b[k] - a[k]) * i), steps));
     }
     return (uint8_t)(steps + 1);
 }
@@ -169,6 +188,26 @@ static int16_t sb_isqrt32(int32_t v)
         bit >>= 2;
     }
     return (int16_t)r;
+}
+
+/* 16x16 multiply (muls.w on the 68000, not a libgcc 32-bit call). */
+static inline int32_t sb_sq16(int16_t v) { return (int32_t)v * v; }
+
+/* True when the endpoint boxes of two parts are at least gap apart
+ * on some axis. */
+static int sb_parts_apart(const int16_t pts[][3], const sb_part *p,
+                          const sb_part *q, int16_t gap)
+{
+    uint8_t k;
+    for (k = 0; k < 3; k++)
+    {
+        int16_t pa = pts[p->a][k], pb = pts[p->b][k];
+        int16_t qa = pts[q->a][k], qb = pts[q->b][k];
+        int16_t plo = pa < pb ? pa : pb, phi = pa < pb ? pb : pa;
+        int16_t qlo = qa < qb ? qa : qb, qhi = qa < qb ? qb : qa;
+        if (qlo - phi >= gap || plo - qhi >= gap) return 1;
+    }
+    return 0;
 }
 
 /* Geometric scan: self capsule overlap, floor penetration, and prop
@@ -190,7 +229,7 @@ static void sb_collide_scan(sb_hits *h, const int16_t pts[][3], uint8_t mode,
          * sits near zero and the baseline compare filters it. */
         for (s = 0; s < samples_i; s++)
         {
-            int16_t pen = (int16_t)((sb_parts[i].r * 256 / 1000) -
+            int16_t pen = (int16_t)(sb_mm_q8(sb_parts[i].r) -
                                     sample_i[s][1]);
             if (pen > 3)
                 sb_hits_add(h, (uint16_t)(0x100 + i), sample_i[s][0], 0,
@@ -207,15 +246,20 @@ static void sb_collide_scan(sb_hits *h, const int16_t pts[][3], uint8_t mode,
                 sb_parts[i].b == sb_parts[j].a ||
                 sb_parts[i].b == sb_parts[j].b)
                 continue;
-            rr = (int16_t)((sb_parts[i].r + sb_parts[j].r) * 256 / 1000);
+            rr = sb_mm_q8((uint16_t)(sb_parts[i].r + sb_parts[j].r));
+            /* Samples lie between their part's endpoints, so parts
+             * whose endpoint boxes are rr apart on any axis cannot
+             * touch. Most pairs end here, before any sampling. */
+            if (sb_parts_apart(pts, &sb_parts[i], &sb_parts[j], rr))
+                continue;
             samples_j = sb_part_samples(pts, &sb_parts[j], sample_j);
             for (s = 0; s < samples_i; s++)
                 for (t = 0; t < samples_j; t++)
                 {
-                    int32_t dx = sample_j[t][0] - sample_i[s][0];
-                    int32_t dy = sample_j[t][1] - sample_i[s][1];
-                    int32_t dz = sample_j[t][2] - sample_i[s][2];
-                    int32_t d2 = dx * dx + dy * dy + dz * dz;
+                    int16_t dx = (int16_t)(sample_j[t][0] - sample_i[s][0]);
+                    int16_t dy = (int16_t)(sample_j[t][1] - sample_i[s][1]);
+                    int16_t dz = (int16_t)(sample_j[t][2] - sample_i[s][2]);
+                    int32_t d2 = sb_sq16(dx) + sb_sq16(dy) + sb_sq16(dz);
                     if (d2 < (int32_t)rr * rr)
                     {
                         int16_t d = sb_isqrt32(d2);
@@ -236,10 +280,10 @@ static void sb_collide_scan(sb_hits *h, const int16_t pts[][3], uint8_t mode,
             int16_t pr = i == SB_CHEST ? 44 : i == SB_HEAD ? 34 :
                          i == SB_LUMBAR ? 37 : i == SB_PELVIS ? 30 : 24;
             int16_t rr = (int16_t)(ball_r + pr);
-            int32_t dx = pts[i][0] - ball[0];
-            int32_t dy = pts[i][1] - ball[1];
-            int32_t dz = pts[i][2] - ball[2];
-            int32_t d2 = dx * dx + dy * dy + dz * dz;
+            int16_t dx = (int16_t)(pts[i][0] - ball[0]);
+            int16_t dy = (int16_t)(pts[i][1] - ball[1]);
+            int16_t dz = (int16_t)(pts[i][2] - ball[2]);
+            int32_t d2 = sb_sq16(dx) + sb_sq16(dy) + sb_sq16(dz);
             if (d2 < (int32_t)rr * rr)
             {
                 int16_t d = sb_isqrt32(d2);
