@@ -559,40 +559,69 @@ static void target_hits(void)
         assert(n > 0 && n <= 38);
     }
 
-    /* A harder hit must fly farther. Launch used to saturate at
-     * closing speed 32, so force 999 launched like force 640 and
-     * the ball stayed near the warrior. Rendered capture must match
-     * physics position within Q8 truncation. */
+    /* A harder hit must fly farther, far. The rope used to be rigid,
+     * projecting the ball onto a sphere of rest length every step,
+     * so displacement capped at the rope diameter, 481 Q8, and a
+     * 5540 hit settled beside the warrior like a 3120 hit. The rope
+     * is elastic now: stretch past three times rest on a really
+     * strong hit, displacement past three rope lengths, monotonic
+     * in force, never past the four-times stretch cap, never under
+     * the floor. Rendered capture must match physics position
+     * within Q8 truncation. Body points move away after the strike
+     * so the swinging ball cannot score follow-up hits. */
     {
-        int reach[2], s;
-        for (s = 0; s < 2; s++) {
-            int span = s ? 100 : 36, step, far = 0;
+        static const int spans[4] = {18, 36, 50, 100};
+        int reach[4], rope[4], force[4], s;
+        for (s = 0; s < 4; s++) {
+            int step, far = 0, longest = 0;
             target_reset(&light);
             light.mode = MODE_ROPE;
             sb_boxes_init(&body, &motion);
-            body.points[SB_R_HAND].px = light.pos[0] - span*256;
-            body.points[SB_R_HAND].x = light.pos[0] + span*256;
+            body.points[SB_R_HAND].px = light.pos[0] - spans[s]*256;
+            body.points[SB_R_HAND].x = light.pos[0] + spans[s]*256;
             body.points[SB_R_HAND].py = body.points[SB_R_HAND].y = light.pos[1];
             body.points[SB_R_HAND].pz = body.points[SB_R_HAND].z = 0;
             assert(target_step(&light, &body, 10));
-            for (step = 0; step < 16; step++) {
-                int dx, dy, dz, dist;
+            force[s] = light.damage;
+            for (i = 0; i < SB_POINT_COUNT; ++i) {
+                body.points[i].px = body.points[i].x = -100000*256;
+                body.points[i].py = body.points[i].y = -100000*256;
+                body.points[i].pz = body.points[i].z = 0;
+            }
+            for (step = 0; step < 600; step++) {
+                int dx, dy, dz, dist, len;
                 target_step(&light, &body, 10);
                 target_capture(&key, &light);
-                assert(key.xyz[0] == light.pos[0] / 256);
-                assert(key.xyz[1] == light.pos[1] / 256);
-                assert(key.xyz[2] == light.pos[2] / 256);
+                /* Capture is an arithmetic shift, floor for
+                 * negatives, not C truncation toward zero. */
+                assert(key.xyz[0] == (light.pos[0] >> 8));
+                assert(key.xyz[1] == (light.pos[1] >> 8));
+                assert(key.xyz[2] == (light.pos[2] >> 8));
+                assert(key.xyz[1] >= TARGET_RADIUS);
                 dx = key.xyz[0] - ROPE_X;
                 dy = key.xyz[1] - ROPE_Y;
                 dz = key.xyz[2];
-                dist = dx*dx + dy*dy + dz*dz;
+                dist = (int)sqrt((double)(dx*dx + dy*dy + dz*dz));
                 if (dist > far) far = dist;
+                dy = key.xyz[1] - (ROPE_Y + ROPE_LENGTH);
+                len = (int)sqrt((double)(dx*dx + dy*dy + dz*dz));
+                if (len > longest) longest = len;
+                assert(len <= ROPE_STRETCH_MAX + 2);
             }
             reach[s] = far;
+            rope[s] = longest;
         }
-        printf("ball reach weak %d strong %d (Q8 squared)\n",
-               reach[0], reach[1]);
-        assert(reach[1] > reach[0] * 2);
+        printf("ball reach force %d/%d/%d/%d far %d/%d/%d/%d Q8 "
+               "rope %d/%d/%d/%d Q8\n",
+               force[0], force[1], force[2], force[3],
+               reach[0], reach[1], reach[2], reach[3],
+               rope[0], rope[1], rope[2], rope[3]);
+        assert(force[3] == 5540);
+        assert(reach[0] < reach[1] && reach[1] < reach[2] &&
+               reach[2] < reach[3]);
+        assert(reach[0] < ROPE_LENGTH);
+        assert(reach[3] > 3 * ROPE_LENGTH);
+        assert(rope[3] > 3 * ROPE_LENGTH);
     }
 }
 
@@ -627,11 +656,18 @@ static void challenges(void)
     play(&t, 5);
     target_capture(&key, &t);
     assert(key.damage == 500 && key.result == CLEARED && key.result_tick == 1);
-    for (int i = 0; i < 180; i++) {
+    /* Elastic rope: length may slack below rest and stretch toward
+     * the four-times cap under load, never past it, and the ball
+     * settles back near rest length plus spring sag. */
+    for (int i = 0; i < 600; i++) {
         play(&t, 1);
         double x = at(t.pos[0])-ROPE_X/256., y = at(t.pos[1])-(ROPE_Y+ROPE_LENGTH)/256.;
         double z = at(t.pos[2]);
-        assert(fabs(sqrt(x*x+y*y+z*z)-ROPE_LENGTH/256.) < .005);
+        double len = sqrt(x*x+y*y+z*z);
+        assert(len <= ROPE_STRETCH_MAX/256. + .01);
+        assert(at(t.pos[1]) >= TARGET_RADIUS/256. - .001);
+        if (i == 599)
+            assert(fabs(len-ROPE_LENGTH/256.) < .15);
     }
 
     assert(t.damage >= FORCE_GOAL && t.result == CLEARED && t.result_tick == 1);

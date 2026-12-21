@@ -24,7 +24,7 @@ choose an exact step count, then release to run.
 | Mode | Goal | Try this from guard at the default settings |
 | --- | --- | --- |
 | Training | Hit the free training ball. Older saves load in this mode. | Extend Elbow R and tap Start. |
-| Rope Hit | Land one strike worth at least 500 force points. The ball swings on a fixed-length rope. | Extend Elbow R, contract ABS and Pec R, then tap Start. |
+| Rope Hit | Land one strike worth at least 500 force points. The ball hangs on an elastic rope. A really strong hit stretches it past three times rest length and sends the ball metres away, still attached. | Extend Elbow R, contract ABS and Pec R, then tap Start. |
 | High Jump | Raise the hips 5 m above their starting height. This mode defaults to 10% gravity. | Contract ABS and both hips, knees and ankles for 20 steps. Extend all seven for another 98 steps. |
 | Advance | Travel 5 m along the starting forward axis without raising the hips more than 1 m above their starting height. | Keep both knees extended. Alternate 10 steps extending ABS, both hips and ankles with 10 steps contracting those five joints. Repeat until clear. |
 | Dojo | Break the plank with a downward hand or foot strike of at least 250 points. | Extend Shoulder R and tap Start. |
@@ -72,8 +72,11 @@ The floor has half-meter ticks and meter crosses. Gold marks the origin.
 height above the floor. **BEST** tracks the jump rise or forward progress
 until the challenge ends. **FORCE** is an arcade impact score based on
 closing speed, shown in full with no 999 cap. Ball launch keeps
-growing with force past the old saturation, so a very hard hit
-flies visibly farther. Rope Hit keeps the strongest strike. The mass setting
+growing with force past the old saturation, and the Rope Hit rope
+is elastic, so a very hard hit stretches it past three times rest
+length and the ball jumps metres away and swings wide before it
+settles. The rope never breaks. Auto camera zooms out to keep the
+far ball and the warrior in frame. Rope Hit keeps the strongest strike. The mass setting
 changes ball launch speed. Props do
 not apply recoil to the warrior.
 

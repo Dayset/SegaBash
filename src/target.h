@@ -84,27 +84,49 @@ static void target_capture(sb_target_key *k, const sb_target *t)
     k->result_tick = t->result_tick;
 }
 
-/* Project a free step back onto the hanging sphere, then remove radial
- * velocity. Q12 offsets fit the products even at the launch speed cap. */
+/* Elastic rope. The old tether projected the ball back onto a rigid
+ * sphere every step, so displacement could never pass the rope
+ * diameter, 481 Q8, however hard the hit, and the ball settled beside
+ * the warrior. Now the rope only pulls when stretched past rest
+ * length: spring accel is stretch/32 per step, so a force 1000 hit
+ * stretches it past twice rest and a 5540 hit past three times, the
+ * ball jumps metres away and swings wide before coming back. Hard
+ * cap at four times rest length keeps the tether products in int32
+ * at the launch speed cap and the ball in the arena. The rope never
+ * breaks. Offsets are Q8*16, products stay under 2^30. */
+#define ROPE_STRETCH_MAX (ROPE_LENGTH*4)
 static void tether(sb_target *t)
 {
     static const fx pivot[] = {ROPE_X*256, (ROPE_Y+ROPE_LENGTH)*256, 0};
-    int32_t d[3], dot = 0, n = 0;
+    int32_t d[3], n = 0;
     int i;
     const int32_t r = ROPE_LENGTH*16;
+    const int32_t cap = ROPE_STRETCH_MAX*16;
     for (i = 0; i < 3; i++) {
         d[i] = (t->pos[i] - pivot[i]) / 16;
         n += d[i]*d[i];
     }
     int32_t length = fx_sqrt(n >> 8) >> 4;
-    if (!length) return;
-    for (i = 0; i < 3; i++) {
-        d[i] = d[i]*r / length;
-        t->pos[i] = pivot[i] + d[i]*16;
-        dot += t->vel[i]*d[i];
+    if (length <= r) return;
+    if (length > cap) {
+        int32_t dot = 0;
+        for (i = 0; i < 3; i++) {
+            d[i] = d[i]*cap / length;
+            t->pos[i] = pivot[i] + d[i]*16;
+            dot += t->vel[i]*d[i];
+        }
+        dot /= cap;
+        if (dot > 0)
+            for (i = 0; i < 3; i++) t->vel[i] -= dot*d[i] / cap;
+        length = cap;
     }
-    dot /= r;
-    for (i = 0; i < 3; i++) t->vel[i] -= dot*d[i] / r;
+    /* Spring pull toward the pivot, accel stretch/32 in fx units:
+     * (length-r)*16/32 = (length-r)/2, times the unit direction. */
+    {
+        int32_t pull = (length - r) / 2;
+        for (i = 0; i < 3; i++)
+            t->vel[i] -= pull * d[i] / length;
+    }
 }
 
 /* A horizontal board breaks on a downward strike through its finite
@@ -219,26 +241,38 @@ static int target_step(sb_target *t, const sb_body *b, uint8_t mass10)
         /* Launch keeps growing past the old best=32 saturation, so a
          * 999-plus hit visibly out-flies a 640 hit instead of landing
          * beside the warrior. Soft cap: half rate above 32, hard cap
-         * 96. Velocity cap 16384 keeps tether products in int32:
-         * |vel|*|d| stays under 2^28 at rope length. */
+         * 128. Velocity cap 24576, 0.375 m per step, keeps tether
+         * products in int32 at the four-times stretch cap. */
         if (best > 32) best = 32 + (best - 32) / 2;
-        if (best > 96) best = 96;
+        if (best > 128) best = 128;
         for (j = 0; j < 3; ++j)
             strike[j] = (int16_t)((int32_t)strike[j] * best / 72);
         if (strike[1] < 0) strike[1] /= 4;
-        strike[1] += 6 + best / 2;
+        /* Arcade lift, small at tap strength: the elastic rope no
+         * longer eats the radial part of a weak hit. */
+        strike[1] += 2 + best / 2;
         for (j = 0; j < 3; ++j) {
             fx v = t->vel[j] + (int32_t)strike[j]*5120/(10+mass10);
-            t->vel[j] = v < -16384 ? -16384 : v > 16384 ? 16384 : v;
+            t->vel[j] = v < -24576 ? -24576 : v > 24576 ? 24576 : v;
         }
     }
     if (t->damage) {
+        /* Rope ball keeps its swing, damping 1/128. The old 1/32
+         * killed a hard hit in about half a second beside the
+         * warrior. Other modes keep the quicker settle. */
+        int damp = t->mode == MODE_ROPE ? 128 : 32;
         for (j = 0; j < 3; ++j) {
             t->pos[j] += t->vel[j];
-            t->vel[j] -= t->vel[j] / 32;
+            t->vel[j] -= t->vel[j] / damp;
         }
         if (t->mode == MODE_ROPE) {
             tether(t);
+            /* A stretched rope can pull the ball to the floor. */
+            if (t->pos[1] < floor_y) {
+                t->pos[1] = floor_y;
+                if (t->vel[1] < -1024) t->vel[1] = -t->vel[1] / 3;
+                else if (t->vel[1] < 0) t->vel[1] = 0;
+            }
             return best != 0;
         }
         if (t->pos[1] <= floor_y) {

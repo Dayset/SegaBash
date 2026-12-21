@@ -602,7 +602,11 @@ static void compute_proj(bool update_framing)
         if (!title && target > sb_camera_zoom_cap(shadow_h))
             target = sb_camera_zoom_cap(shadow_h);
         if (target > 330) target = 330;
-        if (target < 80) target = 80;
+        /* Floor is 40, not 80: a hard Rope Hit stretches the rope
+         * past three times rest and the ball jumps metres away.
+         * Bounds already include the ball, so auto framing zooms
+         * out far enough to keep warrior and ball both in frame. */
+        if (target < 40) target = 40;
         s16 dx = ((bounds.min_x + bounds.max_x) >> 1) - VIEW_CX;
         s16 dy = ((bounds.min_y + bounds.max_y) >> 1) - 118;
         if (!title && cam_manual)
