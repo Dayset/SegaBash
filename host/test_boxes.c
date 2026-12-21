@@ -6,6 +6,7 @@
 #include "target.h"
 #include "attract.h"
 #include "chord.h"
+#include "preview.h"
 
 static sb_body body;
 static sb_box_motion motion;
@@ -667,6 +668,43 @@ static void prediction(void)
     }
 }
 
+static void preview_workflow(void)
+{
+    fx out[SB_POINT_COUNT][3];
+    uint32_t before;
+    int mode = PRED_SINGLE;
+    pred_key a = { 12, 40, 1, 20, 10, 10 };
+    pred_key b = a;
+    /* A+B single to full and back, phase flips every 8 VBlanks. */
+    mode = pred_toggle_mode(mode);
+    assert(mode == PRED_FULL);
+    mode = pred_toggle_mode(mode);
+    assert(mode == PRED_SINGLE);
+    for (unsigned f = 0; f < 8; f++) assert(!pred_phase(f));
+    for (unsigned f = 8; f < 16; f++) assert(pred_phase(f));
+    for (unsigned f = 16; f < 24; f++) assert(!pred_phase(f));
+    /* Cache key: selection is not in it, every real input is. */
+    assert(pred_key_same(&a, &b));
+    b.count++; assert(!pred_key_same(&a, &b)); b = a;
+    b.step++; assert(!pred_key_same(&a, &b)); b = a;
+    b.mode++; assert(!pred_key_same(&a, &b)); b = a;
+    b.power++; assert(!pred_key_same(&a, &b)); b = a;
+    b.gravity++; assert(!pred_key_same(&a, &b)); b = a;
+    b.mass++; assert(!pred_key_same(&a, &b));
+    /* Single limb: selected elbow extends, body itself untouched,
+     * hold gives no preview pose. */
+    sb_boxes_init(&body, &motion);
+    one(SB_J_R_ELBOW, SB_EXTEND);
+    before = sb_body_hash(&body);
+    assert(sb_boxes_preview(&body, &motion, SB_J_R_ELBOW, out));
+    assert(before == sb_body_hash(&body));
+    assert(out[SB_R_HAND][0] != body.points[SB_R_HAND].x ||
+           out[SB_R_HAND][1] != body.points[SB_R_HAND].y);
+    one(SB_J_R_ELBOW, SB_HOLD);
+    assert(!sb_boxes_preview(&body, &motion, SB_J_R_ELBOW, out));
+    puts("Single and full preview workflow passed");
+}
+
 static void chord_toggle(void)
 {
     int armed = 0;
@@ -705,6 +743,7 @@ int main(void)
     target_hits();
     challenges();
     prediction();
+    preview_workflow();
     chord_toggle();
     puts("Five challenges, free play and full-turn prediction passed");
     mass_centre();

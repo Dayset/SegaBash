@@ -3,6 +3,7 @@
 #include "boxes.h"
 #include "target.h"
 #include "chord.h"
+#include "preview.h"
 #include "samples.h"
 #include <sram.h>
 #include "sequence.h"
@@ -124,10 +125,13 @@ static const u16 pal_bg[16] = {
 
 static sb_body body;
 static sb_box_motion motion, bench_motion;
-/* Planning previews and sampled turn poses never overlap. */
-static union {
-    fx preview[SB_POINT_COUNT][3];
+/* Sampled turn poses and the single-limb preview pose. The raw
+ * preview coordinates need their own storage: sb_point is wider
+ * than three fx values, so converting in a union would overwrite
+ * later landmarks. */
+static struct {
     sb_point live[SB_POINT_COUNT];
+    fx raw[SB_POINT_COUNT][3];
 } display;
 static const sb_point *view_points = body.points;
 
@@ -294,17 +298,28 @@ static u8 line_cell[LINE_ROWS * 64];     /* pool index, 255 empty;
                                             64 wide: index by shift */
 static u16 line_map[LINE_ROWS * 40];
 static u16 line_cell_of[LINE_POOL];      /* cell each pool tile is in */
-/* BG_A columns 10..39 sit above low-priority fighter sprites. Ghost
- * tiles use the front of the same pool, with transparent pixels. */
-#define GHOST_COLS 30
-static u16 ghost_map[LINE_ROWS][GHOST_COLS];
-static u32 ghost_rows, old_ghost_rows;
-static u16 ghost_tiles;
 static u16 line_tiles_used;
-static u16 prediction_steps, prediction_count;
+/* Planning preview, see preview.h. pv_show means the warrior sprite
+ * currently shows a predicted pose instead of the live pose. The
+ * full forecast pose is cached apart from display.live, which the
+ * single-limb preview and turn playback reuse. */
+static u16 prediction_steps;
+static pred_key prediction_key;
 static bool pv_show;
-static bool pred_on = TRUE;   /* A+B toggles, session only */
+static u8 pred_mode = PRED_SINGLE;
+static sb_point full_preview[SB_POINT_COUNT];
 static fx centers[TURN_STEPS+1][3];
+static bool single_valid, single_moves;
+static u16 single_sel, single_count;
+static u32 single_step;
+static u8 single_state, single_power, single_gravity;
+/* Floor and measures stay anchored to the live pose while the
+ * warrior flips to a predicted pose, so they never rebuild or
+ * flicker with the preview phase. */
+static const sb_point *floor_pelvis(void)
+{
+    return pv_show ? &body.points[SB_PELVIS] : &view_points[SB_PELVIS];
+}
 static u32 line_row_mask;      /* rows with line cells this build */
 static u32 line_prev_row_mask; /* rows queued last build, to clear */
 
@@ -312,6 +327,7 @@ static void reset_body(void)
 {
     prediction_steps = 0;
     pv_show = FALSE;
+    single_valid = FALSE;
     sb_boxes_init(&body, &motion);
     target_start(&ball, &body, mode);
     target_capture(&ball_view, &ball);
@@ -432,6 +448,7 @@ static void remember_pose(void)
 static void restore_pose(void)
 {
     prediction_steps = 0;
+    single_valid = FALSE;
     motion = boundary.state;
     ball = boundary.target;
     target_capture(&ball_view, &ball);
@@ -511,7 +528,7 @@ static void compute_proj(bool update_framing)
         grid.xx = ax; grid.xy = yx;
         grid.zx = az; grid.zy = yz; grid.yy = yy;
     }
-    if (update_framing)
+    if (update_framing && !pv_show)
     {
         /* Fit the warrior below the three HUD rows.
          * The box is measured on screen at the current zoom, so
@@ -568,7 +585,7 @@ static void compute_proj(bool update_framing)
             {
                 /* In flight or during a replay the previous frame may be
                  * several ticks behind. Translate this projection together
-                 * with its props and ghost. Only the zoom needs easing. */
+                 * with its props. Only the zoom needs easing. */
                 cam_cx = mx;
                 cam_cy = my;
                 for (i = 0; i < SB_POINT_COUNT; i++)
@@ -636,22 +653,6 @@ static inline void line_pixel(u16 px, u16 py, u8 color)
     }
 }
 
-static inline void ghost_pixel(u16 x, u16 y, u8 color)
-{
-    if (x < 80 || x >= 320 || y >= LINE_ROWS*8) return;
-    u16 *cell = &ghost_map[y >> 3][(x >> 3)-10];
-    if (!*cell)
-    {
-        if (line_tiles_used == LINE_POOL) return;
-        *cell = TILE_ATTR_FULL(PAL0, TRUE, FALSE, FALSE, LINE_TILE + line_tiles_used);
-        memset(&line_pool[8*line_tiles_used++], 0, 32);
-        ghost_rows |= 1UL << (y >> 3);
-    }
-    u16 idx = (*cell & 0x7ff) - LINE_TILE;
-    u8 *b = (u8 *)&line_pool[idx*8] + (y & 7)*4 + ((x & 7) >> 1);
-    *b = (x & 1) ? (*b & 0xf0) | color : (*b & 0x0f) | (color << 4);
-}
-
 typedef struct { s16 x, y; } screen_pt;
 static screen_pt project(s16 x, s16 y, s16 z)
 {
@@ -661,12 +662,7 @@ static screen_pt project(s16 x, s16 y, s16 z)
     return p;
 }
 
-static screen_pt project_fx(const fx v[3])
-{
-    return project(fx8(v[0]), fx8(v[1]), fx8(v[2]));
-}
-
-static void stroke(s16 x0, s16 y0, s16 x1, s16 y1, u8 color, u16 spacing, bool ghost)
+static void stroke(s16 x0, s16 y0, s16 x1, s16 y1, u8 color, u16 spacing)
 {
     /* DDA in 16.16 with configurable dot spacing. The integer part is a
      * swap, not a shift. divs is the 68000 32/16 divide (v9 called
@@ -689,8 +685,7 @@ static void stroke(s16 x0, s16 y0, s16 x1, s16 y1, u8 color, u16 spacing, bool g
         u16 px = (u16)(x >> 16), py = (u16)(y >> 16);
         x += ix;
         y += iy;
-        if (ghost) ghost_pixel(px, py, color);
-        else line_pixel(px, py, color);
+        line_pixel(px, py, color);
     } while (steps-- > 0);
 }
 
@@ -699,15 +694,7 @@ static void stroke(s16 x0, s16 y0, s16 x1, s16 y1, u8 color, u16 spacing, bool g
 static void clear_lines(void)
 {
     u16 k;
-    if (ghost_rows)
-    {
-        u16 row;
-        for (row = 0; row < LINE_ROWS; row++)
-            if (ghost_rows & (1UL << row))
-                memset(ghost_map[row], 0, sizeof(ghost_map[row]));
-    }
-    ghost_rows = 0;
-    for (k = ghost_tiles; k < line_tiles_used; k++)
+    for (k = 0; k < line_tiles_used; k++)
     {
         u16 cell = line_cell_of[k];
         u16 row = cell >> 6;
@@ -717,7 +704,7 @@ static void clear_lines(void)
             TILE_ATTR_FULL(PAL0, FALSE, FALSE, FALSE, BACKDROP_TILE +
                 backdrop_map[(row + LINE_Y0) * 40 + (cell & 63)]);
     }
-    line_tiles_used = ghost_tiles = 0;
+    line_tiles_used = 0;
     line_row_mask = 0;
 }
 
@@ -727,8 +714,9 @@ static void clear_lines(void)
 static void build_floor(bool moving)
 {
     s16 x, z;
-    s16 cx = (fx8(view_points[SB_PELVIS].x) + 128) >> 8;
-    s16 cz = (fx8(view_points[SB_PELVIS].z) + 128) >> 8;
+    const sb_point *pel = floor_pelvis();
+    s16 cx = (fx8(pel->x) + 128) >> 8;
+    s16 cz = (fx8(pel->z) + 128) >> 8;
     for (z = 2*cz-6; z <= 2*cz+6; z++)
     {
         s32 sx = m16(2*cx-6, grid.xx) + m16(z, grid.zx);
@@ -756,7 +744,7 @@ static void build_floor(bool moving)
 
 static void segment(screen_pt a, screen_pt b, u8 color, u16 spacing)
 {
-    stroke(a.x, a.y, b.x, b.y, color, spacing, FALSE);
+    stroke(a.x, a.y, b.x, b.y, color, spacing);
 }
 
 /* Fill a projected wooden board once per scanline. The two halves
@@ -866,70 +854,6 @@ static void draw_props(void)
     }
 }
 
-/* Cyan next-turn silhouette over the live pose. The clear pixels in
- * the pattern let the original joints show through on the Genesis. */
-static void draw_prediction(bool moving)
-{
-    screen_pt future[SB_POINT_COUNT];
-    screen_pt start = project_fx(centers[0]), end = start;
-    bool moved = FALSE;
-    for (u16 i = 0; i < SB_POINT_COUNT; i++)
-    {
-        future[i] = project_fx(display.preview[i]);
-        if (future[i].x != proj_x[i] || future[i].y != proj_y[i]) moved = TRUE;
-    }
-    if (moved)
-    {
-        for (u16 i = 0; i < SEGMENT_COUNT; i++)
-        {
-            screen_pt a = future[segments[i][0]], b = future[segments[i][1]];
-            stroke(a.x, a.y, b.x, b.y, 14, moving ? 3 : 2, TRUE);
-            if (!moving)
-                stroke(a.x+1, a.y+1, b.x+1, b.y+1, 14, 2, TRUE);
-        }
-        for (u16 i = 0; !moving && i < SB_POINT_COUNT; i++)
-        {
-            s16 x = future[i].x, y = future[i].y - LINE_Y0*8;
-            for (s16 d = -2; d <= 2; d++)
-            {
-                s16 r = 3 - (d < 0 ? -d : d);
-                ghost_pixel(x+d, y-r, 14);
-                ghost_pixel(x+d, y+r, 14);
-            }
-        }
-    }
-    for (u16 i = 1; i <= TURN_STEPS; i++)
-    {
-        screen_pt p = project_fx(centers[i]);
-        stroke(end.x, end.y, p.x, p.y, 8, 1, TRUE);
-        end = p;
-    }
-    s16 dx = end.x-start.x, dy = end.y-start.y;
-    s16 ax = dx < 0 ? -dx : dx, ay = dy < 0 ? -dy : dy;
-    if (ax + ay >= 3)
-    {
-        s16 x = ax*2 < ay ? 0 : dx > 0 ? 1 : -1;
-        s16 y = ay*2 < ax ? 0 : dy > 0 ? 1 : -1;
-        for (s16 i = 0; i < 4; i++)
-        {
-            ghost_pixel(end.x-i*(x-y), end.y-i*(y+x)-24, 8);
-            ghost_pixel(end.x-i*(x+y), end.y-i*(y-x)-24, 8);
-        }
-    }
-    /* Current centre of mass, with a contrasting keyline. */
-    for (s16 d = -4; d <= 4; d++)
-    {
-        ghost_pixel(start.x+d, start.y-23, 7);
-        ghost_pixel(start.x+1, start.y+d-24, 7);
-    }
-    for (s16 d = -4; d <= 4; d++)
-    {
-        ghost_pixel(start.x+d, start.y-24, 15);
-        ghost_pixel(start.x, start.y+d-24, 15);
-    }
-    ghost_pixel(start.x, start.y-24, 8);
-}
-
 /* Rasterise all skeleton segments from the current projection (the
  * one the balls were drawn from) into RAM tiles and tilemap rows. */
 static void build_lines(void)
@@ -938,14 +862,12 @@ static void build_lines(void)
     bool moving = title || cam_yaw != cam_yaw_t ||
                   cam_pitch != cam_pitch_t;
     clear_lines();
-    if (pv_show) draw_prediction(moving);
-    ghost_tiles = line_tiles_used;
     if (!title) draw_props();
     for (s = 0; (show_bones || title) && s < SEGMENT_COUNT; s++)
     {
         u8 a0 = segments[s][0], a1 = segments[s][1];
         u8 color = (proj_z[a0] + proj_z[a1] < 2 * FAR_Z) ? 6 : 5;
-        stroke(proj_x[a0], proj_y[a0], proj_x[a1], proj_y[a1], color, 3, FALSE);
+        stroke(proj_x[a0], proj_y[a0], proj_x[a1], proj_y[a1], color, 3);
     }
     if (!title) build_floor(moving);
     if (line_tiles_used > worst_line_tiles)
@@ -963,19 +885,11 @@ static void queue_lines(void)
                      line_tiles_used * 16, 2);
     for (row = 0; row < LINE_ROWS; row++)
     {
-        if ((ghost_rows | old_ghost_rows) & (1UL << row))
-        {
-            u16 skip = sequence_menu ? 6 : 0;
-            DMA_queueDma(DMA_VRAM, &ghost_map[row][skip],
-                         VDP_getPlaneAddress(BG_A, 10+skip, row+LINE_Y0),
-                         GHOST_COLS-skip, 2);
-        }
         if (rows & ((u32)1 << row))
             DMA_queueDma(DMA_VRAM, &line_map[row * 40],
                          VDP_getPlaneAddress(BG_B, 0, row + LINE_Y0),
                          40, 2);
     }
-    old_ghost_rows = ghost_rows;
     line_prev_row_mask = line_row_mask;
 }
 
@@ -983,14 +897,15 @@ static void queue_lines(void)
 static bool update_lines(bool may_hide)
 {
     static s16 last[3][SB_POINT_COUNT];
-    static bool shown, had_bones, had_preview;
+    static bool shown, had_bones;
     static s16 rope_x, rope_y, rope_z;
     static u16 previous_mode, previous_result;
     static floor_grid previous;
     static s16 cell_x, cell_z;
     static u32 last_build_vt;
-    s16 cx = (fx8(view_points[SB_PELVIS].x) + 128) >> 8;
-    s16 cz = (fx8(view_points[SB_PELVIS].z) + 128) >> 8;
+    const sb_point *pel = floor_pelvis();
+    s16 cx = (fx8(pel->x) + 128) >> 8;
+    s16 cz = (fx8(pel->z) + 128) >> 8;
     u16 i, n = SB_POINT_COUNT;
     bool same = TRUE;
     bool hide = title && (may_hide || !show_bones);
@@ -1000,7 +915,7 @@ static bool update_lines(bool may_hide)
            grid.x == previous.x && grid.y == previous.y &&
            grid.xx == previous.xx && grid.xy == previous.xy &&
            grid.zx == previous.zx && grid.zy == previous.zy && grid.yy == previous.yy &&
-           had_preview == pv_show && previous_mode == mode && previous_result == ball_view.result;
+           previous_mode == mode && previous_result == ball_view.result;
     if (mode == MODE_ROPE && (rope_x != ball_view.xyz[0] ||
         rope_y != ball_view.xyz[1] || rope_z != ball_view.xyz[2])) same = FALSE;
     if (hide && !shown && !line_tiles_used)
@@ -1015,10 +930,10 @@ static bool update_lines(bool may_hide)
                 last[2][i] = proj_z[i];
             }
     if (same && shown && !hide) return TRUE;
-    /* Rasterising prediction, props and floor is the priciest
-     * planning phase while the camera moves (639 of 855 scanlines
-     * rotating in BlastEm). Rebuild at most every second VBlank
-     * then; the settled frame always rebuilds exact. */
+    /* Rasterising props and floor is the priciest planning phase
+     * while the camera moves. Rebuild at most every second VBlank
+     * then; the settled frame always rebuilds exact. The preview
+     * warrior is sprites only and never touches this layer. */
     if (shown && !hide && !in_playback && !replaying &&
         (title || cam_yaw != cam_yaw_t || cam_pitch != cam_pitch_t) &&
         (u32)(vtimer - last_build_vt) < 2)
@@ -1033,7 +948,6 @@ static bool update_lines(bool may_hide)
         shown = FALSE;
         return FALSE;
     }
-    had_preview = pv_show;
     previous_mode = mode;
     previous_result = ball_view.result;
     rope_x = ball_view.xyz[0]; rope_y = ball_view.xyz[1]; rope_z = ball_view.xyz[2];
@@ -1077,29 +991,74 @@ static union {
     turn_cache live;
 } scratch;
 /* Planning, benchmarks and replay never run together. Reuse their
- * scratch body and integrate one real step per idle input poll. */
-static void predict(bool idle)
+ * scratch body for the full forecast, one real step per idle input
+ * poll, then cache the final pose. The warrior itself flips to it.
+ * Single mode caches the selected limb pose the same way. */
+static void preview_pose(u16 sel, bool idle, bool phase)
 {
-    if (!pred_on) { pv_show = FALSE; return; }
-    if (prediction_count != sequence.count)
+    pv_show = FALSE;
+    view_points = body.points;
+    if (pred_mode == PRED_FULL)
     {
-        prediction_count = sequence.count;
-        prediction_steps = 0;
+        pred_key key;
+        key.count = sequence.count;
+        key.step = body.step_count;
+        key.mode = mode;
+        key.power = power10;
+        key.gravity = gravity10;
+        key.mass = mass10;
+        if (!pred_key_same(&key, &prediction_key))
+        {
+            prediction_key = key;
+            prediction_steps = 0;
+        }
+        if (prediction_steps < TURN_STEPS && idle)
+        {
+            sb_boxes_forecast_step(&body, &motion, &scratch.backup,
+                                   &bench_motion, centers,
+                                   prediction_steps++);
+            if (prediction_steps == TURN_STEPS)
+                for (u16 i = 0; i < SB_POINT_COUNT; i++)
+                    full_preview[i] = scratch.backup.points[i];
+        }
+        if (phase && prediction_steps == TURN_STEPS)
+        {
+            view_points = full_preview;
+            pv_show = TRUE;
+        }
+        return;
     }
-    if (prediction_steps < TURN_STEPS && idle)
+    if (!phase) return;
+    if (!single_valid || single_sel != sel ||
+        single_count != sequence.count || single_step != body.step_count ||
+        single_state != body.joints[sel].state ||
+        single_power != power10 || single_gravity != gravity10)
     {
-        sb_boxes_forecast_step(&body, &motion, &scratch.backup, &bench_motion,
-                               centers, prediction_steps++);
-        if (prediction_steps == TURN_STEPS)
+        single_valid = TRUE;
+        single_sel = sel;
+        single_count = sequence.count;
+        single_step = body.step_count;
+        single_state = body.joints[sel].state;
+        single_power = power10;
+        single_gravity = gravity10;
+        single_moves = sb_boxes_preview(&body, &motion, sel,
+                                        display.raw);
+        if (single_moves)
             for (u16 i = 0; i < SB_POINT_COUNT; i++)
             {
-                const sb_point *p = &scratch.backup.points[i];
-                display.preview[i][0] = p->x;
-                display.preview[i][1] = p->y;
-                display.preview[i][2] = p->z;
+                fx x = display.raw[i][0];
+                fx y = display.raw[i][1];
+                fx z = display.raw[i][2];
+                display.live[i].x = x;
+                display.live[i].y = y;
+                display.live[i].z = z;
             }
     }
-    pv_show = prediction_steps == TURN_STEPS;
+    if (single_moves)
+    {
+        view_points = display.live;
+        pv_show = TRUE;
+    }
 }
 
 static u16 bench_count;
@@ -1607,40 +1566,30 @@ static char *put_metres(char *p, u16 value)
     return p;
 }
 
-/* Keep all three world components legible even in a head-on view or
- * when a shift of less than one pixel hides the tip under the cross. */
-static void draw_vector(void)
+/* Preview workflow line. Full shows computing until the cached
+ * pose is ready, then the approve and edit keys. */
+static void draw_prediction_hud(bool active)
 {
-    static u16 visible;   /* 0 blank, 1 COM forecast, 2 PRED OFF */
-    u16 show = debug_hud || title ? 0 : pv_show ? 1 : pred_on ? 0 : 2;
+    static u16 visible;   /* 0 blank, 1 single, 2 full computing, 3 full */
+    u16 show = !active || debug_hud ? 0 :
+               pred_mode == PRED_SINGLE ? 1 :
+               prediction_steps < TURN_STEPS ? 2 : 3;
     if (visible == show) return;
     visible = show;
-    if (show == 2)
-        hud_text_pal(5, "PRED OFF   A+B PRED ON", PAL3);
-    else if (show)
-    {
-        char buf[48];
-        char *p = put_s(buf, "+COM NEXT (CM)");
-        for (u16 axis = 0; axis < 3; ++axis)
-        {
-            fx delta = centers[TURN_STEPS][axis] - centers[0][axis];
-            u32 cm = ((u32)fx_abs(delta)*100 + 32768) >> 16;
-            *p++ = ' ';
-            *p++ = ' ';
-            *p++ = 'X'+axis;
-            *p++ = cm && delta < 0 ? '-' : '+';
-            p = put_u(p, cm);
-        }
-        *p = 0;
-        hud_text_pal(5, buf, PAL2);
-    }
-    else if (!title) hud_text(5, "");
+    if (show == 1)
+        hud_text_pal(5, "PRED SINGLE  A+B FULL", PAL2);
+    else if (show == 2)
+        hud_text_pal(5, "PRED FULL ...  A+B EDIT", PAL3);
+    else if (show == 3)
+        hud_text_pal(5, "PRED FULL  START OK  A+B EDIT", PAL1);
+    else if (!title)
+        hud_text(5, "");
 }
 
 static void draw_measures(bool prompt)
 {
     char buf[64];
-    const sb_point *p = &view_points[SB_PELVIS];
+    const sb_point *p = floor_pelvis();
     s16 x = fx8(p->x) - movie.pose[0].xyz[SB_PELVIS][0];
     s16 z = fx8(p->z) - movie.pose[0].xyz[SB_PELVIS][2];
     char *end = put_metres(put_s(buf, "D "), ground_distance(x,z));
@@ -2222,7 +2171,11 @@ int main(bool hardReset)
             pending_button = 0;
             wait_release = TRUE;
             pressed &= ~abc;
-            if (combo && (pressed & dpad)) combo_action(pressed, sel);
+            if (combo && (pressed & dpad))
+            {
+                pred_mode = PRED_SINGLE;
+                combo_action(pressed, sel);
+            }
             if (combo || orbit) pressed &= ~dpad;
         }
         else if (wait_release)
@@ -2248,14 +2201,13 @@ int main(bool hardReset)
             if (pressed & BUTTON_START) ab_armed = 0;
             if (chord == CHORD_TOGGLE)
             {
-                pred_on = !pred_on;
+                pred_mode = pred_toggle_mode(pred_mode);
                 pv_show = FALSE;
-                prediction_steps = 0;
-                prediction_count = sequence.count;
+                view_points = body.points;
                 pending_button = 0;
                 wait_release = TRUE;
                 pressed &= ~abc;
-                sound(pred_on ? SB_LAND : SB_BLOCK);
+                sound(pred_mode == PRED_FULL ? SB_LAND : SB_BLOCK);
             }
             else if (chord == CHORD_MENU)
             {
@@ -2453,6 +2405,7 @@ int main(bool hardReset)
                 {
                     sequence.count = seq_before_turn(&sequence, recorded);
                     sequence_menu = at_end = editing = FALSE;
+                    pred_mode = PRED_SINGLE;
                     if (movie.steps == boundary.steps && undo.steps < movie.steps)
                     {
                         boundary = undo;
@@ -2524,9 +2477,11 @@ int main(bool hardReset)
                 chunk_pending = TRUE;
                 play_phase = turn_frame = 0;
                 pv_show = FALSE;
+                pred_mode = PRED_SINGLE;
+                single_valid = FALSE;
                 prediction_steps = 0;
                 combo_notice = 0;
-                draw_vector();
+                draw_prediction_hud(FALSE);
                 hud_text(0, "CALCULATING");
                 draw_fighter(sel, FALSE);
                 update_lines(TRUE);
@@ -2548,6 +2503,8 @@ int main(bool hardReset)
             bool from_title = title;
             combo_notice = 0;
             pv_show = FALSE;
+            pred_mode = PRED_SINGLE;
+            single_valid = FALSE;
             prediction_steps = 0;
             title = sequence_menu = at_end = FALSE;
             pending_button = 0;
@@ -2624,12 +2581,14 @@ int main(bool hardReset)
             u16 old_sel = sel;
             if (group && (pressed & dpad))
             {
+                pred_mode = PRED_SINGLE;
                 u16 row = pressed & BUTTON_UP ? UPPER_ROW :
                           pressed & BUTTON_DOWN ? LOWER_ROW : EXTRA_ROW;
                 sel = joint_rows[row];
             }
             else if ((pressed & (BUTTON_UP | BUTTON_DOWN)) && !(pad & BUTTON_START))
             {
+                pred_mode = PRED_SINGLE;
                 u16 delta = pressed & BUTTON_DOWN ? 1 : SB_JOINT_COUNT-1;
                 sel = joint_rows[(joint_row(sel) + delta) % SB_JOINT_COUNT];
             }
@@ -2650,6 +2609,7 @@ int main(bool hardReset)
                 hud = FALSE;
             if (code >= 0)
             {
+                pred_mode = PRED_SINGLE;
                 if (!seq_edit(&sequence, &body, (u8)code))
                 {
                     hud = FALSE;
@@ -2883,21 +2843,28 @@ int main(bool hardReset)
              * field moves. Framing ease must have stopped, shown
              * by a draw that left scale and centre untouched. */
             static bool sat_settled;
-            static u16 sat_sel, sat_yaw, sat_pitch, sat_mode;
+            static u16 sat_sel, sat_yaw, sat_pitch, sat_mode, sat_count;
             static s16 sat_scale_q, sat_cx, sat_cy;
             static s16 sat_ball[3];
             static u32 sat_step;
-            static bool sat_ring;
+            static bool sat_ring, sat_pv;
+            static u8 sat_pred, sat_state;
+            /* Ring phase offset by half a flip so it is visible in
+             * both the current and predicted pose. */
             bool ring = !title && !sequence_menu && !run_prompt &&
-                        ((frame >> 3) & 1);
+                        (((vtimer + 4) >> 3) & 1);
             bool can_cache = !title && !sequence_menu && !run_prompt &&
                              !replaying && !preparing &&
-                             view_points == body.points &&
                              cam_yaw == cam_yaw_t && cam_pitch == cam_pitch_t;
             pv_show = FALSE;
-            if (!title && !sequence_menu && !run_prompt) predict(!pad);
+            view_points = body.points;
+            if (!title && !sequence_menu && !run_prompt)
+                preview_pose(sel, !pad, pred_phase(vtimer));
             prof_mark(PH_IN, &t_mark);
             if (can_cache && sat_settled && sat_sel == sel &&
+                sat_pv == pv_show && sat_pred == pred_mode &&
+                sat_count == sequence.count &&
+                sat_state == body.joints[sel].state &&
                 sat_ring == ring && sat_yaw == cam_yaw &&
                 sat_pitch == cam_pitch && sat_mode == mode &&
                 sat_scale_q == cam_scale_q && sat_cx == cam_cx &&
@@ -2914,6 +2881,9 @@ int main(bool hardReset)
                 sat_settled = can_cache && pre_scale_q == cam_scale_q &&
                               pre_cx == cam_cx && pre_cy == cam_cy;
                 sat_sel = sel; sat_ring = ring; sat_yaw = cam_yaw;
+                sat_pv = pv_show; sat_pred = pred_mode;
+                sat_count = sequence.count;
+                sat_state = body.joints[sel].state;
                 sat_pitch = cam_pitch; sat_mode = mode;
                 sat_scale_q = cam_scale_q; sat_cx = cam_cx;
                 sat_cy = cam_cy; sat_step = body.step_count;
@@ -2929,7 +2899,8 @@ int main(bool hardReset)
             count_scanlines();   /* debug stat, only on still frames */
         prof_mark(PH_LN, &t_mark);
 
-        draw_vector();
+        draw_prediction_hud(!title && !sequence_menu && !replaying &&
+                            !preparing && !play_steps_left && !run_prompt);
         if (!title && !debug_hud) draw_measures(run_prompt);
         view_points = body.points;
         match_frames += dt;

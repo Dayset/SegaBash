@@ -6,7 +6,7 @@ joints, then watch the move play out under physics. The character uses
 shaded spheres for joints and pill-shaped sprites for the long bones and
 torso.
 
-![A kick with the full-body preview for the following turn](docs/soccer-preview.png)
+![A kick in Soccer mode](docs/soccer-preview.png)
 
 ## Start a challenge
 
@@ -31,24 +31,27 @@ A score stays cleared until you undo the winning turn or start again.
 Finish & Play saves the mode, settings and commands. Older saves still load
 with their original free-flying training ball.
 
-### Read the next move
+### Edit, preview, approve
 
-Pause after an edit. A translucent cyan outline connects all 21 predicted
-landmarks at the end of the next five steps. A white cross marks the current
-center of mass. A gold track connects its predicted positions, with an arrow
-when the motion is large enough to see. **+COM NEXT (CM)** shows the signed
-displacement in centimeters along X (forward), Y (up) and Z (sideways).
-These axes stay fixed as the camera rotates. The outline disappears when the
-pose would stay unchanged. The Genesis simulates transparency with a dotted
-pattern. The forecast covers one normal turn and is hidden while
-choosing a longer run.
+Planning starts in **PRED SINGLE**, the editing mode. Set each joint
+individually. The warrior itself flips every 8 frames between the current
+pose and where the selected limb alone would move over one turn. Hold and
+relax show no flip for that joint.
 
-The preview steps a private copy of the entire solver and includes support,
-gravity, momentum and simultaneous commands. It computes one step per idle
-input poll. It leaves the fighter, props, recording and undo history alone.
-Press **A+B** in planning to toggle the forecast off or back on. Off
-skips the forecast simulation and drawing entirely, which is the
-performance escape hatch. The setting lasts for the session.
+Press **A+B** for **PRED FULL**. The game first caches the full five-step
+forecast, one solver step per idle input poll, showing **PRED FULL ...**
+while it computes. Then the warrior flips every 8 frames between the
+current pose and the full predicted pose, with all commands, support,
+gravity and momentum included. No ghost outline is drawn. The forecast
+leaves the fighter, props, recording and undo history alone, and moving
+the joint cursor does not invalidate the cache. Any command edit does.
+
+In full preview, tap **Start** to approve and play the turn, or hold Start
+to choose a longer run. Press **A+B** to return to single editing with the
+commands unchanged. A direct joint edit, selection move or combo action
+also returns to single and applies. After an approved turn, planning is
+back in single for the next edit. **A+B+C** still opens the menu and never
+switches preview mode.
 
 The floor has half-meter ticks and meter crosses. Gold marks the origin.
 **D** is horizontal distance from guard in any direction. **H** is hip

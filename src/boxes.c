@@ -1279,6 +1279,35 @@ void sb_boxes_step(sb_body *b,sb_box_motion *m)
     } else m->quiet=0;
 }
 
+int sb_boxes_preview(const sb_body *b,const sb_box_motion *m,int j,fx out[][3])
+{
+    I angle[SB_JOINT_COUNT], speed, used;
+    V row[3];
+    L torque, inertia;
+    const Pose *p;
+    int i,state;
+    const sb_point *root=&b->points[SB_PELVIS];
+    if(j<0 || j>=SB_JOINT_COUNT) return 0;
+    state=b->joints[j].state;
+    if(state!=SB_CONTRACT && state!=SB_EXTEND) return 0;
+    for(i=0;i<SB_JOINT_COUNT;i++) angle[i]=m->angle[i];
+    orient(m->turn,row);
+    strain(fit(m->angle),weight(m,row,b->gravity_step),j,&torque,&inertia);
+    speed=m->speed[j];
+    for(i=0;i<5;i++) {
+        speed=motor(m->power10,j,state,angle[j],speed,torque,inertia,&used);
+        angle[j]=clamp(angle[j]+speed,range[j].min*BOX_DEG,range[j].max*BOX_DEG);
+    }
+    if(angle[j]==m->angle[j]) return 0;
+    p=fit(angle);
+    for(i=0;i<SB_POINT_COUNT;i++) {
+        V w=world(row,p->pt[i]);
+        out[i][0]=root->x+(fx)w.x*16;
+        out[i][1]=root->y+(fx)w.y*16;
+        out[i][2]=root->z+(fx)w.z*16;
+    }
+    return 1;
+}
 void sb_boxes_forecast_step(const sb_body *source, const sb_box_motion *motion,
                             sb_body *copy, sb_box_motion *state, fx centers[][3],
                             uint16_t step)
