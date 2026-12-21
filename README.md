@@ -46,6 +46,9 @@ choosing a longer run.
 The preview steps a private copy of the entire solver and includes support,
 gravity, momentum and simultaneous commands. It computes one step per idle
 input poll. It leaves the fighter, props, recording and undo history alone.
+Press **A+B** in planning to toggle the forecast off or back on. Off
+skips the forecast simulation and drawing entirely, which is the
+performance escape hatch. The setting lasts for the session.
 
 The floor has half-meter ticks and meter crosses. Gold marks the origin.
 **D** is horizontal distance from guard in any direction. **H** is hip

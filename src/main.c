@@ -2,6 +2,7 @@
 #include "physics.h"
 #include "boxes.h"
 #include "target.h"
+#include "chord.h"
 #include "samples.h"
 #include <sram.h>
 #include "sequence.h"
@@ -302,6 +303,7 @@ static u16 ghost_tiles;
 static u16 line_tiles_used;
 static u16 prediction_steps, prediction_count;
 static bool pv_show;
+static bool pred_on = TRUE;   /* A+B toggles, session only */
 static fx centers[TURN_STEPS+1][3];
 static u32 line_row_mask;      /* rows with line cells this build */
 static u32 line_prev_row_mask; /* rows queued last build, to clear */
@@ -634,7 +636,7 @@ static inline void line_pixel(u16 px, u16 py, u8 color)
     }
 }
 
-static void ghost_pixel(u16 x, u16 y, u8 color)
+static inline void ghost_pixel(u16 x, u16 y, u8 color)
 {
     if (x < 80 || x >= 320 || y >= LINE_ROWS*8) return;
     u16 *cell = &ghost_map[y >> 3][(x >> 3)-10];
@@ -697,7 +699,13 @@ static void stroke(s16 x0, s16 y0, s16 x1, s16 y1, u8 color, u16 spacing, bool g
 static void clear_lines(void)
 {
     u16 k;
-    if (ghost_rows) memset(ghost_map, 0, sizeof(ghost_map));
+    if (ghost_rows)
+    {
+        u16 row;
+        for (row = 0; row < LINE_ROWS; row++)
+            if (ghost_rows & (1UL << row))
+                memset(ghost_map[row], 0, sizeof(ghost_map[row]));
+    }
     ghost_rows = 0;
     for (k = ghost_tiles; k < line_tiles_used; k++)
     {
@@ -716,7 +724,7 @@ static void clear_lines(void)
 /* Marks stay on world coordinates as the fighter moves. Crosses at
  * metre intersections, small ticks at half metres and gold at zero.
  * Use the existing background pool, with no extra sprite slots. */
-static void build_floor(void)
+static void build_floor(bool moving)
 {
     s16 x, z;
     s16 cx = (fx8(view_points[SB_PELVIS].x) + 128) >> 8;
@@ -729,6 +737,7 @@ static void build_floor(void)
         {
             s16 px = grid.x + (sx >> 9), py = grid.y + (sy >> 9);
             bool major = !((x | z) & 1);
+            if (moving && !major) continue;
             u8 color = (!x && !z) ? 8 : major ? 14 : 5;
             if ((x & z & 1) || px < 1 || px >= 319 || py < LINE_Y0*8+1 ||
                 py >= (LINE_Y0+LINE_ROWS)*8-1) continue;
@@ -802,7 +811,7 @@ static void draw_props(void)
     {
         screen_pt pivot = project(ROPE_X, ROPE_Y+ROPE_LENGTH, 0);
         screen_pt bob = project(ball_view.xyz[0], ball_view.xyz[1], ball_view.xyz[2]);
-        segment(pivot, bob, 8, 1);
+        segment(pivot, bob, 8, 2);
         ++pivot.x; ++bob.x;
         segment(pivot, bob, 15, 3);
     }
@@ -859,7 +868,7 @@ static void draw_props(void)
 
 /* Cyan next-turn silhouette over the live pose. The clear pixels in
  * the pattern let the original joints show through on the Genesis. */
-static void draw_prediction(void)
+static void draw_prediction(bool moving)
 {
     screen_pt future[SB_POINT_COUNT];
     screen_pt start = project_fx(centers[0]), end = start;
@@ -874,10 +883,11 @@ static void draw_prediction(void)
         for (u16 i = 0; i < SEGMENT_COUNT; i++)
         {
             screen_pt a = future[segments[i][0]], b = future[segments[i][1]];
-            stroke(a.x, a.y, b.x, b.y, 14, 2, TRUE);
-            stroke(a.x+1, a.y+1, b.x+1, b.y+1, 14, 2, TRUE);
+            stroke(a.x, a.y, b.x, b.y, 14, moving ? 3 : 2, TRUE);
+            if (!moving)
+                stroke(a.x+1, a.y+1, b.x+1, b.y+1, 14, 2, TRUE);
         }
-        for (u16 i = 0; i < SB_POINT_COUNT; i++)
+        for (u16 i = 0; !moving && i < SB_POINT_COUNT; i++)
         {
             s16 x = future[i].x, y = future[i].y - LINE_Y0*8;
             for (s16 d = -2; d <= 2; d++)
@@ -925,8 +935,10 @@ static void draw_prediction(void)
 static void build_lines(void)
 {
     u16 s;
+    bool moving = title || cam_yaw != cam_yaw_t ||
+                  cam_pitch != cam_pitch_t;
     clear_lines();
-    if (pv_show) draw_prediction();
+    if (pv_show) draw_prediction(moving);
     ghost_tiles = line_tiles_used;
     if (!title) draw_props();
     for (s = 0; (show_bones || title) && s < SEGMENT_COUNT; s++)
@@ -935,7 +947,7 @@ static void build_lines(void)
         u8 color = (proj_z[a0] + proj_z[a1] < 2 * FAR_Z) ? 6 : 5;
         stroke(proj_x[a0], proj_y[a0], proj_x[a1], proj_y[a1], color, 3, FALSE);
     }
-    if (!title) build_floor();
+    if (!title) build_floor(moving);
     if (line_tiles_used > worst_line_tiles)
         worst_line_tiles = line_tiles_used;
 }
@@ -976,6 +988,7 @@ static bool update_lines(bool may_hide)
     static u16 previous_mode, previous_result;
     static floor_grid previous;
     static s16 cell_x, cell_z;
+    static u32 last_build_vt;
     s16 cx = (fx8(view_points[SB_PELVIS].x) + 128) >> 8;
     s16 cz = (fx8(view_points[SB_PELVIS].z) + 128) >> 8;
     u16 i, n = SB_POINT_COUNT;
@@ -1002,6 +1015,14 @@ static bool update_lines(bool may_hide)
                 last[2][i] = proj_z[i];
             }
     if (same && shown && !hide) return TRUE;
+    /* Rasterising prediction, props and floor is the priciest
+     * planning phase while the camera moves (639 of 855 scanlines
+     * rotating in BlastEm). Rebuild at most every second VBlank
+     * then; the settled frame always rebuilds exact. */
+    if (shown && !hide && !in_playback && !replaying &&
+        (title || cam_yaw != cam_yaw_t || cam_pitch != cam_pitch_t) &&
+        (u32)(vtimer - last_build_vt) < 2)
+        return TRUE;
     if (hide)
     {
         if (shown || line_tiles_used)
@@ -1019,6 +1040,7 @@ static bool update_lines(bool may_hide)
     previous = grid;
     cell_x = cx; cell_z = cz;
     had_bones = show_bones;
+    last_build_vt = vtimer;
     build_lines();
     queue_lines();
     shown = TRUE;
@@ -1058,6 +1080,7 @@ static union {
  * scratch body and integrate one real step per idle input poll. */
 static void predict(bool idle)
 {
+    if (!pred_on) { pv_show = FALSE; return; }
     if (prediction_count != sequence.count)
     {
         prediction_count = sequence.count;
@@ -1588,11 +1611,13 @@ static char *put_metres(char *p, u16 value)
  * when a shift of less than one pixel hides the tip under the cross. */
 static void draw_vector(void)
 {
-    static bool visible;
-    bool show = pv_show && !debug_hud && !title;
+    static u16 visible;   /* 0 blank, 1 COM forecast, 2 PRED OFF */
+    u16 show = debug_hud || title ? 0 : pv_show ? 1 : pred_on ? 0 : 2;
     if (visible == show) return;
     visible = show;
-    if (show)
+    if (show == 2)
+        hud_text_pal(5, "PRED OFF   A+B PRED ON", PAL3);
+    else if (show)
     {
         char buf[48];
         char *p = put_s(buf, "+COM NEXT (CM)");
@@ -1628,7 +1653,14 @@ static void draw_measures(bool prompt)
     *end++ = '1' + slot;
     if (editing) end = put_s(end, " REC");
     *end = 0;
-    hud_text(2, buf);
+    {
+        static char prev[64];
+        if (strcmp(buf, prev))
+        {
+            strcpy(prev, buf);
+            hud_text(2, buf);
+        }
+    }
     if (!prompt && !sequence_menu && !replaying && !editing && !combo_notice)
     {
         const char *msg = goals[mode];
@@ -2013,6 +2045,7 @@ int main(bool hardReset)
     const u16 abc = BUTTON_A | BUTTON_B | BUTTON_C;
     const u16 dpad = BUTTON_UP | BUTTON_DOWN | BUTTON_LEFT | BUTTON_RIGHT;
     bool b_turned = FALSE;   /* B was used as a modifier */
+    int ab_armed = 0;        /* A+B chord held, toggle on release */
     bool wait_release = FALSE;
     u16 recorded = 0, prep_left = 0, cue_pos = 0;
     bool rewinding = FALSE;
@@ -2185,6 +2218,7 @@ int main(bool hardReset)
          * Swallow the chord until all three buttons are up. */
         if (group || combo || (planning && orbit))
         {
+            ab_armed = 0;
             pending_button = 0;
             wait_release = TRUE;
             pressed &= ~abc;
@@ -2198,7 +2232,43 @@ int main(bool hardReset)
         }
         else if (!title && !sequence_menu && !replaying && !preparing && !play_steps_left && !run_prompt)
         {
-            if ((pad & abc) == abc || (pressed & BUTTON_Y))
+            /* A+B toggles prediction on release. C joining turns
+             * it into the ABC menu with no toggle, see chord.h. */
+            unsigned bits = ((pad & BUTTON_A) ? 1 : 0) |
+                            ((pad & BUTTON_B) ? 2 : 0) |
+                            ((pad & BUTTON_C) ? 4 : 0);
+            unsigned pbits = ((pressed & BUTTON_A) ? 1 : 0) |
+                             ((pressed & BUTTON_B) ? 2 : 0) |
+                             ((pressed & BUTTON_C) ? 4 : 0);
+            unsigned rbits = ((released & BUTTON_A) ? 1 : 0) |
+                             ((released & BUTTON_B) ? 2 : 0) |
+                             ((released & BUTTON_C) ? 4 : 0);
+            int chord = (pressed & BUTTON_START) ? CHORD_NONE
+                        : ab_chord(&ab_armed, bits, pbits, rbits);
+            if (pressed & BUTTON_START) ab_armed = 0;
+            if (chord == CHORD_TOGGLE)
+            {
+                pred_on = !pred_on;
+                pv_show = FALSE;
+                prediction_steps = 0;
+                prediction_count = sequence.count;
+                pending_button = 0;
+                wait_release = TRUE;
+                pressed &= ~abc;
+                sound(pred_on ? SB_LAND : SB_BLOCK);
+            }
+            else if (chord == CHORD_MENU)
+            {
+                pending_button = 0;
+                wait_release = TRUE;
+                pressed = BUTTON_Y;
+            }
+            else if (chord == CHORD_SWALLOW)
+            {
+                pending_button = 0;
+                pressed &= ~abc;
+            }
+            else if ((pad & abc) == abc || (pressed & BUTTON_Y))
             {
                 pending_button = 0;
                 wait_release = TRUE;
@@ -2807,11 +2877,50 @@ int main(bool hardReset)
         }
         else
         {
+            /* Settled planning: pose, camera and ring unchanged
+             * means the sprite table in VRAM is already exact.
+             * Skip projection, sort and sprite DMA until a key
+             * field moves. Framing ease must have stopped, shown
+             * by a draw that left scale and centre untouched. */
+            static bool sat_settled;
+            static u16 sat_sel, sat_yaw, sat_pitch, sat_mode;
+            static s16 sat_scale_q, sat_cx, sat_cy;
+            static s16 sat_ball[3];
+            static u32 sat_step;
+            static bool sat_ring;
+            bool ring = !title && !sequence_menu && !run_prompt &&
+                        ((frame >> 3) & 1);
+            bool can_cache = !title && !sequence_menu && !run_prompt &&
+                             !replaying && !preparing &&
+                             view_points == body.points &&
+                             cam_yaw == cam_yaw_t && cam_pitch == cam_pitch_t;
             pv_show = FALSE;
             if (!title && !sequence_menu && !run_prompt) predict(!pad);
             prof_mark(PH_IN, &t_mark);
-            draw_fighter(sel,
-                         !title && !sequence_menu && !run_prompt && ((frame >> 3) & 1));
+            if (can_cache && sat_settled && sat_sel == sel &&
+                sat_ring == ring && sat_yaw == cam_yaw &&
+                sat_pitch == cam_pitch && sat_mode == mode &&
+                sat_scale_q == cam_scale_q && sat_cx == cam_cx &&
+                sat_cy == cam_cy && sat_step == body.step_count &&
+                sat_ball[0] == ball_view.xyz[0] &&
+                sat_ball[1] == ball_view.xyz[1] &&
+                sat_ball[2] == ball_view.xyz[2])
+                frames_drawn++;
+            else
+            {
+                s16 pre_scale_q = cam_scale_q, pre_cx = cam_cx,
+                    pre_cy = cam_cy;
+                draw_fighter(sel, ring);
+                sat_settled = can_cache && pre_scale_q == cam_scale_q &&
+                              pre_cx == cam_cx && pre_cy == cam_cy;
+                sat_sel = sel; sat_ring = ring; sat_yaw = cam_yaw;
+                sat_pitch = cam_pitch; sat_mode = mode;
+                sat_scale_q = cam_scale_q; sat_cx = cam_cx;
+                sat_cy = cam_cy; sat_step = body.step_count;
+                sat_ball[0] = ball_view.xyz[0];
+                sat_ball[1] = ball_view.xyz[1];
+                sat_ball[2] = ball_view.xyz[2];
+            }
         }
         prof_mark(PH_DR, &t_mark);
         /* Queue the floor, optional bones and sprites for the same VBlank. */

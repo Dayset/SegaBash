@@ -5,6 +5,7 @@
 #include "boxes.h"
 #include "target.h"
 #include "attract.h"
+#include "chord.h"
 
 static sb_body body;
 static sb_box_motion motion;
@@ -666,6 +667,33 @@ static void prediction(void)
     }
 }
 
+static void chord_toggle(void)
+{
+    int armed = 0;
+    /* Plain A tap never arms. */
+    assert(ab_chord(&armed, 1, 1, 0) == CHORD_NONE);
+    assert(ab_chord(&armed, 0, 0, 1) == CHORD_NONE);
+    /* A then B, release B: one toggle. */
+    assert(ab_chord(&armed, 1, 1, 0) == CHORD_NONE);
+    assert(ab_chord(&armed, 3, 2, 0) == CHORD_SWALLOW);
+    assert(ab_chord(&armed, 3, 0, 0) == CHORD_SWALLOW);
+    assert(ab_chord(&armed, 1, 0, 2) == CHORD_TOGGLE);
+    assert(!armed);
+    /* Simultaneous A+B, release both: one toggle. */
+    assert(ab_chord(&armed, 3, 3, 0) == CHORD_SWALLOW);
+    assert(ab_chord(&armed, 0, 0, 3) == CHORD_TOGGLE);
+    /* Staggered A+B+C: menu, no toggle. */
+    assert(ab_chord(&armed, 1, 1, 0) == CHORD_NONE);
+    assert(ab_chord(&armed, 3, 2, 0) == CHORD_SWALLOW);
+    assert(ab_chord(&armed, 7, 4, 0) == CHORD_MENU);
+    assert(!armed);
+    /* Simultaneous ABC: no arm, caller opens menu. */
+    assert(ab_chord(&armed, 7, 7, 0) == CHORD_NONE);
+    /* A+C is not the chord. */
+    assert(ab_chord(&armed, 5, 5, 0) == CHORD_NONE);
+    puts("A+B prediction chord passed");
+}
+
 int main(void)
 {
     int j, state;
@@ -677,6 +705,7 @@ int main(void)
     target_hits();
     challenges();
     prediction();
+    chord_toggle();
     puts("Five challenges, free play and full-turn prediction passed");
     mass_centre();
     flight();
