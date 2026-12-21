@@ -7,10 +7,10 @@ reflection. Rectangular containers limit transparent scanline width.
 import math
 import pathlib
 
-SIZES = list(range(5, 33))        # ball diameters, 1 px steps
+SIZES = list(range(3, 33))        # ball diameters, 1 px steps; 3-4 keep wide zoom proportions
 DETAIL_SIZES = [16, 24, 32]
 RING_SIZES = list(range(10, 33, 2))
-CAPSULES = ((16, 10), (24, 11), (32, 14))
+CAPSULES = ((6, 3), (9, 4), (12, 6), (16, 8), (24, 11), (32, 14))
 LX, LY, LZ = -0.45, -0.55, 0.70
 _norm = math.sqrt(LX * LX + LY * LY + LZ * LZ)
 LX, LY, LZ = LX / _norm, LY / _norm, LZ / _norm

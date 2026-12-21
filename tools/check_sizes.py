@@ -24,17 +24,23 @@ def desired(base, scale, factor):
 
 
 def size_steps():
+    # Manual zoom reaches scale 64. Below 5 px a 1 px step is
+    # over 21% by arithmetic, so the relative bound applies from
+    # 5 px up and the absolute step is checked everywhere.
     worst = 0
     for base in sorted(set(BASES.values())):
         for factor in range(230, 283):
-            prev = desired(base, 80, factor)
-            for scale in range(81, 331):
+            prev = desired(base, 64, factor)
+            for scale in range(65, 331):
                 curr = desired(base, scale, factor)
-                worst = max(worst, curr / prev - 1)
-                if factor > 230:
+                if curr - prev > 1:
+                    raise SystemExit("Diameter jumps over 1 px")
+                if prev >= 5:
+                    worst = max(worst, curr / prev - 1)
+                if factor > 230 and desired(base, scale, factor-1) >= 5:
                     worst = max(worst, curr / desired(base, scale, factor-1) - 1)
                 prev = curr
-    print(f"Maximum diameter step in zoom/depth sweep {100 * worst:.1f}%")
+    print(f"Maximum diameter step from 5 px in zoom/depth sweep {100 * worst:.1f}%")
     if worst > .21:
         raise SystemExit("Diameter step exceeds 21%")
 
@@ -98,10 +104,11 @@ def tile_budget():
         raise SystemExit("Stale sprite header. Run tools/gen_sphere.py")
     lines = definition(MAIN, "LINE_POOL")
     backdrop = definition((SRC / "backdrop.h").read_text(), "BACKDROP_TILE_COUNT")
-    end = 16 + total + lines + backdrop
+    marker = definition(MAIN, "MARKER_TILE_COUNT")
+    end = 16 + total + lines + backdrop + marker
     font = 0xC000 // 32 - 96
     print(f"{total} sprite tiles including {bones} capsule tiles, {lines} dynamic, "
-          f"{backdrop} backdrop. {font - end} tiles free before font.")
+          f"{backdrop} backdrop, {marker} marker. {font - end} tiles free before font.")
     if end > font:
         raise SystemExit("Artwork overlaps the SGDK font")
 

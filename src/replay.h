@@ -72,6 +72,40 @@ static inline void replay_turn_sample(const sb_pose *poses, uint16_t index,
     }
 }
 
+/* Sub-step sample: tick_q8 is steps in 8.8, so Normal replay at
+ * half a step per display frame and Slow at an eighth both get a
+ * fresh interpolated pose every refresh, up to 60 per second.
+ * Keys may be decimated by shift; interpolation spans the whole
+ * key interval, not just whole steps. */
+static void replay_sample_q8(const sb_replay *r, uint32_t tick_q8,
+                             sb_body *view)
+{
+    uint32_t duration_q8 = (uint32_t)r->steps << 8;
+    uint16_t key, start, span;
+    int16_t weight;
+    const sb_pose *a, *b;
+    uint16_t i;
+    if (tick_q8 > duration_q8) tick_q8 = duration_q8;
+    key = (uint16_t)((tick_q8 >> 8) >> r->shift);
+    start = (uint16_t)(key << r->shift);
+    span = (uint16_t)(1 << r->shift);
+    if (r->steps - start < span) span = (uint16_t)(r->steps - start);
+    if (!span || tick_q8 == ((uint32_t)start << 8))
+        weight = 0;
+    else
+        /* span is a power of two, so the weight is a shift. */
+        weight = (int16_t)((tick_q8 - ((uint32_t)start << 8)) >> r->shift);
+    if (weight > 256) weight = 256;
+    a = &r->pose[key];
+    b = weight ? a + 1 : a;
+    for (i = 0; i < SB_POINT_COUNT; ++i) {
+        sb_point *p = &view->points[i];
+        p->x = replay_axis(a->xyz[i][0], b->xyz[i][0], weight);
+        p->y = replay_axis(a->xyz[i][1], b->xyz[i][1], weight);
+        p->z = replay_axis(a->xyz[i][2], b->xyz[i][2], weight);
+    }
+}
+
 /* One display tick per step. The last interval may be shorter. */
 static void replay_sample(const sb_replay *r, uint16_t tick, sb_body *view)
 {

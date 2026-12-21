@@ -73,6 +73,26 @@ static void test_cache(void)
         replay_sample(&movie, tick, &view);
         assert(view.points[SB_HEAD].x == ((int32_t)tick - 2000) * 256);
     }
+    /* Sub-step interpolation: eighth-step samples between keys
+     * are distinct, monotonic, and land exact on the keys. */
+    b.points[SB_HEAD].x = 0;
+    replay_reset(&movie, &b);
+    for (i = 1; i <= 40; ++i) {
+        b.points[SB_HEAD].x = (int32_t)i * 2560;
+        replay_append(&movie, &b);
+    }
+    {
+        int32_t prev = -1;
+        uint32_t q;
+        for (q = 0; q <= 40u * 256; q += 32) {
+            replay_sample_q8(&movie, q, &view);
+            assert(view.points[SB_HEAD].x > prev);
+            prev = view.points[SB_HEAD].x;
+            if (!(q & 255))
+                assert(view.points[SB_HEAD].x == (int32_t)(q >> 8) * 2560);
+        }
+        printf("replay q8 interpolation: 321 distinct eighth-step poses\n");
+    }
     replay_reset(&movie, &b);
     for (i = 0; i < 125; ++i) {
         int j;
