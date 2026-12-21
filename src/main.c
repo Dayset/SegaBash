@@ -2,6 +2,7 @@
 #include "physics.h"
 #include "boxes.h"
 #include "target.h"
+#include "collide.h"
 #include "chord.h"
 #include "preview.h"
 #include "camera.h"
@@ -17,6 +18,8 @@
 #define LINE_TILE   (BALL_TILE + SPHERE_TILE_COUNT)
 #define LINE_POOL   192
 #define BACKDROP_TILE (LINE_TILE + LINE_POOL)
+#define MARKER_TILE (BACKDROP_TILE + BACKDROP_TILE_COUNT)
+#define MARKER_TILE_COUNT 4
 /* tools/check_sizes.py checks the generated layout against the font. */
 #define LINE_Y0     3               /* first tile row of line layer */
 #define LINE_ROWS   22              /* rows 3..24, above floor row 25 */
@@ -142,6 +145,18 @@ static const u16 pal_bg[16] = {
     RGB3_3_3_TO_VDPCOLOR(7,7,7)
 };
 
+/* Red X collision marker, 16x16 sprite, PAL1 reds. Tiles in
+ * sprite order: top-left, bottom-left, top-right, bottom-right. */
+static const u32 marker_tiles[MARKER_TILE_COUNT * 8] = {
+    0x00000000, 0x00000000, 0x00665000, 0x00666500,
+    0x00566650, 0x00056665, 0x00005666, 0x00000566,
+    0x00000566, 0x00005666, 0x00056665, 0x00566650,
+    0x00666500, 0x00665000, 0x00000000, 0x00000000,
+    0x00000000, 0x00000000, 0x00056600, 0x00566600,
+    0x05666500, 0x56665000, 0x66650000, 0x66500000,
+    0x66500000, 0x66650000, 0x56665000, 0x05666500,
+    0x00566600, 0x00056600, 0x00000000, 0x00000000
+};
 static sb_body body;
 static sb_box_motion motion, bench_motion;
 /* Sampled turn poses and the single-limb preview pose. The raw
@@ -188,6 +203,11 @@ static void sound(u8 events)
 }
 static bool preparing, replaying, sequence_menu, at_end, saved;
 static u16 replay_pos, choice;
+static bool replay_slow;
+static u32 replay_clock;   /* steps in 8.8 */
+static u32 replay_last_vt;
+static u32 replay_dirty;   /* joint rows waiting to redraw */
+static u8 replay_hud_stage;
 static bool debug_hud;   /* STATS on the title screen */
 static bool snap_framing;      /* benchmarks: framing target now */
 static u16 scan_bench[4];      /* side, angled, front, back */
@@ -333,7 +353,14 @@ static fx centers[TURN_STEPS+1][3];
 static bool single_valid, single_moves;
 static u16 single_sel, single_count;
 static u32 single_step;
-static u8 single_state, single_power, single_gravity;
+static u8 single_state, single_power, single_gravity, single_mode;
+/* Predicted collision markers, see collide.h. Fresh contacts
+ * accumulate over the forecast steps, markers are the merged
+ * deepest few drawn as red X sprites in the predicted phase. */
+static sb_hits hit_base, hit_scan, hit_fresh;
+static sb_hit hit_markers[SB_HIT_MAX];
+static u8 hit_count;
+static bool hit_ready;
 /* Floor and measures stay anchored to the live pose while the
  * warrior flips to a predicted pose, so they never rebuild or
  * flicker with the preview phase. */
@@ -408,29 +435,37 @@ static void sample_ball(const sb_target_key *a, const sb_target_key *b, u16 weig
     ball_view.hit_tick = weight == 256 ? b->hit_tick : a->hit_tick;
 }
 
-static void sample_movie(u16 tick)
+/* Sub-step movie sample for replay: warrior and prop interpolate
+ * together at the fractional tick. */
+static void sample_movie_q8(u32 tick_q8)
 {
-    u16 key = tick >> movie.shift, start = key << movie.shift;
-    u16 span = 1 << movie.shift;
+    u32 duration_q8 = (u32)movie.steps << 8;
+    u16 key, start, span;
+    if (tick_q8 > duration_q8) tick_q8 = duration_q8;
+    key = (u16)((tick_q8 >> 8) >> movie.shift);
+    start = (u16)(key << movie.shift);
+    span = (u16)(1 << movie.shift);
     if (movie.steps - start < span) span = movie.steps - start;
-    if (tick == start) ball_view = track[key];
+    if (!span || tick_q8 == ((u32)start << 8))
+        ball_view = track[key];
     else
     {
         const sb_target_key *next = &track[key+1];
-        sample_ball(&track[key], next, divu((u32)(tick - start) << 8, span));
-        /* Keep the score on the hit tick even in a compacted interval. */
+        u16 tick = (u16)(tick_q8 >> 8);
+        sample_ball(&track[key], next,
+                    (u16)((tick_q8 - ((u32)start << 8)) >> movie.shift));
         if (next->result && tick >= next->result_tick)
         {
             ball_view.result = next->result;
             ball_view.result_tick = next->result_tick;
         }
-        if (tick >= next->hit_tick)
+        if (next->hit_tick && tick >= next->hit_tick)
         {
             ball_view.damage = next->damage;
             ball_view.hit_tick = next->hit_tick;
         }
     }
-    replay_sample(&movie, tick, &body);
+    replay_sample_q8(&movie, tick_q8, &body);
 }
 
 /* Two bits per step. Audio keeps exact timing even after pose compaction. */
@@ -940,8 +975,8 @@ static void draw_props(void)
 static void build_lines(void)
 {
     u16 s;
-    bool moving = title || cam_yaw != cam_yaw_t ||
-                  cam_pitch != cam_pitch_t;
+    bool moving = title || replaying || in_playback ||
+                  cam_yaw != cam_yaw_t || cam_pitch != cam_pitch_t;
     clear_lines();
     if (!title) draw_props();
     for (s = 0; (show_bones || title) && s < SEGMENT_COUNT; s++)
@@ -955,23 +990,46 @@ static void build_lines(void)
         worst_line_tiles = line_tiles_used;
 }
 
-/* Queue tile data plus tilemap rows for VBlank DMA. Rows that had
- * lines last build but not this one are queued too, to clear them. */
-static void queue_lines(void)
+/* Queue tile data plus tilemap rows for VBlank DMA, split over
+ * frames: one whole floor rebuild is several KB and spilling it
+ * past VBlank cost replay about 6 fps. Rows that had lines last
+ * build but not this one are queued too, to clear them. The
+ * warrior sprite DMA goes every frame regardless. */
+static u16 line_dma_pos;
+static u32 line_dma_rows;
+static bool line_dma_active;
+static void service_line_dma(void)
 {
-    u16 row;
-    u32 rows = line_row_mask | line_prev_row_mask;
-    if (line_tiles_used > 0)
-        DMA_queueDma(DMA_VRAM, line_pool, LINE_TILE * 32,
-                     line_tiles_used * 16, 2);
-    for (row = 0; row < LINE_ROWS; row++)
+    if (line_dma_pos < line_tiles_used)
     {
-        if (rows & ((u32)1 << row))
+        u16 n = line_tiles_used - line_dma_pos;
+        if (n > 40) n = 40;
+        DMA_queueDma(DMA_VRAM, line_pool + line_dma_pos * 8,
+                     (LINE_TILE + line_dma_pos) * 32, n * 16, 2);
+        line_dma_pos += n;
+        if (line_dma_pos < line_tiles_used) return;
+    }
+    {
+        u16 row, queued = 0;
+        for (row = 0; row < LINE_ROWS && queued < 10; row++)
+        {
+            if (!(line_dma_rows & ((u32)1 << row))) continue;
+            line_dma_rows &= ~((u32)1 << row);
             DMA_queueDma(DMA_VRAM, &line_map[row * 40],
                          VDP_getPlaneAddress(BG_B, 0, row + LINE_Y0),
                          40, 2);
+            queued++;
+        }
     }
+    line_dma_active = line_dma_rows != 0;
+}
+static void queue_lines(void)
+{
+    line_dma_pos = 0;
+    line_dma_rows = line_row_mask | line_prev_row_mask;
     line_prev_row_mask = line_row_mask;
+    line_dma_active = TRUE;
+    service_line_dma();
 }
 
 /* Time slicing (adaptive floor rate). A rebuild of this layer is a job
@@ -1071,6 +1129,11 @@ static bool update_lines(bool may_hide)
     u16 i, n = SB_POINT_COUNT;
     bool same = TRUE;
     bool hide = title && (may_hide || !show_bones);
+    if (line_dma_active)
+    {
+        service_line_dma();
+        return TRUE;
+    }
     /* A limb swing alone doesn't change the floor tiles. Compare
      * the actual projection, including the final eased frame. */
     same = shown && had_bones == show_bones && cx == cell_x && cz == cell_z &&
@@ -1114,7 +1177,7 @@ static bool update_lines(bool may_hide)
         had_bones = show_bones;
         lj.active = TRUE;
         lj.step = 0;
-        lj.moving = title || cam_yaw != cam_yaw_t || cam_pitch != cam_pitch_t;
+        lj.moving = title || replaying || in_playback || cam_yaw != cam_yaw_t || cam_pitch != cam_pitch_t;
         lj.cx = cx; lj.cz = cz;
         lj.g = grid;
         lj.view = ball_view;
@@ -1164,6 +1227,76 @@ static union {
  * scratch body for the full forecast, one real step per idle input
  * poll, then cache the final pose. The warrior itself flips to it.
  * Single mode caches the selected limb pose the same way. */
+
+/* Collision scan helpers. The prop ball is not forecast, so its
+ * current centre is the reference in both preview modes. */
+static s16 hit_pts[SB_POINT_COUNT][3];
+static void hit_load(const sb_point *pts)
+{
+    u16 i;
+    for (i = 0; i < SB_POINT_COUNT; i++)
+    {
+        hit_pts[i][0] = fx8(pts[i].x);
+        hit_pts[i][1] = fx8(pts[i].y);
+        hit_pts[i][2] = fx8(pts[i].z);
+    }
+}
+static void hit_scan_pose(sb_hits *h)
+{
+    s16 ball_r = mode == MODE_SOCCER ? FOOTBALL_R :
+                 (mode == MODE_LEGACY || mode == MODE_ROPE) ?
+                 TARGET_RADIUS : 0;
+    sb_collide_scan(h, hit_pts, mode, ball_view.xyz, ball_r);
+}
+static void hit_baseline(void)
+{
+    hit_load(body.points);
+    hit_scan_pose(&hit_base);
+    sb_hits_clear(&hit_fresh);
+    hit_count = 0;
+    hit_ready = FALSE;
+}
+static void hit_finish(void)
+{
+    hit_count = sb_hits_markers(&hit_fresh, hit_markers);
+    hit_ready = TRUE;
+}
+/* One forecast step: geometric contacts new against the starting
+ * pose, plus solver signals the geometry cannot see. A jammed
+ * joint is stopped by the body, a landing is floor impact after
+ * being airborne. Resting contact raises neither. */
+static void hit_forecast_step(void)
+{
+    static const u8 box_point[BOX_COUNT] = {
+        SB_PELVIS, SB_LUMBAR, SB_CHEST, SB_HEAD,
+        SB_R_ELBOW, SB_R_WRIST, SB_R_HAND,
+        SB_L_ELBOW, SB_L_WRIST, SB_L_HAND,
+        SB_R_KNEE, SB_R_ANKLE, SB_R_FOOT,
+        SB_L_KNEE, SB_L_ANKLE, SB_L_FOOT
+    };
+    u16 i;
+    hit_load(scratch.backup.points);
+    hit_scan_pose(&hit_scan);
+    sb_hits_new(&hit_fresh, &hit_scan, &hit_base);
+    for (i = 0; i < SB_JOINT_COUNT; i++)
+        if (bench_motion.jam[i])
+        {
+            const sb_point *pt =
+                &scratch.backup.points[joint_ring_point[i]];
+            sb_hits_add(&hit_fresh, (u16)(0x400 + i),
+                        fx8(pt->x), fx8(pt->y), fx8(pt->z), 60);
+        }
+    if (bench_motion.events & SB_LAND)
+        for (i = 0; i < bench_motion.contacts; i++)
+        {
+            const sb_point *pt = &scratch.backup.points[
+                box_point[bench_motion.contact[i].box]];
+            sb_hits_add(&hit_fresh,
+                        (u16)(0x500 + bench_motion.contact[i].box),
+                        fx8(pt->x), 0, fx8(pt->z), 56);
+        }
+    hit_count = sb_hits_markers(&hit_fresh, hit_markers);
+}
 static void preview_pose(u16 sel, bool idle, bool phase)
 {
     pv_show = FALSE;
@@ -1181,12 +1314,15 @@ static void preview_pose(u16 sel, bool idle, bool phase)
         {
             prediction_key = key;
             prediction_steps = 0;
+            hit_baseline();
         }
         if (prediction_steps < TURN_STEPS && idle)
         {
             sb_boxes_forecast_step(&body, &motion, &scratch.backup,
                                    &bench_motion, centers,
                                    prediction_steps++);
+            hit_forecast_step();
+            if (prediction_steps == TURN_STEPS) hit_finish();
             if (prediction_steps == TURN_STEPS)
                 for (u16 i = 0; i < SB_POINT_COUNT; i++)
                     full_preview[i] = scratch.backup.points[i];
@@ -1198,11 +1334,11 @@ static void preview_pose(u16 sel, bool idle, bool phase)
         }
         return;
     }
-    if (!phase) return;
     if (!single_valid || single_sel != sel ||
         single_count != sequence.count || single_step != body.step_count ||
         single_state != body.joints[sel].state ||
-        single_power != power10 || single_gravity != gravity10)
+        single_power != power10 || single_gravity != gravity10 ||
+        single_mode != mode)
     {
         single_valid = TRUE;
         single_sel = sel;
@@ -1211,6 +1347,7 @@ static void preview_pose(u16 sel, bool idle, bool phase)
         single_state = body.joints[sel].state;
         single_power = power10;
         single_gravity = gravity10;
+        single_mode = mode;
         single_moves = sb_boxes_preview(&body, &motion, sel,
                                         display.raw);
         if (single_moves)
@@ -1223,8 +1360,26 @@ static void preview_pose(u16 sel, bool idle, bool phase)
                 display.live[i].y = y;
                 display.live[i].z = z;
             }
+        hit_baseline();
+        if (single_moves)
+        {
+            u16 i;
+            for (i = 0; i < SB_POINT_COUNT; i++)
+            {
+                hit_pts[i][0] = fx8(display.raw[i][0]);
+                hit_pts[i][1] = fx8(display.raw[i][1]);
+                hit_pts[i][2] = fx8(display.raw[i][2]);
+            }
+            sb_collide_scan(&hit_scan, hit_pts, mode,
+                            ball_view.xyz,
+                            mode == MODE_SOCCER ? FOOTBALL_R :
+                            (mode == MODE_LEGACY || mode == MODE_ROPE) ?
+                            TARGET_RADIUS : 0);
+            sb_hits_new(&hit_fresh, &hit_scan, &hit_base);
+        }
+        hit_finish();
     }
-    if (single_moves)
+    if (phase && single_moves)
     {
         view_points = display.live;
         pv_show = TRUE;
@@ -1388,10 +1543,11 @@ static void init_dia_tables(void)
 }
 
 /* Stable slots for spheres, eyes and contact shadow. */
-#define NSLOT (DRAW_COUNT + 3)
+#define NSLOT (DRAW_COUNT + 3 + SB_HIT_MAX)
 #define SLOT_TARGET (DRAW_COUNT + 2)
 #define SLOT_EYES DRAW_COUNT
 #define SLOT_SHADOW (DRAW_COUNT + 1)
+#define SLOT_HIT0 (DRAW_COUNT + 3)
 static VDPSprite slot_spr[NSLOT];
 static s16 slot_z[NSLOT];
 
@@ -1431,9 +1587,14 @@ static void add_capsule(u16 d, const draw_def *def)
     u16 angle = minor*100 < major*13 ? 0 : minor*100 < major*41 ? 1 :
                 minor*100 < major*77 ? 2 : 3;
     u16 len = major + ((3*minor) >> 3);
-    u16 k = (len < 21 ? 0 : len < 29 ? 7 : 14) + (x > y ? angle : 6-angle);
+    /* Capsule width follows screen length, so wide zoom limbs
+     * thin with the balls instead of staying 10 px fat or
+     * vanishing under the old 11 px cull. */
+    u16 group = len < 8 ? 0 : len < 11 ? 1 : len < 15 ? 2 :
+                len < 20 ? 3 : len < 27 ? 4 : 5;
+    u16 k = group * 7 + (x > y ? angle : 6-angle);
     u16 w = capsule_w[k], h = capsule_h[k];
-    if (len < 11) { slot_z[d] = -32768; return; }
+    if (len < 5) { slot_z[d] = -32768; return; }
     s16 z = proj_z[a] < proj_z[b] ? proj_z[a] : proj_z[b];
     set_slot(d, proj_x[a] + dx/2 - 4*w, proj_y[a] + dy/2 - 4*h, z-1,
              0, SPRITE_SIZE(w,h) << 8,
@@ -1448,7 +1609,10 @@ static u16 build_sat(VDPSprite *spr, u16 sel_joint, bool ring_on)
     u16 n, d, i, j;
     u8 eyes;
     s16 last_scale = cam_scale;
-    compute_proj(TRUE);
+    /* Replay framing eases at half rate; projection still runs
+     * every refresh so the warrior interpolates at 60. */
+    static u8 replay_frame;
+    compute_proj(!replaying || ((replay_frame++ & 1) == 0));
     if (last_scale - cam_scale > 5) compute_proj(FALSE);
     for (d = 0; d < DRAW_COUNT; d++)
     {
@@ -1487,14 +1651,18 @@ static u16 build_sat(VDPSprite *spr, u16 sel_joint, bool ring_on)
     /* Eyes show facing. */
     eyes = eyes_variant();
     add_eyes(eyes == 255 ? 1 : eyes);
-    if (eyes == 255) slot_z[SLOT_EYES] = -32768;
+    /* The smallest visor sprite is 16 px; on a wide-zoom head
+     * under 12 px it would swallow the skull. */
+    if (eyes == 255 ||
+        desired_dia(2*draw_defs[0].dia, proj_z[SB_HEAD]) < 12)
+        slot_z[SLOT_EYES] = -32768;
     /* Contact shadow: one sprite, 32x16 at normal pelvis height,
      * 16x8 when airborne high (jump apex pelvis about 1.09 in
      * guard units, suplex crouch lower). Sorts behind every ball
      * (z very far), drawn over the floor only. */
     {
         VDPSprite *sp = &slot_spr[SLOT_SHADOW];
-        bool big = shadow_h < 300;
+        bool big = shadow_h < 300 && cam_scale >= 140;
         slot_z[SLOT_SHADOW] = shadow_y >= 232 || shadow_y < -8 ? -32768 : -30000;
         sp->y = shadow_y - (big ? 8 : 4) + 0x80;
         sp->size_link = (big ? SPRITE_SIZE(4, 2) : SPRITE_SIZE(2, 1)) << 8;
@@ -1503,6 +1671,23 @@ static u16 build_sat(VDPSprite *spr, u16 sel_joint, bool ring_on)
         sp->x = shadow_x - (big ? 16 : 8) + 0x80;
     }
 
+    /* Red X markers on predicted collisions, predicted phase
+     * only, frontmost so the spot reads over the warrior. */
+    for (i = 0; i < SB_HIT_MAX; i++)
+    {
+        slot_z[SLOT_HIT0 + i] = -32768;
+        if (!pv_show || title || in_playback || i >= hit_count) continue;
+        {
+            screen_pt mp = project(hit_markers[i].x, hit_markers[i].y,
+                                   hit_markers[i].z);
+            if (mp.x < -8 || mp.x > 328 || mp.y < -8 || mp.y > 232)
+                continue;
+            set_slot(SLOT_HIT0 + i, mp.x, mp.y, 30000 - i, 8,
+                     SPRITE_SIZE(2, 2) << 8,
+                     TILE_ATTR_FULL(PAL1, TRUE, FALSE, FALSE,
+                                    MARKER_TILE));
+        }
+    }
     /* Depth sort, near first, over the previous frame's order. */
     if (!order_init)
     {
@@ -1741,19 +1926,34 @@ static char *put_metres(char *p, u16 value)
 static void draw_prediction_hud(bool active)
 {
     static u16 visible;   /* 0 blank, 1 single, 2 full computing, 3 full */
+    static u16 visible_hits;
+    char buf[40];
+    char *end;
+    u16 hits = hit_ready ? hit_count : 0;
     u16 show = !active || debug_hud ? 0 :
                pred_mode == PRED_SINGLE ? 1 :
                prediction_steps < TURN_STEPS ? 2 : 3;
-    if (visible == show) return;
+    if (visible == show && visible_hits == hits) return;
     visible = show;
+    visible_hits = hits;
     if (show == 1)
-        hud_text_pal(5, "PRED SINGLE  A+B FULL", PAL2);
+        end = put_s(buf, "PRED SINGLE  A+B FULL");
     else if (show == 2)
-        hud_text_pal(5, "PRED FULL ...  A+B EDIT", PAL3);
+        end = put_s(buf, "PRED FULL ...  A+B EDIT");
     else if (show == 3)
-        hud_text_pal(5, "PRED FULL  START OK  A+B EDIT", PAL1);
-    else if (!title)
-        hud_text(5, "");
+        end = put_s(buf, "PRED FULL  START OK  A+B EDIT");
+    else
+    {
+        if (!title) hud_text(5, "");
+        return;
+    }
+    if (hits)
+    {
+        end = put_s(end, "  HIT X");
+        *end++ = '0' + hits;
+    }
+    *end = 0;
+    hud_text_pal(5, buf, show == 1 ? PAL2 : show == 2 ? PAL3 : PAL1);
 }
 
 static void draw_measures(bool prompt)
@@ -1866,7 +2066,7 @@ static void draw_hud_line(u16 line, u16 sel_joint, u16 turn)
         else
         {
             p = put_u(put_s(p, "TURN "), turn);
-            p = put_s(p, replaying ? "  REPLAY  " : in_playback ? "  PLAYING  " : "  PLAN  ");
+            p = put_s(p, replaying ? (replay_slow ? "  REPLAY SLOW  " : "  REPLAY NORMAL  ") : in_playback ? "  PLAYING  " : "  PLAN  ");
             p = put_s(p, modes[mode]);
             p = put_s(p, cam_manual ? " CAM MAN" : " CAM AUTO");
         }
@@ -2205,6 +2405,7 @@ int main(bool hardReset)
     VDP_loadTileData(sphere_tiles_all, BALL_TILE, SPHERE_TILE_COUNT, DMA);
     VDP_loadTileData(backdrop_tiles, BACKDROP_TILE,
                      BACKDROP_TILE_COUNT, DMA);
+    VDP_loadTileData(marker_tiles, MARKER_TILE, MARKER_TILE_COUNT, DMA);
     /* V13 backdrop: gradient sky, checker arena floor, dojo ring,
      * HUD panel, all static BG_B. Line tiles composite over it. */
     {
@@ -2429,6 +2630,12 @@ int main(bool hardReset)
             if (chord == CHORD_TOGGLE)
             {
                 pred_mode = pred_toggle_mode(pred_mode);
+                /* Hit markers belong to one preview mode. Force
+                 * both caches to recompute on the next poll. */
+                single_valid = FALSE;
+                prediction_key.count = 0xFFFF;
+                hit_ready = FALSE;
+                hit_count = 0;
                 pv_show = FALSE;
                 view_points = body.points;
                 pending_button = 0;
@@ -2921,7 +3128,9 @@ int main(bool hardReset)
             VDP_clearTileMapRect(BG_A, 0, LIST_ROW0, 16, LIST_END-LIST_ROW0);
             draw_joint_list(sel);
             hud_text(3, saved ? "FINAL SAVED" : "RAM ONLY");
-            hud_text(4, "L/R VIEW    B MENU");
+            hud_text(4, "A SPEED  L/R VIEW  B MENU");
+            replay_clock = 0;
+            replay_last_vt = vtimer;
             /* Start framed on guard even after a long translation. */
             snap_framing = TRUE;
             compute_proj(TRUE);
@@ -2935,31 +3144,51 @@ int main(bool hardReset)
 
         if (replaying)
         {
-            u32 elapsed = vtimer - movie_start;
-            /* One cached step per refresh. Live turns keep their own cadence. */
+            /* Interpolated replay clock, steps in 8.8. Normal is
+             * half a step per refresh, matching turn playback,
+             * Slow is an eighth. Both draw a fresh interpolated
+             * pose every refresh, up to 60 per second. A or Start
+             * toggles speed. */
             u16 duration = movie.steps;
             bool stop = !duration || b_tap || (pressed & BUTTON_Y) ||
                         (pad & abc) == abc;
             u16 tick;
-            /* Include the final pose for one refresh. Wrap the display
+            u32 period = ((u32)duration + 1) << 8;
+            if (!stop && (pressed & (BUTTON_A | BUTTON_START)) &&
+                (pad & abc) != abc)
+            {
+                replay_slow = !replay_slow;
+                draw_hud_line(0, sel, turn);
+                sound(replay_slow ? SB_BLOCK : SB_LAND);
+            }
+            if (!stop)
+            {
+                u32 adv = vtimer - replay_last_vt;
+                if (adv > 8) adv = 8;
+                replay_clock += adv * (replay_slow ? 32 : 128);
+            }
+            replay_last_vt = vtimer;
+            /* Include the final pose briefly. Wrap the display
              * clock and command cursor only. Keep the live camera and
              * the exact continuation snapshot through every loop. */
-            if (!stop && elapsed > duration)
+            if (!stop && replay_clock >= period)
             {
-                elapsed %= (u32)duration + 1;
-                movie_start = vtimer - elapsed;
+                replay_clock %= period;
                 cue_pos = 0;
                 replay_pos = turn = 0;
                 replay_seg_end = 0;
                 for (u16 j = 0; j < SB_JOINT_COUNT; j++)
                     body.joints[j].state = SB_HOLD;
-                draw_joint_list(sel);
+                replay_dirty = (1UL << SB_JOINT_COUNT) - 1;
+                replay_hud_stage = 1;
                 snap_framing = TRUE;
-                sample_movie(0);
+                sample_movie_q8(0);
                 compute_proj(TRUE);
                 snap_framing = FALSE;
             }
-            tick = stop ? duration : (u16)elapsed;
+            tick = stop ? duration :
+                   (u16)((replay_clock >> 8) > duration ? duration :
+                         (replay_clock >> 8));
             /* Follow VBlank time rather than slowing down when a draw
              * misses a refresh. Commands update only the state icons.
              * Segment lengths vary, so track the tick each segment
@@ -2991,10 +3220,33 @@ int main(bool hardReset)
                     }
                 }
                 ++turn;
-                for (j = 0; dirty; ++j, dirty >>= 1)
-                    if (dirty & 1) draw_joint_row(j, sel);
+                /* Redrawing every changed row plus two HUD lines
+                 * in the segment frame missed VBlank six times a
+                 * second at Normal speed. Spread it over the
+                 * frames before the next segment. */
+                replay_dirty |= dirty;
+                replay_hud_stage = 1;
+            }
+            if (!stop && replay_dirty)
+            {
+                u16 j, drawn = 0;
+                for (j = 0; j < SB_JOINT_COUNT && drawn < 2; j++)
+                    if (replay_dirty & (1UL << j))
+                    {
+                        replay_dirty &= ~(1UL << j);
+                        draw_joint_row(j, sel);
+                        drawn++;
+                    }
+            }
+            else if (!stop && replay_hud_stage == 1)
+            {
                 draw_hud_line(0, sel, turn);
+                replay_hud_stage = 2;
+            }
+            else if (!stop && replay_hud_stage == 2)
+            {
                 draw_hud_line(1, sel, turn);
+                replay_hud_stage = 0;
             }
             if (!stop)
             {
@@ -3025,7 +3277,7 @@ int main(bool hardReset)
                 draw_sequence_menu();
             }
             else
-                sample_movie(tick);
+                sample_movie_q8(replay_clock);
             draw_fighter(sel, FALSE);
         }
         else if (play_steps_left > 0)
@@ -3153,7 +3405,9 @@ int main(bool hardReset)
 
         draw_prediction_hud(!title && !sequence_menu && !replaying &&
                             !preparing && !play_steps_left && !run_prompt);
-        if (!title && !debug_hud) draw_measures(run_prompt);
+        if (!title && !debug_hud &&
+            (!replaying || (frame & 3) == 0))
+            draw_measures(run_prompt);
         view_points = body.points;
         match_frames += dt;
         if (!replaying && play_steps_left == 0) plan_frames += dt;
@@ -3167,6 +3421,15 @@ int main(bool hardReset)
             memcpy(prof_show, prof_max, sizeof(prof_max));
             memset(prof_max, 0, sizeof(prof_max));
             if (!title && !run_prompt) draw_hud_line(0, sel, turn);   /* not over the logo */
+            if (replaying && !debug_hud)
+            {
+                static char buf[28] __attribute__((aligned(2)));
+                char *p = put_s(buf, saved ? "FINAL SAVED " : "RAM ONLY ");
+                p = put_u(p, loop_fps);
+                p = put_s(p, "FPS");
+                *p = 0;
+                hud_text(3, buf);
+            }
         }
         if (!title && debug_hud && (frame % 6) == 0)
             draw_hud_line(3, sel, turn);    /* clocks, staggered */
