@@ -1279,13 +1279,15 @@ void sb_boxes_step(sb_body *b,sb_box_motion *m)
     } else m->quiet=0;
 }
 
-int sb_boxes_preview(const sb_body *b,const sb_box_motion *m,int j,fx out[][3])
+int sb_boxes_preview_frames(const sb_body *b,const sb_box_motion *m,int j,
+                            int16_t out[][SB_POINT_COUNT][3])
 {
-    I angle[SB_JOINT_COUNT], speed, used;
+    /* Preview frames 1..3 sit at motor steps 2, 3 and 5. */
+    static const uint8_t at[3]={2,3,5};
+    I angle[SB_JOINT_COUNT], speed, used, shown[3];
     V row[3];
     L torque, inertia;
-    const Pose *p;
-    int i,state;
+    int i,f,state;
     const sb_point *root=&b->points[SB_PELVIS];
     if(j<0 || j>=SB_JOINT_COUNT) return 0;
     state=b->joints[j].state;
@@ -1297,14 +1299,34 @@ int sb_boxes_preview(const sb_body *b,const sb_box_motion *m,int j,fx out[][3])
     for(i=0;i<5;i++) {
         speed=motor(m->power10,j,state,angle[j],speed,torque,inertia,&used);
         angle[j]=clamp(angle[j]+speed,range[j].min*BOX_DEG,range[j].max*BOX_DEG);
+        for(f=0;f<3;f++) if(at[f]==i+1) shown[f]=angle[j];
     }
     if(angle[j]==m->angle[j]) return 0;
-    p=fit(angle);
+    for(f=0;f<3;f++) {
+        const Pose *p;
+        angle[j]=shown[f];
+        p=fit(angle);
+        for(i=0;i<SB_POINT_COUNT;i++) {
+            V w=world(row,p->pt[i]);
+            fx x=root->x+(fx)w.x*16;
+            fx y=root->y+(fx)w.y*16;
+            fx z=root->z+(fx)w.z*16;
+            out[f][i][0]=(int16_t)(x>>8);
+            out[f][i][1]=(int16_t)(y>>8);
+            out[f][i][2]=(int16_t)(z>>8);
+        }
+    }
+    return 1;
+}
+int sb_boxes_preview(const sb_body *b,const sb_box_motion *m,int j,fx out[][3])
+{
+    int16_t frames[3][SB_POINT_COUNT][3];
+    int i;
+    if(!sb_boxes_preview_frames(b,m,j,frames)) return 0;
     for(i=0;i<SB_POINT_COUNT;i++) {
-        V w=world(row,p->pt[i]);
-        out[i][0]=root->x+(fx)w.x*16;
-        out[i][1]=root->y+(fx)w.y*16;
-        out[i][2]=root->z+(fx)w.z*16;
+        out[i][0]=(fx)frames[2][i][0]<<8;
+        out[i][1]=(fx)frames[2][i][1]<<8;
+        out[i][2]=(fx)frames[2][i][2]<<8;
     }
     return 1;
 }

@@ -40,21 +40,23 @@ with their original free-flying training ball.
 ### Edit, preview, approve
 
 Planning starts in **PRED SINGLE**, the editing mode. Set each joint
-individually. The warrior itself flips every 16 frames between the current
-pose and where the selected limb alone would move over one turn. Hold and
-relax show no flip for that joint.
+individually. The warrior itself cycles through four frames of the move,
+current pose then steps 2, 3 and 5 of the turn, each held 8 frames,
+with **1/4** to **4/4** on the prediction line. Only the selected limb
+moves in single preview. Hold and relax show no cycle for that joint.
+Every edit restarts the cycle at the current pose.
 
 Press **A+B** for **PRED FULL**. The game first caches the full five-step
 forecast, one solver step per idle input poll, showing **PRED FULL ...**
-while it computes. Then the warrior flips every 16 frames between the
-current pose and the full predicted pose, with all commands, support,
+while it computes. Then the warrior cycles the same four frames,
+current pose then forecast steps 2, 3 and 5, with all commands, support,
 gravity and momentum included. No ghost outline is drawn. The forecast
 leaves the fighter, props, recording and undo history alone, and moving
 the joint cursor does not invalidate the cache. Any command edit does.
 
-Predicted collisions get a red **X** at the contact spot in the
-predicted phase, in both single and full preview, with **HIT X*n*** on
-the prediction line. Body parts hitting each other, floor penetration
+Predicted collisions get a red **X** at the contact spot on the first
+frame whose step reaches the contact, and stay on later frames, in both
+single and full preview, with **HIT X*n*** for the frame on screen. Body parts hitting each other, floor penetration
 or landing impact, a joint stopped by the body, and prop contact all
 mark. Resting floor contact and contact already present in the current
 pose do not, only new or clearly deeper contact counts. Nearby marks
@@ -163,7 +165,7 @@ Saves record commands. Changes to the physics solver can affect older replays.
 | Release A | Contract selected joint. |
 | Release B | Extend selected joint. |
 | Release C | Toggle selected joint hold / relax. |
-| PRED SINGLE | Default editing. Warrior flips every 16 frames between current pose and selected limb preview. |
+| PRED SINGLE | Default editing. Warrior cycles 4 frames, steps 0, 2, 3, 5, 8 frames each, selected limb only. |
 | A+B | Toggle PRED FULL full-body forecast preview. A+B again returns to single editing. |
 | Prediction | Red X marks predicted collision spots, HIT Xn counts them. Resting contact is not marked. |
 | Tap Start | Approve and play one turn, five simulation steps. |

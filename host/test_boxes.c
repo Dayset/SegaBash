@@ -781,14 +781,20 @@ static void preview_workflow(void)
     int mode = PRED_SINGLE;
     pred_key a = { 12, 40, 1, 20, 10, 10 };
     pred_key b = a;
-    /* A+B single to full and back, phase flips every 16 VBlanks. */
+    /* A+B single to full and back. Four frames, steps 0, 2, 3, 5,
+     * each held 8 VBlanks, 32 VBlank cycle. */
     mode = pred_toggle_mode(mode);
     assert(mode == PRED_FULL);
     mode = pred_toggle_mode(mode);
     assert(mode == PRED_SINGLE);
-    for (unsigned f = 0; f < 16; f++) assert(!pred_phase(f));
-    for (unsigned f = 16; f < 32; f++) assert(pred_phase(f));
-    for (unsigned f = 32; f < 48; f++) assert(!pred_phase(f));
+    assert(pred_frame_step(0) == 0 && pred_frame_step(1) == 2 &&
+           pred_frame_step(2) == 3 && pred_frame_step(3) == 5);
+    for (unsigned f = 0; f < 32; f++)
+        assert(pred_frame(f) == (int)(f / PRED_FRAME_HOLD));
+    assert(pred_frame(32) == 0 && pred_frame(40) == 1);
+    assert(pred_frame_slot(0) == -1 && pred_frame_slot(1) == -1 &&
+           pred_frame_slot(2) == 0 && pred_frame_slot(3) == 1 &&
+           pred_frame_slot(4) == -1 && pred_frame_slot(5) == 2);
     /* Cache key: selection is not in it, every real input is. */
     assert(pred_key_same(&a, &b));
     b.count++; assert(!pred_key_same(&a, &b)); b = a;
@@ -808,6 +814,30 @@ static void preview_workflow(void)
            out[SB_R_HAND][1] != body.points[SB_R_HAND].y);
     one(SB_J_R_ELBOW, SB_HOLD);
     assert(!sb_boxes_preview(&body, &motion, SB_J_R_ELBOW, out));
+    /* Four frame cache: steps 2, 3, 5 poses, hand travel grows
+     * frame by frame and the end frame matches the old preview. */
+    {
+        static int16_t frames[3][SB_POINT_COUNT][3];
+        long travel[3];
+        one(SB_J_R_ELBOW, SB_EXTEND);
+        assert(sb_boxes_preview_frames(&body, &motion, SB_J_R_ELBOW,
+                                       frames));
+        assert(sb_boxes_preview(&body, &motion, SB_J_R_ELBOW, out));
+        for (int f = 0; f < 3; f++) {
+            long dx = frames[f][SB_R_HAND][0] -
+                      (body.points[SB_R_HAND].x >> 8);
+            long dy = frames[f][SB_R_HAND][1] -
+                      (body.points[SB_R_HAND].y >> 8);
+            travel[f] = dx * dx + dy * dy;
+        }
+        assert(travel[0] > 0 && travel[0] < travel[1] &&
+               travel[1] < travel[2]);
+        for (int i = 0; i < SB_POINT_COUNT; i++)
+            for (int axis = 0; axis < 3; axis++)
+                assert(frames[2][i][axis] == (out[i][axis] >> 8));
+        printf("preview frames hand travel Q8^2 %ld %ld %ld\n",
+               travel[0], travel[1], travel[2]);
+    }
     puts("Single and full preview workflow passed");
 }
 
