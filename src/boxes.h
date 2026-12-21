@@ -41,11 +41,21 @@ typedef struct {
 void sb_boxes_init(sb_body *body, sb_box_motion *motion);
 void sb_boxes_restore(sb_body *b, const sb_box_motion *m, fx x, fx y, fx z);
 void sb_boxes_step(sb_body *body, sb_box_motion *motion);
-/* Previous single-limb preview: where the selected joint alone would
- * carry its limb over one normal turn, root and orientation fixed.
+/* Single-limb preview: where the selected joint alone would carry
+ * its limb over one normal turn, root and orientation fixed.
  * Returns 0 for hold/relax or a joint already at its limit. */
 int sb_boxes_preview(const sb_body *body, const sb_box_motion *motion,
                      int joint, fx out[][3]);
+/* The same preview as three Q8 poses, at motor steps 2, 3 and 5 of
+ * the turn: preview frames 1..3, frame 0 is the live pose. */
+int sb_boxes_preview_frames(const sb_body *body,
+                            const sb_box_motion *motion, int joint,
+                            int16_t out[][SB_POINT_COUNT][3]);
+/* One of those frames, f 0..2, so the work can be spread over
+ * refreshes. Same result as the matching sb_boxes_preview_frames row. */
+int sb_boxes_preview_frame(const sb_body *body,
+                           const sb_box_motion *motion, int joint, int f,
+                           int16_t out[][3]);
 /* One step of a full-body prediction. Start at step 0 and keep the same
  * copy and state between calls. centers must hold one more XYZ than steps. */
 void sb_boxes_forecast_step(const sb_body *source, const sb_box_motion *motion,

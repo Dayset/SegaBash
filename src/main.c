@@ -159,13 +159,9 @@ static const u32 marker_tiles[MARKER_TILE_COUNT * 8] = {
 };
 static sb_body body;
 static sb_box_motion motion, bench_motion;
-/* Sampled turn poses and the single-limb preview pose. The raw
- * preview coordinates need their own storage: sb_point is wider
- * than three fx values, so converting in a union would overwrite
- * later landmarks. */
+/* Sampled turn poses and the expanded preview frame. */
 static struct {
     sb_point live[SB_POINT_COUNT];
-    fx raw[SB_POINT_COUNT][3];
 } display;
 static const sb_point *view_points = body.points;
 
@@ -340,26 +336,36 @@ static u8 line_cell[LINE_ROWS * 64];     /* pool index, 255 empty;
 static u16 line_map[LINE_ROWS * 40];
 static u16 line_cell_of[LINE_POOL];      /* cell each pool tile is in */
 static u16 line_tiles_used;
-/* Planning preview, see preview.h. pv_show means the warrior sprite
- * currently shows a predicted pose instead of the live pose. The
- * full forecast pose is cached apart from display.live, which the
- * single-limb preview and turn playback reuse. */
+/* Planning preview, see preview.h. Four frames cycle: live pose,
+ * then forecast steps 2, 3 and 5, each held 8 VBlanks. pv_show
+ * means the warrior sprite currently shows a predicted frame
+ * instead of the live pose. Predicted frames are cached as Q8
+ * poses, the projection only ever reads Q8, and expanded into
+ * display.live on the flip. Flipping never recomputes physics. */
 static u16 prediction_steps;
 static pred_key prediction_key;
 static bool pv_show;
 static u8 pred_mode = PRED_SINGLE;
-static sb_point full_preview[SB_POINT_COUNT];
+static u8 pred_frame_now;    /* frame on screen, 0 live .. 3 end */
+static u8 pred_hud_frame;    /* 1..4 for the HUD, 0 no indicator */
+static u32 pred_epoch;       /* vtimer at cycle start, per edit */
+static s16 full_frames[PRED_FRAMES - 1][SB_POINT_COUNT][3];
+static s16 single_frames[PRED_FRAMES - 1][SB_POINT_COUNT][3];
 static fx centers[TURN_STEPS+1][3];
 static bool single_valid, single_moves;
+static u8 single_stage;      /* next preview frame to build, 1..3, 0 done */
+static u32 single_rest;      /* vtimer of the last selection change */
+#define SINGLE_REST 20       /* VBlanks the cursor rests before a preview */
 static u16 single_sel, single_count;
 static u32 single_step;
 static u8 single_state, single_power, single_gravity, single_mode;
 /* Predicted collision markers, see collide.h. Fresh contacts
- * accumulate over the forecast steps, markers are the merged
- * deepest few drawn as red X sprites in the predicted phase. */
+ * accumulate over the forecast steps and are snapshotted per
+ * preview frame, so a red X appears on the first frame whose step
+ * reaches the contact and stays for later frames. */
 static sb_hits hit_base, hit_scan, hit_fresh;
-static sb_hit hit_markers[SB_HIT_MAX];
-static u8 hit_count;
+static sb_hit hit_markers[PRED_FRAMES - 1][SB_HIT_MAX];
+static u8 hit_count[PRED_FRAMES - 1];
 static bool hit_ready;
 /* Floor and measures stay anchored to the live pose while the
  * warrior flips to a predicted pose, so they never rebuild or
@@ -415,7 +421,9 @@ static inline s32 m16(s16 a, s16 b)
 }
 
 #include "replay.h"
+#include "resim.h"
 static sb_replay movie;
+static sb_resim resim;
 static sb_target_key track[REPLAY_INTERVALS + 1];
 
 static void reset_movie(void)
@@ -618,7 +626,11 @@ static void compute_proj(bool update_framing)
         if (!title && target > sb_camera_zoom_cap(shadow_h))
             target = sb_camera_zoom_cap(shadow_h);
         if (target > 330) target = 330;
-        if (target < 80) target = 80;
+        /* Floor is 40, not 80: a hard Rope Hit stretches the rope
+         * past three times rest and the ball jumps metres away.
+         * Bounds already include the ball, so auto framing zooms
+         * out far enough to keep warrior and ball both in frame. */
+        if (target < 40) target = 40;
         s16 dx = ((bounds.min_x + bounds.max_x) >> 1) - VIEW_CX;
         s16 dy = ((bounds.min_y + bounds.max_y) >> 1) - 118;
         if (!title && cam_manual)
@@ -1241,12 +1253,14 @@ static void hit_load(const sb_point *pts)
         hit_pts[i][2] = fx8(pts[i].z);
     }
 }
+static s16 hit_ball_r(void)
+{
+    return mode == MODE_SOCCER ? FOOTBALL_R :
+           (mode == MODE_LEGACY || mode == MODE_ROPE) ? TARGET_RADIUS : 0;
+}
 static void hit_scan_pose(sb_hits *h)
 {
-    s16 ball_r = mode == MODE_SOCCER ? FOOTBALL_R :
-                 (mode == MODE_LEGACY || mode == MODE_ROPE) ?
-                 TARGET_RADIUS : 0;
-    sb_collide_scan(h, hit_pts, mode, ball_view.xyz, ball_r);
+    sb_collide_scan(h, hit_pts, mode, ball_view.xyz, hit_ball_r());
 }
 static void hit_baseline(void)
 {
@@ -1269,13 +1283,14 @@ static void hit_baseline(void)
         hit_scan_pose(&hit_base);
     }
     sb_hits_clear(&hit_fresh);
-    hit_count = 0;
+    for (i = 0; i < PRED_FRAMES - 1; i++) hit_count[i] = 0;
     hit_ready = FALSE;
 }
-static void hit_finish(void)
+/* Freeze the contacts found so far as one preview frame's markers.
+ * Slot 0..2 is frames 1..3, steps 2, 3 and 5. */
+static void hit_snapshot(u16 slot)
 {
-    hit_count = sb_hits_markers(&hit_fresh, hit_markers);
-    hit_ready = TRUE;
+    hit_count[slot] = sb_hits_markers(&hit_fresh, hit_markers[slot]);
 }
 /* One forecast step: geometric contacts new against the starting
  * pose, plus solver signals the geometry cannot see. A jammed
@@ -1311,11 +1326,28 @@ static void hit_forecast_step(void)
                         (u16)(0x500 + bench_motion.contact[i].box),
                         fx8(pt->x), 0, fx8(pt->z), 56);
         }
-    hit_count = sb_hits_markers(&hit_fresh, hit_markers);
 }
-static void preview_pose(u16 sel, bool idle, bool phase)
+/* Expand one cached Q8 frame into the display pose. Only x/y/z are
+ * read by projection, and only at Q8, so this is exact. */
+static void expand_frame(const s16 pose[][3])
 {
+    u16 i;
+    for (i = 0; i < SB_POINT_COUNT; i++)
+    {
+        display.live[i].x = (fx)pose[i][0] << 8;
+        display.live[i].y = (fx)pose[i][1] << 8;
+        display.live[i].z = (fx)pose[i][2] << 8;
+    }
+    view_points = display.live;
+    pv_show = TRUE;
+}
+
+static void preview_pose(u16 sel, bool idle)
+{
+    u16 frame;
     pv_show = FALSE;
+    pred_frame_now = 0;
+    pred_hud_frame = 0;
     view_points = body.points;
     if (pred_mode == PRED_FULL)
     {
@@ -1334,19 +1366,36 @@ static void preview_pose(u16 sel, bool idle, bool phase)
         }
         if (prediction_steps < TURN_STEPS && idle)
         {
+            int slot;
             sb_boxes_forecast_step(&body, &motion, &scratch.backup,
                                    &bench_motion, centers,
                                    prediction_steps++);
             hit_forecast_step();
-            if (prediction_steps == TURN_STEPS) hit_finish();
+            slot = pred_frame_slot(prediction_steps);
+            if (slot >= 0)
+            {
+                u16 i;
+                for (i = 0; i < SB_POINT_COUNT; i++)
+                {
+                    const sb_point *pt = &scratch.backup.points[i];
+                    full_frames[slot][i][0] = fx8(pt->x);
+                    full_frames[slot][i][1] = fx8(pt->y);
+                    full_frames[slot][i][2] = fx8(pt->z);
+                }
+                hit_snapshot((u16)slot);
+            }
             if (prediction_steps == TURN_STEPS)
-                for (u16 i = 0; i < SB_POINT_COUNT; i++)
-                    full_preview[i] = scratch.backup.points[i];
+            {
+                hit_ready = TRUE;
+                pred_epoch = vtimer;
+            }
         }
-        if (phase && prediction_steps == TURN_STEPS)
+        if (prediction_steps == TURN_STEPS)
         {
-            view_points = full_preview;
-            pv_show = TRUE;
+            frame = (u16)pred_frame(vtimer - pred_epoch);
+            pred_frame_now = (u8)frame;
+            pred_hud_frame = (u8)(frame + 1);
+            if (frame) expand_frame(full_frames[frame - 1]);
         }
         return;
     }
@@ -1356,6 +1405,10 @@ static void preview_pose(u16 sel, bool idle, bool phase)
         single_power != power10 || single_gravity != gravity10 ||
         single_mode != mode)
     {
+        /* New selection or edit: show the live pose and start over.
+         * The preview waits until the cursor rests, so scrolling
+         * through the joint list computes nothing. */
+        u16 slot;
         single_valid = TRUE;
         single_sel = sel;
         single_count = sequence.count;
@@ -1364,41 +1417,52 @@ static void preview_pose(u16 sel, bool idle, bool phase)
         single_power = power10;
         single_gravity = gravity10;
         single_mode = mode;
-        single_moves = sb_boxes_preview(&body, &motion, sel,
-                                        display.raw);
-        if (single_moves)
-            for (u16 i = 0; i < SB_POINT_COUNT; i++)
-            {
-                fx x = display.raw[i][0];
-                fx y = display.raw[i][1];
-                fx z = display.raw[i][2];
-                display.live[i].x = x;
-                display.live[i].y = y;
-                display.live[i].z = z;
-            }
-        hit_baseline();
-        if (single_moves)
-        {
-            u16 i;
-            for (i = 0; i < SB_POINT_COUNT; i++)
-            {
-                hit_pts[i][0] = fx8(display.raw[i][0]);
-                hit_pts[i][1] = fx8(display.raw[i][1]);
-                hit_pts[i][2] = fx8(display.raw[i][2]);
-            }
-            sb_collide_scan(&hit_scan, hit_pts, mode,
-                            ball_view.xyz,
-                            mode == MODE_SOCCER ? FOOTBALL_R :
-                            (mode == MODE_LEGACY || mode == MODE_ROPE) ?
-                            TARGET_RADIUS : 0);
-            sb_hits_new(&hit_fresh, &hit_scan, &hit_base);
-        }
-        hit_finish();
+        single_moves = FALSE;
+        single_stage = 1;
+        single_rest = vtimer;
+        hit_ready = FALSE;
+        for (slot = 0; slot < PRED_FRAMES - 1; slot++) hit_count[slot] = 0;
     }
-    if (phase && single_moves)
+    /* Once the cursor has rested, build the preview a piece per
+     * refresh: stage 1 fits frame 1, stage 2 scans it for contacts,
+     * stages 3 and 4 fit frames 2 and 3 and scan only the parts that
+     * moved since the frame before. Each frame then snapshots its
+     * markers. */
+    if (single_stage && idle && (u32)(vtimer - single_rest) >= SINGLE_REST)
     {
-        view_points = display.live;
-        pv_show = TRUE;
+        u16 slot = single_stage < 3 ? 0 : single_stage - 2;
+        if (single_stage != 2 &&
+            !sb_boxes_preview_frame(&body, &motion, sel, slot,
+                                    single_frames[slot]))
+        {
+            single_stage = 0;
+            hit_ready = TRUE;
+        }
+        else if (single_stage == 1)
+            single_stage = 2;
+        else
+        {
+            if (single_stage == 2) hit_baseline();
+            sb_collide_scan_parts(&hit_scan, single_frames[slot],
+                                  slot ? (const s16 (*)[3])single_frames[slot - 1] : 0,
+                                  mode, ball_view.xyz, hit_ball_r());
+            sb_hits_new(&hit_fresh, &hit_scan, &hit_base);
+            hit_snapshot(slot);
+            if (++single_stage > PRED_FRAMES)
+            {
+                single_stage = 0;
+                single_moves = TRUE;
+                hit_ready = TRUE;
+                pred_epoch = vtimer;
+            }
+        }
+    }
+    if (single_moves)
+    {
+        frame = (u16)pred_frame(vtimer - pred_epoch);
+        pred_frame_now = (u8)frame;
+        pred_hud_frame = (u8)(frame + 1);
+        if (frame) expand_frame(single_frames[frame - 1]);
     }
 }
 
@@ -1687,15 +1751,17 @@ static u16 build_sat(VDPSprite *spr, u16 sel_joint, bool ring_on)
         sp->x = shadow_x - (big ? 16 : 8) + 0x80;
     }
 
-    /* Red X markers on predicted collisions, predicted phase
-     * only, frontmost so the spot reads over the warrior. */
+    /* Red X markers on predicted collisions, predicted frames
+     * only, the set snapshotted for the frame on screen,
+     * frontmost so the spot reads over the warrior. */
     for (i = 0; i < SB_HIT_MAX; i++)
     {
         slot_z[SLOT_HIT0 + i] = -32768;
-        if (!pv_show || title || in_playback || i >= hit_count) continue;
+        if (!pv_show || title || in_playback ||
+            i >= hit_count[pred_frame_now - 1]) continue;
         {
-            screen_pt mp = project(hit_markers[i].x, hit_markers[i].y,
-                                   hit_markers[i].z);
+            const sb_hit *mark = &hit_markers[pred_frame_now - 1][i];
+            screen_pt mp = project(mark->x, mark->y, mark->z);
             if (mp.x < -8 || mp.x > 328 || mp.y < -8 || mp.y > 232)
                 continue;
             set_slot(SLOT_HIT0 + i, mp.x, mp.y, 30000 - i, 8,
@@ -1937,27 +2003,44 @@ static char *put_metres(char *p, u16 value)
     return p;
 }
 
-/* Preview workflow line. Full shows computing until the cached
- * pose is ready, then the approve and edit keys. */
+/* Preview workflow line, with the frame indicator n/4 and the
+ * marker count of the frame on screen. Full shows computing until
+ * the cached frames are ready, then the approve and edit keys. */
 static void draw_prediction_hud(bool active)
 {
     static u16 visible;   /* 0 blank, 1 single, 2 full computing, 3 full */
-    static u16 visible_hits;
+    static u16 visible_hits, visible_frame;
     char buf[40];
     char *end;
-    u16 hits = hit_ready ? hit_count : 0;
+    u16 hits = hit_ready && pred_frame_now ?
+               hit_count[pred_frame_now - 1] : 0;
     u16 show = !active || debug_hud ? 0 :
                pred_mode == PRED_SINGLE ? 1 :
                prediction_steps < TURN_STEPS ? 2 : 3;
-    if (visible == show && visible_hits == hits) return;
+    if (visible == show && visible_hits == hits &&
+        visible_frame == pred_hud_frame) return;
     visible = show;
     visible_hits = hits;
+    visible_frame = pred_hud_frame;
     if (show == 1)
-        end = put_s(buf, "PRED SINGLE  A+B FULL");
+    {
+        end = put_s(buf, "PRED SINGLE");
+        if (pred_hud_frame)
+        {
+            end = put_s(end, " ");
+            *end++ = '0' + pred_hud_frame;
+            end = put_s(end, "/4");
+        }
+        end = put_s(end, " A+B FULL");
+    }
     else if (show == 2)
-        end = put_s(buf, "PRED FULL ...  A+B EDIT");
+        end = put_s(buf, "PRED FULL ... A+B EDIT");
     else if (show == 3)
-        end = put_s(buf, "PRED FULL  START OK  A+B EDIT");
+    {
+        end = put_s(buf, "PRED FULL ");
+        *end++ = '0' + pred_hud_frame;
+        end = put_s(end, "/4 OK A+B EDIT");
+    }
     else
     {
         if (!title) hud_text(5, "");
@@ -1965,7 +2048,7 @@ static void draw_prediction_hud(bool active)
     }
     if (hits)
     {
-        end = put_s(end, "  HIT X");
+        end = put_s(end, " HIT X");
         *end++ = '0' + hits;
     }
     *end = 0;
@@ -2651,7 +2734,9 @@ int main(bool hardReset)
                 single_valid = FALSE;
                 prediction_key.count = 0xFFFF;
                 hit_ready = FALSE;
-                hit_count = 0;
+                hit_count[0] = hit_count[1] = hit_count[2] = 0;
+                pred_frame_now = 0;
+                pred_hud_frame = 0;
                 pv_show = FALSE;
                 view_points = body.points;
                 pending_button = 0;
@@ -3138,6 +3223,8 @@ int main(bool hardReset)
             scratch.backup = body;
             bench_motion = motion;
             reset_body();
+            if (replay_slow)
+                resim_init(&resim, &sequence, &body, &ball);
             preparing = FALSE;
             replaying = in_playback = TRUE;
             pv_show = FALSE;
@@ -3154,7 +3241,10 @@ int main(bool hardReset)
             cue_pos = 0;
             replay_pos = 0;
             replay_seg_end = 0;
-            turn = 0;
+            turn = replay_slow ? resim.turn : 0;
+            replay_dirty = replay_slow ? resim.dirty : 0;
+            resim.dirty = 0;
+            replay_hud_stage = 1;
             movie_start = vtimer;
         }
 
@@ -3174,14 +3264,48 @@ int main(bool hardReset)
                 (pad & abc) != abc)
             {
                 replay_slow = !replay_slow;
+                if (replay_slow)
+                {
+                    /* Exact Slow re-simulates from the start.
+                     * Fast-forwarding the solver to the current
+                     * tick would pause for seconds on a long run,
+                     * and decimated keys are what cut limb range. */
+                    replay_clock = 0;
+                    cue_pos = 0;
+                    reset_body();
+                    resim_init(&resim, &sequence, &body, &ball);
+                    turn = resim.turn;
+                    replay_dirty = (1UL << SB_JOINT_COUNT) - 1;
+                    resim.dirty = 0;
+                    replay_hud_stage = 1;
+                    snap_framing = TRUE;
+                }
+                else
+                {
+                    replay_pos = 0;
+                    replay_seg_end = 0;
+                    turn = 0;
+                    for (u16 j = 0; j < SB_JOINT_COUNT; j++)
+                        body.joints[j].state = SB_HOLD;
+                    replay_dirty = (1UL << SB_JOINT_COUNT) - 1;
+                    replay_hud_stage = 1;
+                }
                 draw_hud_line(0, sel, turn);
                 sound(replay_slow ? SB_BLOCK : SB_LAND);
             }
             if (!stop)
             {
-                u32 adv = vtimer - replay_last_vt;
-                if (adv > 8) adv = 8;
-                replay_clock += adv * (replay_slow ? 32 : 128);
+                if (replay_slow)
+                    /* One eighth step per drawn frame. Following
+                     * VBlank time here would demand extra solver
+                     * steps after a missed refresh and spiral. */
+                    replay_clock += 32;
+                else
+                {
+                    u32 adv = vtimer - replay_last_vt;
+                    if (adv > 8) adv = 8;
+                    replay_clock += adv * 128;
+                }
             }
             replay_last_vt = vtimer;
             /* Include the final pose briefly. Wrap the display
@@ -3191,25 +3315,66 @@ int main(bool hardReset)
             {
                 replay_clock %= period;
                 cue_pos = 0;
-                replay_pos = turn = 0;
+                replay_pos = 0;
                 replay_seg_end = 0;
-                for (u16 j = 0; j < SB_JOINT_COUNT; j++)
-                    body.joints[j].state = SB_HOLD;
+                if (replay_slow)
+                {
+                    reset_body();
+                    resim_init(&resim, &sequence, &body, &ball);
+                    turn = resim.turn;
+                    resim.dirty = 0;
+                }
+                else
+                {
+                    turn = 0;
+                    for (u16 j = 0; j < SB_JOINT_COUNT; j++)
+                        body.joints[j].state = SB_HOLD;
+                }
                 replay_dirty = (1UL << SB_JOINT_COUNT) - 1;
                 replay_hud_stage = 1;
                 snap_framing = TRUE;
-                sample_movie_q8(0);
+                if (replay_slow)
+                {
+                    resim_sample(&resim, &body, &motion, &ball, mass10,
+                                 replay_clock, display.live, &ball_view);
+                    view_points = display.live;
+                }
+                else
+                {
+                    sample_movie_q8(0);
+                    view_points = body.points;
+                }
                 compute_proj(TRUE);
                 snap_framing = FALSE;
             }
             tick = stop ? duration :
                    (u16)((replay_clock >> 8) > duration ? duration :
                          (replay_clock >> 8));
+            if (!stop && replay_slow)
+            {
+                /* Exact trajectory: simulate every step, interpolate
+                 * only between adjacent steps, full limb range. */
+                resim_sample(&resim, &body, &motion, &ball, mass10,
+                             replay_clock, display.live, &ball_view);
+                view_points = display.live;
+                if (resim.turn != turn)
+                {
+                    turn = resim.turn;
+                    replay_hud_stage = 1;
+                }
+                if (resim.dirty)
+                {
+                    replay_dirty |= resim.dirty;
+                    resim.dirty = 0;
+                    replay_hud_stage = 1;
+                }
+            }
             /* Follow VBlank time rather than slowing down when a draw
              * misses a refresh. Commands update only the state icons.
              * Segment lengths vary, so track the tick each segment
              * ends instead of dividing by the turn length. */
-            while (tick >= replay_seg_end && replay_pos < sequence.count)
+            while (!replay_slow && tick >= replay_seg_end &&
+                   replay_pos < sequence.count)
             {
                 u32 dirty = 0;
                 u16 j;
@@ -3281,6 +3446,7 @@ int main(bool hardReset)
             {
                 wait_release = (pad & abc) != 0;
                 body = scratch.backup;
+                view_points = body.points;
                 motion = bench_motion;
                 ball = boundary.target;
                 target_capture(&ball_view, &ball);
@@ -3292,8 +3458,11 @@ int main(bool hardReset)
                 draw_hud_line(0, sel, turn);
                 draw_sequence_menu();
             }
-            else
+            else if (!replay_slow)
+            {
                 sample_movie_q8(replay_clock);
+                view_points = body.points;
+            }
             draw_fighter(sel, FALSE);
         }
         else if (play_steps_left > 0)
@@ -3361,10 +3530,11 @@ int main(bool hardReset)
             static bool sat_manual;
             static s16 sat_ball[3];
             static u32 sat_step;
-            static bool sat_ring, sat_pv;
+            static bool sat_ring;
+            static u8 sat_pv;
             static u8 sat_pred, sat_state;
-            /* Ring phase offset by half a flip so it is visible in
-             * both the current and predicted pose. */
+            /* Ring phase offset by half a frame hold so it is
+             * visible in every preview frame. */
             bool ring = !title && !sequence_menu && !run_prompt &&
                         (((vtimer + 4) >> 3) & 1);
             bool can_cache = !title && !sequence_menu && !run_prompt &&
@@ -3373,10 +3543,10 @@ int main(bool hardReset)
             pv_show = FALSE;
             view_points = body.points;
             if (!title && !sequence_menu && !run_prompt)
-                preview_pose(sel, !pad, pred_phase(vtimer));
+                preview_pose(sel, !pad);
             prof_mark(PH_IN, &t_mark);
             if (can_cache && sat_settled && sat_sel == sel &&
-                sat_pv == pv_show && sat_pred == pred_mode &&
+                sat_pv == pred_frame_now && sat_pred == pred_mode &&
                 sat_count == sequence.count &&
                 sat_state == body.joints[sel].state &&
                 sat_ring == ring && sat_yaw == cam_yaw &&
@@ -3397,7 +3567,7 @@ int main(bool hardReset)
                 sat_settled = can_cache && pre_scale_q == cam_scale_q &&
                               pre_cx == cam_cx && pre_cy == cam_cy;
                 sat_sel = sel; sat_ring = ring; sat_yaw = cam_yaw;
-                sat_pv = pv_show; sat_pred = pred_mode;
+                sat_pv = pred_frame_now; sat_pred = pred_mode;
                 sat_count = sequence.count;
                 sat_state = body.joints[sel].state;
                 sat_pitch = cam_pitch; sat_mode = mode;

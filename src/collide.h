@@ -213,9 +213,41 @@ static int sb_parts_apart(const int16_t pts[][3], const sb_part *p,
 /* Geometric scan: self capsule overlap, floor penetration, and prop
  * overlap for the mode. Ball centre and radius are Q8, ball_r 0
  * means no ball prop. Board is read from target.h constants. */
+/* Parts whose endpoints differ from ref, one bit per part. */
+static uint16_t sb_parts_changed(const int16_t pts[][3], const int16_t ref[][3])
+{
+    uint16_t mask = 0;
+    uint8_t i, k;
+    for (i = 0; i < SB_PART_COUNT; i++)
+        for (k = 0; k < 3; k++)
+            if (pts[sb_parts[i].a][k] != ref[sb_parts[i].a][k] ||
+                pts[sb_parts[i].b][k] != ref[sb_parts[i].b][k])
+            {
+                mask |= (uint16_t)(1u << i);
+                break;
+            }
+    return mask;
+}
+
+static void sb_collide_scan_parts(sb_hits *h, const int16_t pts[][3],
+                                  const int16_t (*ref)[3], uint8_t mode,
+                                  const int16_t ball[3], int16_t ball_r);
+
 static void sb_collide_scan(sb_hits *h, const int16_t pts[][3], uint8_t mode,
                             const int16_t ball[3], int16_t ball_r)
 {
+    sb_collide_scan_parts(h, pts, 0, mode, ball, ball_r);
+}
+
+/* Scan only what moved against ref, a pose already scanned and merged
+ * into the same accumulator with the same ball: a part pair, floor
+ * check or ball check whose points all match ref repeats a contact
+ * of the same depth, which adds nothing. ref 0 scans everything. */
+static void sb_collide_scan_parts(sb_hits *h, const int16_t pts[][3],
+                                  const int16_t (*ref)[3], uint8_t mode,
+                                  const int16_t ball[3], int16_t ball_r)
+{
+    uint16_t moved = ref ? sb_parts_changed(pts, ref) : 0xFFFFu;
     /* Samples are recomputed per part: a full cache is 576 bytes
      * of BSS, and BSS growth starves the SGDK heap that unpacks
      * the boot font. Preview scans are not frame critical. */
@@ -224,10 +256,11 @@ static void sb_collide_scan(sb_hits *h, const int16_t pts[][3], uint8_t mode,
     sb_hits_clear(h);
     for (i = 0; i < SB_PART_COUNT; i++)
     {
+        uint8_t moved_i = (moved >> i) & 1;
         samples_i = sb_part_samples(pts, &sb_parts[i], sample_i);
         /* Floor penetration past the firm core. Resting contact
          * sits near zero and the baseline compare filters it. */
-        for (s = 0; s < samples_i; s++)
+        for (s = 0; moved_i && s < samples_i; s++)
         {
             int16_t pen = (int16_t)(sb_mm_q8(sb_parts[i].r) -
                                     sample_i[s][1]);
@@ -241,6 +274,7 @@ static void sb_collide_scan(sb_hits *h, const int16_t pts[][3], uint8_t mode,
             /* Trunk parts overlap by construction, and parts that
              * share a joint are one limb, not a collision. */
             if (j < 4) continue;
+            if (!moved_i && !((moved >> j) & 1)) continue;
             if (sb_parts[i].a == sb_parts[j].a ||
                 sb_parts[i].a == sb_parts[j].b ||
                 sb_parts[i].b == sb_parts[j].a ||
@@ -277,7 +311,11 @@ static void sb_collide_scan(sb_hits *h, const int16_t pts[][3], uint8_t mode,
     {
         for (i = 0; i < SB_POINT_COUNT; i++)
         {
-            int16_t pr = i == SB_CHEST ? 44 : i == SB_HEAD ? 34 :
+            int16_t pr;
+            if (ref && pts[i][0] == ref[i][0] && pts[i][1] == ref[i][1] &&
+                pts[i][2] == ref[i][2])
+                continue;
+            pr = i == SB_CHEST ? 44 : i == SB_HEAD ? 34 :
                          i == SB_LUMBAR ? 37 : i == SB_PELVIS ? 30 : 24;
             int16_t rr = (int16_t)(ball_r + pr);
             int16_t dx = (int16_t)(pts[i][0] - ball[0]);
@@ -301,7 +339,12 @@ static void sb_collide_scan(sb_hits *h, const int16_t pts[][3], uint8_t mode,
                                         SB_R_FOOT, SB_L_FOOT };
         for (i = 0; i < 4; i++)
         {
-            int16_t x = pts[ends[i]][0];
+            int16_t x;
+            if (ref && pts[ends[i]][0] == ref[ends[i]][0] &&
+                pts[ends[i]][1] == ref[ends[i]][1] &&
+                pts[ends[i]][2] == ref[ends[i]][2])
+                continue;
+            x = pts[ends[i]][0];
             int16_t y = pts[ends[i]][1];
             int16_t z = pts[ends[i]][2];
             int16_t dx = (int16_t)(x - BOARD_X);
