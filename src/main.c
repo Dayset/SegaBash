@@ -271,6 +271,7 @@ typedef struct {
     u32 chunks, chunk_lines, chunk_max, phys_lines, sat_lines;
     u32 steps;
     u32 bench_total, bench_phys, bench_sat;
+    u32 play_frames, play_chunks;   /* VBlanks from first to last sample */
     u16 hist[PROF_NB];
 } prof_dump_t;
 __attribute__((used, externally_visible)) prof_dump_t prof_d;
@@ -289,7 +290,7 @@ __asm__(
     "  bcc.s 8f\n"
     "  add.l %d0,%d0\n"
     "  move.l %a0,-(%sp)\n"
-    "  lea prof_d+60,%a0\n"
+    "  lea prof_d+68,%a0\n"
     "  addq.w #1,0(%a0,%d0.l)\n"
     "  move.l (%sp)+,%a0\n"
     "  bra.s 7f\n"
@@ -306,7 +307,7 @@ static void prof_start(void)
     VDP_setHInterrupt(TRUE);
 }
 #define PROF_GATE(v) (prof_gate = (v))
-static u32 prof_last_phys, prof_last_sat;
+static u32 prof_last_phys, prof_last_sat, prof_play_start;
 #else
 #define PROF_GATE(v) ((void)0)
 #endif
@@ -1282,18 +1283,10 @@ static void count_scanlines(void);
 static void draw_hud_line(u16 line, u16 sel_joint, u16 turn);
 
 /* A turn uses the same RAM as the benchmark / full replay backup.
- * Include the hidden selection ring, eyes, target and shadow in the SAT bound. */
-#define TURN_FRAMES (TURN_STEPS * TURN_SAMPLES_PER_STEP)
-typedef struct {
-    VDPSprite sprites[DRAW_COUNT + 4];
-    u16 count;
-    floor_grid floor;
-    s16 scale_q, cx, cy;
-} turn_frame_data;
+ * Only the step poses are kept: playback draws each frame live. */
 typedef struct {
     sb_pose pose[TURN_STEPS + 1];
     sb_target_key ball[TURN_STEPS + 1];
-    turn_frame_data frame[TURN_FRAMES];
 } turn_cache;
 static union {
     sb_body backup;
@@ -1904,18 +1897,19 @@ static void draw_fighter(u16 sel_joint, bool ring_on)
 
 /* The long movie may already be downsampled. Keep all five local
  * endpoints so even late turns get an exact midpoint and landing. */
-static void sample_turn(u16 index, bool pelvis_only)
+static void sample_turn(u16 index)
 {
     const sb_target_key *a = &scratch.live.ball[index / TURN_SAMPLES_PER_STEP];
     sample_ball(a, a+1, (index % TURN_SAMPLES_PER_STEP + 1)*256 / TURN_SAMPLES_PER_STEP);
-    replay_turn_sample(scratch.live.pose, index, display.live, pelvis_only);
+    replay_turn_sample(scratch.live.pose, index, display.live, 0);
     view_points = display.live;
 }
 
-/* Simulate one chunk of at most TURN_STEPS and cache its samples.
- * A run of any length plays as consecutive chunks, so the ten
- * sprite tables never grow. */
-static bool prepare_chunk(u16 sel, u16 chunk)
+/* Simulate one chunk of at most TURN_STEPS and keep its step poses.
+ * A run of any length plays as consecutive chunks. Playback draws each
+ * sample live (display_turn), so the sprite tables are built while the
+ * turn plays instead of in the pause before it. */
+static void prepare_chunk(u16 chunk)
 {
     u16 i;
 #ifdef SB_PROF
@@ -1936,39 +1930,13 @@ static bool prepare_chunk(u16 sel, u16 chunk)
     t1 = prof_now();
     prof_last_phys = t1 - t0;
     prof_d.phys_lines += t1 - t0;
+    prof_d.chunk_lines += t1 - t0;
+    if (t1 - t0 > prof_d.chunk_max) prof_d.chunk_max = t1 - t0;
     prof_d.steps += chunk;
     prof_d.chunks++;
 #endif
-    if (show_bones || cam_yaw != cam_yaw_t || cam_pitch != cam_pitch_t)
-    {
-        PROF_GATE(0);
-        return FALSE;
-    }
-
-    /* Advance automatic framing in display order. Frame zero restores
-     * the first camera state immediately on return. */
-    for (i = 0; i < chunk * TURN_SAMPLES_PER_STEP; i++)
-    {
-        turn_frame_data *f = &scratch.live.frame[i];
-        sample_turn(i, FALSE);
-        f->count = build_sat(f->sprites, sel, FALSE);
-        f->floor = grid;
-        f->scale_q = cam_scale_q;
-        f->cx = cam_cx;
-        f->cy = cam_cy;
-    }
-    view_points = body.points;
     PROF_GATE(0);
-#ifdef SB_PROF
-    {
-        u32 t2 = prof_now();
-        prof_last_sat = t2 - t1;
-        prof_d.sat_lines += t2 - t1;
-        prof_d.chunk_lines += t2 - t0;
-        if (t2 - t0 > prof_d.chunk_max) prof_d.chunk_max = t2 - t0;
-    }
-#endif
-    return TRUE;
+    view_points = body.points;
 }
 
 
@@ -1990,7 +1958,8 @@ static void prof_bench(u16 sel)
     for (r = 0; r < 4; r++)
     {
         sb_body_set_all_joint_states(&body, (r & 1) ? SB_EXTEND : SB_CONTRACT);
-        prepare_chunk(sel, TURN_STEPS);
+        sb_boxes_forget();
+        prepare_chunk(TURN_STEPS);
         prof_d.bench_phys += prof_last_phys;
         prof_d.bench_sat += prof_last_sat;
         prof_d.bench_total += prof_last_phys + prof_last_sat;
@@ -2004,26 +1973,10 @@ static void prof_bench(u16 sel)
 }
 #endif
 
-static void display_turn(u16 index, u16 sel, bool cached)
+static void display_turn(u16 index, u16 sel)
 {
-    /* Cached frames only need the pelvis and target for the HUD and grid. */
-    sample_turn(index, cached);
-    if (!cached)
-    {
-        draw_fighter(sel, FALSE);
-        return;
-    }
-    turn_frame_data *f = &scratch.live.frame[index];
-    grid = f->floor;
-    cam_scale_q = f->scale_q;
-    cam_scale = cam_scale_q >> 4;
-    cam_cx = f->cx;
-    cam_cy = f->cy;
-    sprite_count = f->count;
-    /* The queued source remains untouched until after VBlank. */
-    DMA_queueDma(DMA_VRAM, f->sprites, VDP_SPRITE_TABLE,
-                 sprite_count * (sizeof(VDPSprite) / 2), 2);
-    frames_drawn++;
+    sample_turn(index);
+    draw_fighter(sel, FALSE);
 }
 
 
@@ -2622,8 +2575,6 @@ int main(bool hardReset)
     s16 dir_wait = 0;
     u16 replay_seg_end = 0, prep_total = 0;
     u16 play_phase = 0;
-    bool cached_turn = FALSE;
-    u16 turn_yaw = 0, turn_pitch = 0;
     u32 last_vt, fps_mark, t_mark, t_start;
 
     (void)hardReset;
@@ -3613,15 +3564,14 @@ int main(bool hardReset)
                 chunk_left = chunk_steps;
                 chunk_pending = FALSE;
                 play_phase = 0;
-                turn_yaw = cam_yaw;
-                turn_pitch = cam_pitch;
-                cached_turn = prepare_chunk(sel, chunk_steps);
+                prepare_chunk(chunk_steps);
                 last_vt = vtimer;
+#ifdef SB_PROF
+                prof_play_start = vtimer;
+#endif
             }
-            if (cam_yaw != turn_yaw || cam_pitch != turn_pitch)
-                cached_turn = FALSE;
             prof_mark(PH_IN, &t_mark);
-            display_turn(play_phase++, sel, cached_turn);
+            display_turn(play_phase++, sel);
             if (play_phase % TURN_SAMPLES_PER_STEP == 0)
             {
                 u16 step = movie.steps - chunk_left;
@@ -3630,6 +3580,13 @@ int main(bool hardReset)
                 play_steps_left--;
                 chunk_left--;
                 turn_frame = chunk_steps - chunk_left;
+#ifdef SB_PROF
+                if (chunk_left == 0)
+                {
+                    prof_d.play_frames += vtimer - prof_play_start;
+                    prof_d.play_chunks++;
+                }
+#endif
                 if (play_steps_left == 0)
                 {
                     turn++;

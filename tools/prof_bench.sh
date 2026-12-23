@@ -12,7 +12,7 @@ sleep 8
 W=$(xdotool search --name BlastEm | head -1); timeout 3 xdotool windowfocus --sync "$W" 2>/dev/null || true
 k() { xdotool keydown $1; sleep ${2:-0.12}; xdotool keyup $1; sleep ${3:-0.25}; }
 k Return 0.2 3
-k Return 0.15 10
+k Return 0.15 ${TWAIT:-25}
 k grave 0.2 2
 cp $(find /tmp/bstate -name '*.gst' | head -1) $OUT/state.gst 2>/dev/null
 scrot -o $OUT/shot.png
