@@ -5,7 +5,9 @@
 /* Display coordinates use the same 8.8 precision as compute_proj.
  * 129 x 126 bytes, independent of command count. When full, retain
  * every second key and double the spacing. Always keep both ends. */
+#ifndef REPLAY_INTERVALS
 #define REPLAY_INTERVALS 128
+#endif
 typedef struct {
     int16_t xyz[SB_POINT_COUNT][3];
 } sb_pose;

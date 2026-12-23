@@ -10,6 +10,7 @@
  * shared by sequential ROM calls, never stored in the replay or
  * allocated on the 68k stack. */
 #include "boxes.h"
+#include "rom_tables.h"
 
 typedef int16_t I;
 typedef int32_t L;
@@ -110,6 +111,9 @@ static const I air[64] = {
     219,228,238,247,257,267,277,287,298,309,320,331,342,353,365,377,
 };
 static const Basis identity = {{{16384,0,0},{0,16384,0},{0,0,16384}}};
+/* Sine knots every degree, Q14. tools/gen_tables.py interpolates them
+ * into sin_quarter (src/rom_tables.h); kept here as the source. */
+#ifdef SB_TABLE_CHECK
 static const I sine[92] = {
     0,286,572,857,1143,1428,1713,1997,2280,2563,2845,3126,
     3406,3686,3964,4240,4516,4790,5063,5334,5604,5872,6138,6402,
@@ -120,6 +124,7 @@ static const I sine[92] = {
     15582,15668,15749,15826,15897,15964,16026,16083,16135,16182,16225,16262,
     16294,16322,16344,16362,16374,16382,16384,16382
 };
+#endif
 
 /* Forced muls.w and divs.w: GCC otherwise falls back to the 32-bit
  * library calls for some of these after inlining. */
@@ -166,14 +171,22 @@ static V local(const V *row,V a)
              q(mul(row[0].y,a.x)+mul(row[1].y,a.y)+mul(row[2].y,a.z)),
              q(mul(row[0].z,a.x)+mul(row[1].z,a.y)+mul(row[2].z,a.z)));
 }
+#ifdef SB_TABLE_CHECK
+I sb_sin16_interp(I a)
+{
+    I i=a>>6;
+    return sine[i]+(I)((mul(sine[i+1]-sine[i],a&63)+32)>>6);
+}
+I sb_sin16_table(I a) { return sin_quarter[a]; }
+#endif
 static I sin16(I a)
 {
     I sign=1, i;
     if(a<0) { a=-a; sign=-1; }
     if(a>=180*BOX_DEG) { a-=180*BOX_DEG; sign=-sign; }
     if(a>90*BOX_DEG) a=180*BOX_DEG-a;
-    i=a>>6;
-    i=sine[i]+(I)((mul(sine[i+1]-sine[i],a&63)+32)>>6);
+    /* ROM table of the knot interpolation, same values. */
+    i=sin_quarter[a];
     return sign<0?-i:i;
 }
 static void rotate(Basis *r,int axis,I angle)
