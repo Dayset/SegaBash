@@ -15,10 +15,11 @@ if i < 0:
     ram = bytes(b for k in range(0,len(ram),2) for b in (ram[k+1], ram[k]))
     i = ram.find(b'PROF'); swap = True
 assert i >= 0, 'no magic'
-h = struct.unpack('>15I', ram[i:i+60])
-magic, base, shift, nb, samples, other, chunks, chunk_lines, chunk_max, phys, sat, steps, bt, bp, bs = h
+h = struct.unpack('>17I', ram[i:i+68])
+magic, base, shift, nb, samples, other, chunks, chunk_lines, chunk_max, phys, sat, steps, bt, bp, bs, pf, pc = h
+if pc: print(f'PLAYBACK {pc} chunks: {pf/pc:.2f} frames from first to last sample (9 = no dropped frames)')
 print(f'BENCH 4 chunks: total {bt} lines = {bt/4:.0f}/chunk ({bt/4/262:.2f} frames); physics {bp/4:.0f}, sprites {bs/4:.0f}')
-hist = struct.unpack('>%dH' % nb, ram[i+60:i+60+2*nb])
+hist = struct.unpack('>%dH' % nb, ram[i+68:i+68+2*nb])
 print(f'swap={swap} samples={samples} out_of_range={other} chunks={chunks} steps={steps}')
 if chunks:
     print(f'per chunk: total {chunk_lines/chunks:.0f} lines ({chunk_lines/chunks/262:.2f} frames), max {chunk_max} lines; physics {phys/chunks:.0f}, framing/sprites {sat/chunks:.0f}; physics per step {phys/max(steps,1):.0f} lines')

@@ -1011,6 +1011,10 @@ static void freeze(sb_body *b)
 }
 /* Motion holds the complete dynamic state. Recreate the display
  * landmarks and joint commands at an exact turn boundary. */
+#ifdef SB_PROF
+/* Timing runs start from an empty pose cache so they repeat exactly. */
+void sb_boxes_forget(void) { pool[0].valid=pool[1].valid=pool[2].valid=0; keep=0; }
+#endif
 void sb_boxes_restore(sb_body *b,const sb_box_motion *m,fx x,fx y,fx z)
 {
     int i;
