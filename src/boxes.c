@@ -1011,12 +1011,18 @@ static void freeze(sb_body *b)
 }
 /* Motion holds the complete dynamic state. Recreate the display
  * landmarks and joint commands at an exact turn boundary. */
-#ifdef SB_PROF
-/* Timing runs start from an empty pose cache so they repeat exactly. */
+/* Drop the pose cache. It is exact, so results never depend on it: timing
+ * runs start from it empty, and an abandoned background step may have left
+ * an entry half built. */
 void sb_boxes_forget(void) { pool[0].valid=pool[1].valid=pool[2].valid=0; keep=0; }
-#endif
+/* Called on entry to the API below; main.c uses it to abandon a background
+ * step that is paused part way, since the pose cache and the step scratch
+ * above are shared. */
+void (*sb_boxes_guard)(void);
+#define GUARD() do { if(sb_boxes_guard) sb_boxes_guard(); } while(0)
 void sb_boxes_restore(sb_body *b,const sb_box_motion *m,fx x,fx y,fx z)
 {
+    GUARD();
     int i;
     V row[3];
     orient(m->turn,row);
@@ -1028,6 +1034,7 @@ void sb_boxes_restore(sb_body *b,const sb_box_motion *m,fx x,fx y,fx z)
 
 void sb_boxes_init(sb_body *b,sb_box_motion *m)
 {
+    GUARD();
     static const sb_box_motion zero;
     V row[3];
     Pose *p;
@@ -1079,6 +1086,7 @@ static int even_out(sb_box_motion *m,const I *old)
 
 void sb_boxes_step(sb_body *b,sb_box_motion *m)
 {
+    GUARD();
     int i,j,moved=0,active=0,count,crouch,fresh=0,even;
     I old[SB_JOINT_COUNT], low;
     L torque, inertia;
@@ -1342,6 +1350,7 @@ static void preview_pose_out(const sb_body *b,const sb_box_motion *m,int j,
 int sb_boxes_preview_frames(const sb_body *b,const sb_box_motion *m,int j,
                             int16_t out[][SB_POINT_COUNT][3])
 {
+    GUARD();
     I shown[3];
     V row[3];
     int f;
@@ -1352,6 +1361,7 @@ int sb_boxes_preview_frames(const sb_body *b,const sb_box_motion *m,int j,
 int sb_boxes_preview_frame(const sb_body *b,const sb_box_motion *m,int j,
                            int f,int16_t out[][3])
 {
+    GUARD();
     I shown[3];
     V row[3];
     if(f<0 || f>2 || !preview_angles(b,m,j,shown,row)) return 0;
@@ -1384,12 +1394,14 @@ void sb_boxes_forecast_step(const sb_body *source, const sb_box_motion *motion,
 }
 fx sb_boxes_bottom(const sb_body *b,const sb_box_motion *m)
 {
+    GUARD();
     V row[3];
     orient(m->turn,row);
     return b->points[SB_PELVIS].y+(fx)lowest(fit(m->angle),row[1])*16;
 }
 void sb_boxes_com(const sb_body *b,const sb_box_motion *m,fx out[3])
 {
+    GUARD();
     const sb_point *root=&b->points[SB_PELVIS];
     V row[3], w;
     orient(m->turn,row);
