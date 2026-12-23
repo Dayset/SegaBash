@@ -272,6 +272,12 @@ typedef struct {
     u32 steps;
     u32 bench_total, bench_phys, bench_sat;
     u32 play_frames, play_chunks;   /* VBlanks from first to last sample */
+    u32 spec_hits, spec_stack;      /* turns taken from the background run */
+    u32 spec_done, spec_frames;     /* runs finished, VBlanks they took */
+    u32 spec_bg_done, spec_slices;  /* finished before Start, frames used */
+    u32 spec_hit_lines, state_hash; /* pause of turns taken from it; hash of
+                                       the state after every turn */
+    u32 check_n, check_bad;         /* SB_SPEC_CHECK: taken turns re-run */
     u16 hist[PROF_NB];
 } prof_dump_t;
 __attribute__((used, externally_visible)) prof_dump_t prof_d;
@@ -290,13 +296,13 @@ __asm__(
     "  bcc.s 8f\n"
     "  add.l %d0,%d0\n"
     "  move.l %a0,-(%sp)\n"
-    "  lea prof_d+68,%a0\n"
+    "  lea prof_d+108,%a0\n"
     "  addq.w #1,0(%a0,%d0.l)\n"
     "  move.l (%sp)+,%a0\n"
     "  bra.s 7f\n"
     "8: addq.l #1,prof_d+20\n"
     "7: move.l (%sp)+,%d0\n"
-    "9: rte\n");
+    "9: jmp spec_hint\n");
 extern void prof_hint(void);
 static void prof_start(void)
 {
@@ -544,16 +550,26 @@ static void sample_movie_q8(u32 tick_q8)
 /* Two bits per step. Audio keeps exact timing even after pose compaction. */
 static u8 cues[(SEQ_CAP * SEQ_STEPS + 3) / 4];
 
-static void capture_step(void)
+/* Record one simulated step: its sound cue, movie key and ball key. */
+static void capture_keys(const sb_pose *pose, const sb_target_key *key)
 {
     u16 i = movie.steps >> 2, shift = (movie.steps & 3) * 2;
     cues[i] = (cues[i] & ~(3 << shift)) | (motion.events << shift);
     /* Mirror the movie's decimation and partial final key. */
     if (movie.steps == (REPLAY_INTERVALS << movie.shift))
         for (i = 1; i <= REPLAY_INTERVALS/2; ++i) track[i] = track[2*i];
-    replay_append(&movie, &body);
-    target_capture(&ball_view, &ball);
+    *replay_next(&movie) = *pose;
+    ball_view = *key;
     track[1 + ((movie.steps - 1) >> movie.shift)] = ball_view;
+}
+
+static void capture_step(void)
+{
+    sb_pose pose;
+    sb_target_key key;
+    replay_capture(&pose, &body);
+    target_capture(&key, &ball);
+    capture_keys(&pose, &key);
 }
 
 typedef struct {
@@ -1292,6 +1308,234 @@ static union {
     sb_body backup;
     turn_cache live;
 } scratch;
+/* ------------------------------------------------------------------ */
+/* Background turn                                                    */
+/* ------------------------------------------------------------------ */
+/* While the player plans, the next turn's five steps run on a stack of
+ * their own in whatever is left of each idle frame. An HInt at
+ * SPEC_LINE hands the CPU back to the game loop 6 lines before VBlank,
+ * so planning stays at 60 fps. The steps work on copies (scratch.backup,
+ * spec_motion, spec_ball). Start takes the result when a hash of body,
+ * motion and ball still matches; a run that is part done finishes in
+ * the pause, so it can only shorten it. Any physics call from the game
+ * loop (sb_boxes_guard) drops a background run: the pose cache and step
+ * scratch in boxes.c are shared, and the cache is exact, so forgetting
+ * it never changes a result. */
+enum { SPEC_IDLE, SPEC_RUNNING, SPEC_DONE };
+#define SPEC_STACK 1536        /* bytes; measured use is in prof_d */
+#define SPEC_LINE 218          /* HInt line that ends a slice (handler
+                                  accepts 206..223) */
+#define SPEC_START_MAX 200     /* no slice starts this late in a frame */
+static u16 spec_stack[SPEC_STACK / 2];
+static sb_pose spec_pose[TURN_STEPS + 1];
+static sb_target_key spec_key[TURN_STEPS + 1];
+static u8 spec_events[TURN_STEPS + 1];
+static sb_box_motion spec_motion;
+static sb_target spec_ball;
+static u8 spec_state, spec_mass10;
+static bool spec_dirty = TRUE, spec_hashed;
+static u32 spec_hash;
+#ifdef SB_PROF
+static u32 spec_t0;
+#endif
+/* Read by the switch code below, so kept out of LTO renaming. */
+__attribute__((used, externally_visible)) volatile u8 spec_running, spec_hold;
+__attribute__((used, externally_visible)) u32 spec_sp, spec_main_sp;
+
+/* spec_resume: from the game loop, save its registers and SR under the
+ * return address (an exception frame) and continue the background run.
+ * spec_yield: from the run, the same frame the other way round.
+ * spec_hint: HInt, leaves the run at SPEC_LINE unless spec_hold.
+ * Interrupts stay masked while the stack pointer changes hands; rte
+ * restores each side's own SR. */
+__asm__(
+    ".globl spec_resume\n"
+    "spec_resume:\n"
+    "  move.w %sr,-(%sp)\n"
+    "  ori.w #0x0700,%sr\n"
+    "  movem.l %d2-%d7/%a2-%a6,-(%sp)\n"
+    "  move.l %sp,spec_main_sp\n"
+    "  move.l spec_sp,%sp\n"
+    "  st spec_running\n"
+    "  movem.l (%sp)+,%d0-%d7/%a0-%a6\n"
+    "  rte\n"
+    ".globl spec_yield\n"
+    "spec_yield:\n"
+    "  move.w %sr,-(%sp)\n"
+    "  ori.w #0x0700,%sr\n"
+    "  movem.l %d0-%d7/%a0-%a6,-(%sp)\n"
+    "spec_out:\n"
+    "  move.l %sp,spec_sp\n"
+    "  sf spec_running\n"
+    "  move.l spec_main_sp,%sp\n"
+    "  movem.l (%sp)+,%d2-%d7/%a2-%a6\n"
+    "  rte\n"
+    ".globl spec_hint\n"
+    "spec_hint:\n"
+    "  tst.b spec_running\n"
+    "  beq.s 1f\n"
+    "  tst.b spec_hold\n"
+    "  bne.s 1f\n"
+    "  move.w %d0,-(%sp)\n"
+    "  move.w 0xC00008,%d0\n"
+    "  lsr.w #8,%d0\n"
+    "  cmp.w #206,%d0\n"
+    "  bcs.s 2f\n"
+    "  cmp.w #224,%d0\n"
+    "  bcc.s 2f\n"
+    "  move.w (%sp)+,%d0\n"
+    "  movem.l %d0-%d7/%a0-%a6,-(%sp)\n"
+    "  bra.s spec_out\n"
+    "2: move.w (%sp)+,%d0\n"
+    "1: rte\n");
+extern void spec_resume(void);
+extern void spec_yield(void);
+extern void spec_hint(void);
+
+static u32 spec_mix(u32 h, const void *p, u16 bytes)
+{
+    const u16 *w = (const u16 *)p;
+    for (bytes >>= 1; bytes; bytes--)
+        h = ((h << 5) | (h >> 27)) ^ *w++;
+    return h;
+}
+
+/* Everything a turn's steps read: body, motion, ball and mass. */
+static u32 spec_state_hash(const sb_body *b, const sb_box_motion *m,
+                           const sb_target *t, u8 mass)
+{
+    u32 h = spec_mix(mass, b, sizeof *b);
+    h = spec_mix(h, m, sizeof *m);
+    return spec_mix(h, t, sizeof *t);
+}
+
+static __attribute__((noreturn, noinline, used)) void spec_entry(void)
+{
+    u16 i;
+    spec_hash = spec_state_hash(&scratch.backup, &spec_motion, &spec_ball,
+                                spec_mass10);
+    spec_hashed = TRUE;
+    for (i = 1; i <= TURN_STEPS; i++)
+    {
+        sb_boxes_step(&scratch.backup, &spec_motion);
+        if (target_step(&spec_ball, &scratch.backup, spec_mass10))
+            spec_motion.events |= SB_BLOCK;
+        spec_events[i] = spec_motion.events;
+        target_capture(&spec_key[i], &spec_ball);
+        replay_capture(&spec_pose[i], &scratch.backup);
+    }
+#ifdef SB_PROF
+    prof_d.spec_done++;
+    prof_d.spec_frames += vtimer - spec_t0;
+    if (!spec_hold) prof_d.spec_bg_done++;
+#endif
+    spec_state = SPEC_DONE;
+    for (;;) spec_yield();
+}
+
+static void spec_abort(void)
+{
+    if (spec_state == SPEC_IDLE) return;
+    spec_state = SPEC_IDLE;
+    spec_dirty = TRUE;
+    sb_boxes_forget();
+}
+
+static void spec_guard(void)
+{
+    if (!spec_running) spec_abort();
+}
+
+static void spec_start(void)
+{
+    u16 *sp = spec_stack + SPEC_STACK / 2;
+    u16 sr, i;
+    __asm__ volatile("move.w %%sr,%0" : "=d"(sr));
+    spec_abort();
+#ifdef SB_PROF
+    for (i = 0; i < SPEC_STACK / 2; i++) spec_stack[i] = 0xA5A5;
+#endif
+    scratch.backup = body;
+    spec_motion = motion;
+    spec_ball = ball;
+    spec_mass10 = mass10;
+    replay_capture(&spec_pose[0], &body);
+    /* An exception frame that rte enters spec_entry from. */
+    *--sp = (u16)(u32)spec_entry;
+    *--sp = (u16)((u32)spec_entry >> 16);
+    *--sp = sr;
+    for (i = 0; i < 30; i++) *--sp = 0;
+    spec_sp = (u32)sp;
+    spec_hashed = FALSE;
+    spec_dirty = FALSE;
+    spec_state = SPEC_RUNNING;
+#ifdef SB_PROF
+    spec_t0 = vtimer;
+#endif
+    prediction_steps = 0;     /* the full forecast lived in scratch.backup */
+}
+
+/* End of an idle planning frame: start or continue the background turn. */
+static void spec_idle(bool idle)
+{
+#ifdef SB_NO_SPEC
+    idle = FALSE;
+#endif
+    if (!idle)
+    {
+        spec_dirty = TRUE;
+        return;
+    }
+    if (spec_dirty)
+        spec_start();
+    else if (spec_state == SPEC_RUNNING && (GET_VCOUNTER & 0xFF) < SPEC_START_MAX)
+    {
+#ifdef SB_PROF
+        prof_d.spec_slices++;
+#endif
+        spec_resume();
+    }
+}
+
+/* Start of a turn: take the background result if it matches. */
+static bool spec_take(void)
+{
+    u16 i;
+    if (spec_state == SPEC_IDLE || !spec_hashed ||
+        spec_hash != spec_state_hash(&body, &motion, &ball, mass10))
+    {
+        spec_abort();
+        return FALSE;
+    }
+    if (spec_state == SPEC_RUNNING)
+    {
+        spec_hold = 1;
+        while (spec_state != SPEC_DONE) spec_resume();
+        spec_hold = 0;
+    }
+#ifdef SB_PROF
+    for (i = 0; i < SPEC_STACK / 2 && spec_stack[i] == 0xA5A5; i++) ;
+    if (SPEC_STACK - i * 2 > prof_d.spec_stack) prof_d.spec_stack = SPEC_STACK - i * 2;
+    prof_d.spec_hits++;
+#endif
+    /* scratch.live shares RAM with scratch.backup: final state first. */
+    body = scratch.backup;
+    motion = spec_motion;
+    ball = spec_ball;
+    scratch.live.ball[0] = ball_view;
+    scratch.live.pose[0] = spec_pose[0];
+    for (i = 1; i <= TURN_STEPS; i++)
+    {
+        motion.events = spec_events[i];
+        capture_keys(&spec_pose[i], &spec_key[i]);
+        scratch.live.ball[i] = ball_view;
+        scratch.live.pose[i] = spec_pose[i];
+    }
+    spec_state = SPEC_IDLE;
+    spec_dirty = TRUE;
+    return TRUE;
+}
+
 /* Planning, benchmarks and replay never run together. Reuse their
  * scratch body for the full forecast, one real step per idle input
  * poll, then cache the final pose. The warrior itself flips to it.
@@ -1424,6 +1668,7 @@ static void preview_pose(u16 sel, bool idle)
         if (prediction_steps < TURN_STEPS && idle)
         {
             int slot;
+            spec_abort();
             sb_boxes_forecast_step(&body, &motion, &scratch.backup,
                                    &bench_motion, centers,
                                    prediction_steps++);
@@ -1528,6 +1773,7 @@ static void bench_physics(void)
 {
     sb_boxes_step(&scratch.backup, &bench_motion);
     if ((++bench_count & 31) == 0) {
+        spec_abort();
         scratch.backup = body;
         bench_motion = motion;
         sb_body_set_all_joint_states(&scratch.backup, SB_CONTRACT);
@@ -1556,6 +1802,7 @@ static u16 bench_run(void (*fn)(void), u16 n)
 
 static void run_benchmarks(void)
 {
+    spec_abort();
     scratch.backup = body;
     bench_motion = motion;
     /* Every motor running: a held pose costs next to nothing. */
@@ -1909,13 +2156,9 @@ static void sample_turn(u16 index)
  * A run of any length plays as consecutive chunks. Playback draws each
  * sample live (display_turn), so the sprite tables are built while the
  * turn plays instead of in the pause before it. */
-static void prepare_chunk(u16 chunk)
+static void chunk_steps(u16 chunk)
 {
     u16 i;
-#ifdef SB_PROF
-    u32 t0 = prof_now(), t1;
-#endif
-    PROF_GATE(1);
     scratch.live.ball[0] = ball_view;
     replay_capture(&scratch.live.pose[0], &body);
     for (i = 1; i <= chunk; i++)
@@ -1926,6 +2169,56 @@ static void prepare_chunk(u16 chunk)
         scratch.live.ball[i] = ball_view;
         replay_capture(&scratch.live.pose[i], &body);
     }
+}
+
+#ifdef SB_SPEC_CHECK
+/* Test build: every turn taken from the background run is computed again
+ * the normal way from the same start, and everything a turn writes is
+ * compared. */
+static sb_body ck_body; static sb_box_motion ck_motion; static sb_target ck_ball;
+static sb_target_key ck_view, ck_track[REPLAY_INTERVALS + 1];
+static sb_replay ck_movie; static u8 ck_cues[sizeof cues];
+static u32 turn_hash(void)
+{
+    u32 h = spec_state_hash(&body, &motion, &ball, 0);
+    h = spec_mix(h, &ball_view, sizeof ball_view);
+    h = spec_mix(h, &scratch.live, sizeof scratch.live);
+    h = spec_mix(h, &movie, sizeof movie);
+    h = spec_mix(h, track, sizeof track);
+    return spec_mix(h, cues, sizeof cues);
+}
+#endif
+
+static void prepare_chunk(u16 chunk)
+{
+#ifdef SB_PROF
+    u32 t0 = prof_now(), t1;
+#endif
+    PROF_GATE(1);
+#ifdef SB_SPEC_CHECK
+    ck_body = body; ck_motion = motion; ck_ball = ball; ck_view = ball_view;
+    ck_movie = movie; memcpy(ck_track, track, sizeof track);
+    memcpy(ck_cues, cues, sizeof cues);
+#endif
+    if (chunk == TURN_STEPS && spec_take())
+    {
+#ifdef SB_PROF
+        prof_d.spec_hit_lines += prof_now() - t0;
+#endif
+#ifdef SB_SPEC_CHECK
+        {
+            u32 h = turn_hash();
+            body = ck_body; motion = ck_motion; ball = ck_ball; ball_view = ck_view;
+            movie = ck_movie; memcpy(track, ck_track, sizeof track);
+            memcpy(cues, ck_cues, sizeof cues);
+            chunk_steps(chunk);
+            prof_d.check_n++;
+            if (h != turn_hash()) prof_d.check_bad++;
+        }
+#endif
+    }
+    else
+        chunk_steps(chunk);
 #ifdef SB_PROF
     t1 = prof_now();
     prof_last_phys = t1 - t0;
@@ -1940,7 +2233,7 @@ static void prepare_chunk(u16 chunk)
 }
 
 
-#ifdef SB_PROF
+#if defined(SB_PROF) && !defined(SB_SPEC_CHECK)
 /* Fixed workload for before/after timing: on the first turn, four
  * 5-step chunks from the same state with every joint contracted, then
  * extended, alternately. Everything a chunk touches is put back. */
@@ -2581,6 +2874,13 @@ int main(bool hardReset)
 
 #ifdef SB_PROF
     prof_start();
+#elif !defined(SB_NO_SPEC)
+    SYS_setHIntCallback(spec_hint);
+    VDP_setHIntCounter(SPEC_LINE - 1);
+    VDP_setHInterrupt(TRUE);
+#endif
+#ifndef SB_NO_SPEC
+    sb_boxes_guard = spec_guard;
 #endif
     PAL_setPalette(PAL0, pal_bg, DMA);
     PAL_setPalette(PAL1, pal_red, DMA);
@@ -3092,7 +3392,9 @@ int main(bool hardReset)
             if (total)
             {
 #ifdef SB_PROF
+#ifndef SB_SPEC_CHECK
                 prof_bench(sel);
+#endif
 #endif
                 in_playback = TRUE;
                 play_steps_left = play_total = total;
@@ -3308,6 +3610,7 @@ int main(bool hardReset)
             /* Reuse the idle benchmark body for the
              * exact continuation state, including previous positions,
              * motor targets and axes. Only the display copy changes. */
+            spec_abort();
             scratch.backup = body;
             bench_motion = motion;
             reset_body();
@@ -3593,6 +3896,10 @@ int main(bool hardReset)
                     plan_frames = 0;
                     in_playback = FALSE;
                     turn_frames = (u16)(vtimer - turn_start) + 1;
+#ifdef SB_PROF
+                    prof_d.state_hash = spec_state_hash(&body, &motion, &ball,
+                        (u8)prof_d.state_hash) ^ (prof_d.state_hash << 1);
+#endif
                     recorded = sequence.count;
                     remember_pose();
                     draw_hud_line(1, sel, turn);
@@ -3726,6 +4033,11 @@ int main(bool hardReset)
         lines_deadline = 0;
         prof_mark(PH_LN, &t_mark);
         prof_mark(PH_ALL, &t_start);
+        /* Idle planning: the rest of the frame goes to the next turn. */
+        spec_idle(!pad && !title && !sequence_menu && !run_prompt &&
+                  !replaying && !preparing && !in_playback &&
+                  !play_steps_left &&
+                  pred_mode == PRED_SINGLE && single_stage == 0);
         frame++;
         SYS_doVBlankProcess();
     }

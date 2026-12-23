@@ -3,10 +3,11 @@
 #include "physics.h"
 
 /* Display coordinates use the same 8.8 precision as compute_proj.
- * 129 x 126 bytes, independent of command count. When full, retain
- * every second key and double the spacing. Always keep both ends. */
+ * 113 x 126 bytes, independent of command count. When full, retain
+ * every second key and double the spacing. Always keep both ends.
+ * 112 (was 128) leaves RAM for the background turn calculation. */
 #ifndef REPLAY_INTERVALS
-#define REPLAY_INTERVALS 128
+#define REPLAY_INTERVALS 112
 #endif
 typedef struct {
     int16_t xyz[SB_POINT_COUNT][3];
@@ -34,7 +35,8 @@ static void replay_reset(sb_replay *r, const sb_body *b)
     replay_capture(&r->pose[0], b);
 }
 
-static void replay_append(sb_replay *r, const sb_body *b)
+/* Slot for the next step's key, decimating when full. */
+static sb_pose *replay_next(sb_replay *r)
 {
     uint16_t i;
     if (r->steps == (REPLAY_INTERVALS << r->shift)) {
@@ -44,7 +46,12 @@ static void replay_append(sb_replay *r, const sb_body *b)
     }
     i = 1 + (r->steps >> r->shift);
     ++r->steps;
-    replay_capture(&r->pose[i], b);
+    return &r->pose[i];
+}
+
+static void replay_append(sb_replay *r, const sb_body *b)
+{
+    replay_capture(replay_next(r), b);
 }
 
 /* One signed 16x16 multiply per interpolated coordinate. The caller

@@ -41,9 +41,8 @@ typedef struct {
 void sb_boxes_init(sb_body *body, sb_box_motion *motion);
 void sb_boxes_restore(sb_body *b, const sb_box_motion *m, fx x, fx y, fx z);
 void sb_boxes_step(sb_body *body, sb_box_motion *motion);
-#ifdef SB_PROF
 void sb_boxes_forget(void);
-#endif
+extern void (*sb_boxes_guard)(void);
 /* Single-limb preview: where the selected joint alone would carry
  * its limb over one normal turn, root and orientation fixed.
  * Returns 0 for hold/relax or a joint already at its limit. */
