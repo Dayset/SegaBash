@@ -25,7 +25,11 @@ test_boxes: ../src/chord.h ../src/preview.h ../src/camera.h ../src/modes.h ../sr
 test_collide: ../src/collide.h ../src/modes.h ../src/target.h ../src/physics.c ../src/physics.h ../src/boxes.c ../src/boxes.h test_collide.c
 	$(CC) $(CFLAGS) -o $@ ../src/physics.c ../src/boxes.c test_collide.c -lm
 
-test: test_physics test_fixed test_sequence test_boxes test_collide
+test_tables: ../src/boxes.c ../src/boxes.h ../src/rom_tables.h test_tables.c
+	$(CC) $(CFLAGS) -DSB_TABLE_CHECK -o $@ ../src/physics.c ../src/boxes.c test_tables.c -lm
+
+test: test_physics test_fixed test_sequence test_boxes test_collide test_tables
+	./test_tables
 	./test_collide
 	./test_boxes
 	./test_sequence
@@ -44,6 +48,6 @@ sanitize:
 	$(MAKE) -B CFLAGS="$(CFLAGS) -g -DSB_CHECK_DIVS -fsanitize=undefined -fno-sanitize-recover=all" test samples
 
 clean:
-	rm -f test_physics test_fixed test_sequence test_boxes test_collide bake_attract rpl_run
+	rm -f test_physics test_fixed test_sequence test_boxes test_collide test_tables bake_attract rpl_run
 
 .PHONY: test samples sanitize clean

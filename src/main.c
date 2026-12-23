@@ -248,6 +248,69 @@ static void prof_mark(u16 phase, u32 *t)
     *t = now;
 }
 
+
+#ifdef SB_PROF
+/* Sampling profiler (debug build only, make EXTRA_FLAGS=-DSB_PROF).
+ * HInt every PROF_EVERY lines records the interrupted PC into a
+ * histogram while prof_gate is set; tools/prof_dump.py reads it from
+ * a BlastEm GST savestate. Timings in scanlines (488 cycles). */
+#ifndef PROF_BASE
+#define PROF_BASE 0x200
+#endif
+#ifndef PROF_SHIFT
+#define PROF_SHIFT 8
+#endif
+#ifndef PROF_NB
+#define PROF_NB 768
+#endif
+#define PROF_STR2(x) #x
+#define PROF_STR(x) PROF_STR2(x)
+typedef struct {
+    u32 magic, base, shift, nb;
+    u32 samples, other;
+    u32 chunks, chunk_lines, chunk_max, phys_lines, sat_lines;
+    u32 steps;
+    u32 bench_total, bench_phys, bench_sat;
+    u16 hist[PROF_NB];
+} prof_dump_t;
+__attribute__((used, externally_visible)) prof_dump_t prof_d;
+__attribute__((used, externally_visible)) volatile u8 prof_gate;
+__asm__(
+    ".globl prof_hint\n"
+    "prof_hint:\n"
+    "  tst.b prof_gate\n"
+    "  beq.s 9f\n"
+    "  move.l %d0,-(%sp)\n"
+    "  move.l 6(%sp),%d0\n"
+    "  sub.l #" PROF_STR(PROF_BASE) ",%d0\n"
+    "  lsr.l #" PROF_STR(PROF_SHIFT) ",%d0\n"
+    "  addq.l #1,prof_d+16\n"
+    "  cmp.l #" PROF_STR(PROF_NB) ",%d0\n"
+    "  bcc.s 8f\n"
+    "  add.l %d0,%d0\n"
+    "  move.l %a0,-(%sp)\n"
+    "  lea prof_d+60,%a0\n"
+    "  addq.w #1,0(%a0,%d0.l)\n"
+    "  move.l (%sp)+,%a0\n"
+    "  bra.s 7f\n"
+    "8: addq.l #1,prof_d+20\n"
+    "7: move.l (%sp)+,%d0\n"
+    "9: rte\n");
+extern void prof_hint(void);
+static void prof_start(void)
+{
+    prof_d.magic = 0x50524F46;
+    prof_d.base = PROF_BASE; prof_d.shift = PROF_SHIFT; prof_d.nb = PROF_NB;
+    SYS_setHIntCallback(prof_hint);
+    VDP_setHIntCounter(7);
+    VDP_setHInterrupt(TRUE);
+}
+#define PROF_GATE(v) (prof_gate = (v))
+static u32 prof_last_phys, prof_last_sat;
+#else
+#define PROF_GATE(v) ((void)0)
+#endif
+
 static u32 sim_steps;        /* physics steps simulated this match */
 static u16 turn_frame;       /* steps done in current turn, 0..5 */
 static u32 match_frames;     /* VBlank frames since match start */
@@ -422,6 +485,7 @@ static inline s32 m16(s16 a, s16 b)
 
 #include "replay.h"
 #include "resim.h"
+#include "rom_tables.h"
 static sb_replay movie;
 static sb_resim resim;
 static sb_target_key track[REPLAY_INTERVALS + 1];
@@ -1663,16 +1727,26 @@ static void add_capsule(u16 d, const draw_def *def)
     s16 dx = proj_x[b]-proj_x[a], dy = proj_y[b]-proj_y[a];
     bool flip = (dx < 0) != (dy < 0);
     s16 x = dx < 0 ? -dx : dx, y = dy < 0 ? -dy : dy;
-    s16 major = x > y ? x : y, minor = x > y ? y : x;
-    u16 angle = minor*100 < major*13 ? 0 : minor*100 < major*41 ? 1 :
-                minor*100 < major*77 ? 2 : 3;
-    u16 len = major + ((3*minor) >> 3);
-    /* Capsule width follows screen length, so wide zoom limbs
-     * thin with the balls instead of staying 10 px fat or
-     * vanishing under the old 11 px cull. */
-    u16 group = len < 8 ? 0 : len < 11 ? 1 : len < 15 ? 2 :
-                len < 20 ? 3 : len < 27 ? 4 : 5;
-    u16 k = group * 7 + (x > y ? angle : 6-angle);
+    u16 k, len;
+    if (x < CAPSULE_TABLE && y < CAPSULE_TABLE)
+    {
+        /* Same rules as below, precomputed in ROM (tools/gen_tables.py). */
+        k = capsule_k[(x << 6) | y];
+        len = capsule_len[(x << 6) | y];
+    }
+    else
+    {
+        s16 major = x > y ? x : y, minor = x > y ? y : x;
+        u16 angle = minor*100 < major*13 ? 0 : minor*100 < major*41 ? 1 :
+                    minor*100 < major*77 ? 2 : 3;
+        len = major + ((3*minor) >> 3);
+        /* Capsule width follows screen length, so wide zoom limbs
+         * thin with the balls instead of staying 10 px fat or
+         * vanishing under the old 11 px cull. */
+        u16 group = len < 8 ? 0 : len < 11 ? 1 : len < 15 ? 2 :
+                    len < 20 ? 3 : len < 27 ? 4 : 5;
+        k = group * 7 + (x > y ? angle : 6-angle);
+    }
     u16 w = capsule_w[k], h = capsule_h[k];
     if (len < 5) { slot_z[d] = -32768; return; }
     s16 z = proj_z[a] < proj_z[b] ? proj_z[a] : proj_z[b];
@@ -1844,6 +1918,10 @@ static void sample_turn(u16 index, bool pelvis_only)
 static bool prepare_chunk(u16 sel, u16 chunk)
 {
     u16 i;
+#ifdef SB_PROF
+    u32 t0 = prof_now(), t1;
+#endif
+    PROF_GATE(1);
     scratch.live.ball[0] = ball_view;
     replay_capture(&scratch.live.pose[0], &body);
     for (i = 1; i <= chunk; i++)
@@ -1854,8 +1932,18 @@ static bool prepare_chunk(u16 sel, u16 chunk)
         scratch.live.ball[i] = ball_view;
         replay_capture(&scratch.live.pose[i], &body);
     }
+#ifdef SB_PROF
+    t1 = prof_now();
+    prof_last_phys = t1 - t0;
+    prof_d.phys_lines += t1 - t0;
+    prof_d.steps += chunk;
+    prof_d.chunks++;
+#endif
     if (show_bones || cam_yaw != cam_yaw_t || cam_pitch != cam_pitch_t)
+    {
+        PROF_GATE(0);
         return FALSE;
+    }
 
     /* Advance automatic framing in display order. Frame zero restores
      * the first camera state immediately on return. */
@@ -1870,8 +1958,51 @@ static bool prepare_chunk(u16 sel, u16 chunk)
         f->cy = cam_cy;
     }
     view_points = body.points;
+    PROF_GATE(0);
+#ifdef SB_PROF
+    {
+        u32 t2 = prof_now();
+        prof_last_sat = t2 - t1;
+        prof_d.sat_lines += t2 - t1;
+        prof_d.chunk_lines += t2 - t0;
+        if (t2 - t0 > prof_d.chunk_max) prof_d.chunk_max = t2 - t0;
+    }
+#endif
     return TRUE;
 }
+
+
+#ifdef SB_PROF
+/* Fixed workload for before/after timing: on the first turn, four
+ * 5-step chunks from the same state with every joint contracted, then
+ * extended, alternately. Everything a chunk touches is put back. */
+static sb_body pb_body; static sb_box_motion pb_motion; static sb_target pb_ball;
+static sb_target_key pb_view; static sb_replay pb_movie; static floor_grid pb_grid;
+static void prof_bench(u16 sel)
+{
+    static bool done;
+    u16 r;
+    s16 sq = cam_scale_q, cx = cam_cx, cy = cam_cy;
+    if (done) return;
+    done = TRUE;
+    pb_body = body; pb_motion = motion; pb_ball = ball; pb_view = ball_view;
+    pb_movie = movie; pb_grid = grid;
+    for (r = 0; r < 4; r++)
+    {
+        sb_body_set_all_joint_states(&body, (r & 1) ? SB_EXTEND : SB_CONTRACT);
+        prepare_chunk(sel, TURN_STEPS);
+        prof_d.bench_phys += prof_last_phys;
+        prof_d.bench_sat += prof_last_sat;
+        prof_d.bench_total += prof_last_phys + prof_last_sat;
+        body = pb_body; motion = pb_motion; ball = pb_ball; ball_view = pb_view;
+        movie = pb_movie; grid = pb_grid;
+        cam_scale_q = sq; cam_scale = sq >> 4; cam_cx = cx; cam_cy = cy;
+        view_points = body.points;
+    }
+    prof_d.chunks = prof_d.steps = prof_d.phys_lines = prof_d.sat_lines = 0;
+    prof_d.chunk_lines = prof_d.chunk_max = 0;
+}
+#endif
 
 static void display_turn(u16 index, u16 sel, bool cached)
 {
@@ -2497,6 +2628,9 @@ int main(bool hardReset)
 
     (void)hardReset;
 
+#ifdef SB_PROF
+    prof_start();
+#endif
     PAL_setPalette(PAL0, pal_bg, DMA);
     PAL_setPalette(PAL1, pal_red, DMA);
     PAL_setPalette(PAL2, pal_limb, DMA);
@@ -3006,6 +3140,9 @@ int main(bool hardReset)
             }
             if (total)
             {
+#ifdef SB_PROF
+                prof_bench(sel);
+#endif
                 in_playback = TRUE;
                 play_steps_left = play_total = total;
                 play_run = run_counter = run_selected;
