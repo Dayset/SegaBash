@@ -145,7 +145,7 @@ static void duel_let_go(sb_duel *d, sb_body *b, sb_box_motion *m)
     d->live = 1;
 }
 
-static void duel_round(sb_duel *d, sb_body *you, sb_box_motion *ym,
+static __attribute__((noinline)) void duel_round(sb_duel *d, sb_body *you, sb_box_motion *ym,
                        sb_body *bot, sb_box_motion *bm)
 {
     uint32_t steps = you->step_count;
@@ -203,7 +203,7 @@ static uint8_t duel_choose(sb_duel *d, const sb_body *you, int16_t ahead, int16_
     return ahead < 190 ? near[n] : ahead < 260 ? mid[n] : ahead < 400 ? far[n] : BOT_STEP;
 }
 
-static void duel_bot_step(sb_duel *d, const sb_body *you, sb_body *bot, sb_box_motion *m)
+static __attribute__((noinline)) void duel_bot_step(sb_duel *d, const sb_body *you, sb_body *bot, sb_box_motion *m)
 {
     if (d->live) {
         /* Upright again some steps after the blow: back to the stance. */
@@ -357,11 +357,74 @@ static int duel_down(const sb_body *b, const sb_box_motion *m)
     return b->points[SB_HEAD].y < FX_MILLI(450);
 }
 
-/* One step of the fight. Returns SB_BLOCK when a blow landed. */
+/* Blows and shoves of one step. On its own because the two sets of parts
+ * take 432 bytes of stack that the solver needs too. */
+static __attribute__((noinline)) int duel_contact(sb_duel *d, sb_body *you, sb_box_motion *ym,
+                                                  sb_body *bot, sb_box_motion *bm)
+{
+    duel_solid a, b;
+    duel_blow w;
+    int16_t push[3];
+    int hit = 0, k, i, j;
+    duel_place(&a, you);
+    duel_place(&b, bot);
+    duel_strike(&a, &b, &d->touch[0], &w);
+    if (w.speed > 2 && !d->over) {
+        d->force = w.speed * 20; d->from = DUEL_YOU;
+        d->dealt[0] += w.speed;
+        hit = 1;
+        duel_push(&w, push);
+        if (w.speed >= DUEL_SHRUG) {
+            if (d->live != 1) duel_let_go(d, bot, bm);
+            d->live = 1; d->calm = 8 + (w.speed > 60 ? 60 : w.speed);
+            duel_blow_at(bot, bm, w.part, push);
+        }
+        for (k = 0; k < 3; k++) push[k] = -push[k] / 8;
+        duel_blow_at(you, ym, w.limb, push);
+    }
+    duel_strike(&b, &a, &d->touch[1], &w);
+    if (w.speed > 2 && !d->over) {
+        d->force = w.speed * 20; d->from = DUEL_CPU;
+        d->dealt[1] += w.speed;
+        hit = 1;
+        duel_push(&w, push);
+        duel_blow_at(you, ym, w.part, push);
+        if (d->live == 1) {
+            for (k = 0; k < 3; k++) push[k] = -push[k] / 8;
+            duel_blow_at(bot, bm, w.limb, push);
+        }
+    }
+    /* Trunks don't pass through each other. One pair a step is enough. */
+    for (i = 0; i < DUEL_TRUNK; i++) for (j = 0; j < DUEL_TRUNK; j++) {
+        int16_t v[3], reach = duel_parts[i].r + duel_parts[j].r, n;
+        int32_t dist = 0, close = 0;
+        for (k = 0; k < 3; k++) {
+            v[k] = b.at[j][k] + b.go[j][k] - a.at[i][k] - a.go[i][k];
+            if (v[k] > reach || v[k] < -reach) break;
+            dist += duel_mul(v[k], v[k]);
+        }
+        if (k < 3 || dist >= duel_mul(reach, reach)) continue;
+        n = duel_q8(fx_sqrt(dist));
+        if (n < 1) n = 1;
+        for (k = 0; k < 3; k++) close += duel_mul(v[k], a.go[i][k] - b.go[j][k]) / n;
+        /* Out along the line between them, plus what they close at. */
+        close = (close > 0 ? close * 64 : 0) + (reach - n) * 12;
+        if (close > 2400) close = 2400;
+        if (close > 1200 && !d->live) { duel_let_go(d, bot, bm); d->calm = 20; }
+        for (k = 0; k < 3; k++) push[k] = (int16_t)(duel_mul(v[k], (int16_t)close) / n);
+        if (d->live == 1) duel_blow_at(bot, bm, j, push);
+        for (k = 0; k < 3; k++) push[k] = -push[k];
+        duel_blow_at(you, ym, i, push);
+        return hit;
+    }
+    return hit;
+}
+
+/* One step of the fight. Returns 1 when a blow landed. */
 static int duel_step(sb_duel *d, sb_body *you, sb_box_motion *ym,
                      sb_body *bot, sb_box_motion *bm)
 {
-    int hit = 0, k, i, j;
+    int hit = 0;
     int16_t gap;
     if (d->over && ++d->after > DUEL_AFTER) {
         if (d->rounds[0] < DUEL_ROUNDS && d->rounds[1] < DUEL_ROUNDS)
@@ -373,63 +436,8 @@ static int duel_step(sb_duel *d, sb_body *you, sb_box_motion *ym,
     d->time++;
     gap = duel_q8(you->points[SB_PELVIS].x - bot->points[SB_PELVIS].x);
     if (gap < 0) gap = -gap;
-    if (gap < 560) {
-        duel_solid a, b;
-        duel_blow w;
-        int16_t push[3];
-        duel_place(&a, you);
-        duel_place(&b, bot);
-        duel_strike(&a, &b, &d->touch[0], &w);
-        if (w.speed > 2 && !d->over) {
-            d->force = w.speed * 20; d->from = DUEL_YOU;
-            d->dealt[0] += w.speed;
-            hit = SB_BLOCK;
-            duel_push(&w, push);
-            if (w.speed >= DUEL_SHRUG) {
-                if (d->live != 1) duel_let_go(d, bot, bm);
-                d->live = 1; d->calm = 8 + (w.speed > 60 ? 60 : w.speed);
-                duel_blow_at(bot, bm, w.part, push);
-            }
-            for (k = 0; k < 3; k++) push[k] = -push[k] / 8;
-            duel_blow_at(you, ym, w.limb, push);
-        }
-        duel_strike(&b, &a, &d->touch[1], &w);
-        if (w.speed > 2 && !d->over) {
-            d->force = w.speed * 20; d->from = DUEL_CPU;
-            d->dealt[1] += w.speed;
-            hit = SB_BLOCK;
-            duel_push(&w, push);
-            duel_blow_at(you, ym, w.part, push);
-            if (d->live == 1) {
-                for (k = 0; k < 3; k++) push[k] = -push[k] / 8;
-                duel_blow_at(bot, bm, w.limb, push);
-            }
-        }
-        /* Trunks don't pass through each other. */
-        for (i = 0; i < DUEL_TRUNK; i++) for (j = 0; j < DUEL_TRUNK; j++) {
-            int16_t v[3], reach = duel_parts[i].r + duel_parts[j].r, n, close = 0;
-            int32_t dist = 0;
-            for (k = 0; k < 3; k++) {
-                v[k] = b.at[j][k] + b.go[j][k] - a.at[i][k] - a.go[i][k];
-                if (v[k] > reach || v[k] < -reach) break;
-                dist += duel_mul(v[k], v[k]);
-            }
-            if (k < 3 || dist >= duel_mul(reach, reach)) continue;
-            n = duel_q8(fx_sqrt(dist));
-            if (n < 1) n = 1;
-            for (k = 0; k < 3; k++) close += (int16_t)(duel_mul(v[k], a.go[i][k] - b.go[j][k]) / n);
-            /* Out along the line between them, plus what they close at. */
-            close = (close > 0 ? close * 64 : 0) + (reach - n) * 12;
-            if (close > 2400) close = 2400;
-            if (close > 1200 && !d->live) { duel_let_go(d, bot, bm); d->calm = 20; }
-            for (k = 0; k < 3; k++) push[k] = (int16_t)(duel_mul(v[k], close) / n);
-            if (d->live == 1) duel_blow_at(bot, bm, j, push);
-            for (k = 0; k < 3; k++) push[k] = -push[k];
-            duel_blow_at(you, ym, i, push);
-            i = DUEL_TRUNK;      /* one pair a step is enough */
-            break;
-        }
-    } else d->touch[0] = d->touch[1] = 0;
+    if (gap < 560) hit = duel_contact(d, you, ym, bot, bm);
+    else d->touch[0] = d->touch[1] = 0;
     if (!d->over) {
         int yd = duel_down(you, ym), bd = d->live == 1 && duel_down(bot, bm);
         if (yd || bd) d->over = yd && bd ? DUEL_DRAW : bd ? DUEL_YOU : DUEL_CPU;

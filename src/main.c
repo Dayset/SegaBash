@@ -1947,7 +1947,7 @@ static void spec_start(void)
     u16 sr, i;
     __asm__ volatile("move.w %%sr,%0" : "=d"(sr));
     spec_abort();
-#ifdef SB_PROF
+#if defined SB_PROF || defined SB_STACK
     for (i = 0; i < SPEC_STACK / 2; i++) spec_stack[i] = 0xA5A5;
 #endif
     scratch.backup = body;
