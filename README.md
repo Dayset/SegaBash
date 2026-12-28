@@ -5,11 +5,13 @@ inspired by Toribash. One warrior, no second fighter. Choose a challenge,
 set his 18 joints, preview the move, then approve it and watch physics
 play it out. The warrior is built from shaded sphere sprites for joints
 and pill-shaped capsule sprites for the long bones and torso. No polygons.
+He trains in a sunset arena whose sky turns with the camera, to two tunes
+written for the game.
 
-[![SegaBash title attract demo, 10 seconds](docs/render-10s-poster.png)](docs/render-10s.mp4)
+[![SegaBash title screen, 10 seconds](docs/render-10s-poster.png)](docs/render-10s.mp4)
 
-[Watch the 10 second title attract demo](docs/render-10s.mp4), captured
-from the current PR #25 ROM in BlastEm, 640x480 at 30 fps.
+[Watch 10 seconds of the title screen, with music](docs/render-10s.mp4),
+recorded in Genesis Plus GX.
 
 ![A kick in Soccer mode](docs/soccer-preview.png)
 
@@ -112,7 +114,7 @@ Relaxing every joint lets the warrior collapse and settle, then sleep
 until a command changes. Arms and legs stop on contact with the body,
 so a blocked movement can end short of its target.
 
-### Power, gravity, target mass and audio
+### Power, gravity and target mass
 
 Select POWER, GRAVITY or MASS on the title screen and tap or hold Left/Right.
 All three range from 10% to 500% in 10 percentage point steps. A adds one
@@ -123,15 +125,8 @@ Power scales drive and hold torque. Joint speed ramps up by 25% from
 checks. Floor friction and air drag are unchanged. Play Final restores
 the recorded settings, including older saves with the original toggles.
 
-Up/Down previews the blocked-limb smack. Confirm previews the landing
-thump. The two XGM samples use 5,632 bytes of signed 8-bit mono PCM at
-14 kHz. The smack is a 256 ms cut of the supplied MP3. The landing is
-a synthesized impact. A jam plays once until motion resumes or the
-command changes. The landing cue rearms after about 2.4 cm of clearance.
-Replay stores the two event bits per simulation step separately from poses.
-
-Try these from guard at 1X power and 100% gravity. Joints not named stay on hold, and one turn is
-five steps.
+Try these from guard at 100% power and 100% gravity. Joints not named stay
+on hold, and one turn is five steps.
 
 | Move | Turns | Commands |
 | --- | --- | --- |
@@ -152,6 +147,39 @@ five steps.
 | | 2 | Extend both HIPS |
 | | 3 | Extend both KNEES |
 | | 4 | Contract both HIPS and KNEES |
+
+## Music and sound
+
+Two original tunes around D minor at 129 beats a minute, for five FM channels,
+the three PSG channels with noise, and drums. Both loop after 60 seconds.
+
+- **Theme:** dark techno with a strong beat, a bass that slides and pulses in
+  time, and a low distorted riff in the middle. Above it a tune is dealt out
+  between left and right: first whole bars, then half bars, then single beats.
+  In the break one note at a time crosses from side to side, and in the last
+  part both halves come together and the riff steps to the front. Best on headphones. It plays on the title, in
+  replays and from the moment a goal is cleared, which its opening hit marks.
+- **Planning tune:** the same key and tempo with bass, light drums, held
+  chords and a few bell notes. It also runs through single turns, because
+  one lasts a sixth of a second.
+
+**MUSIC** on the title screen switches both off. The impact sounds stay.
+
+`tools/gen_music.py` holds the scores, the FM voices and the formulas for
+the drums. It writes `src/music.h` for SGDK's XGM driver, 98 KB. Every build
+runs it. The music needs 4 bytes of RAM. In both emulators planning, menus
+and camera turns run at the same frame rate as without it, replays lose up
+to 3 frames a second.
+
+The two impact sounds are XGM samples of 5,632 bytes, signed 8-bit mono at
+14 kHz: a smack for a blocked limb, 256 ms cut from a supplied recording, and
+a calculated thump for landings. In the title menu, Up/Down plays the smack
+and confirming plays the thump. A jam plays once until motion resumes or the
+command changes. Against the theme the thump plays on two sample channels at
+once, twice as loud. The landing cue rearms after about 2.4 cm of clearance.
+Replay stores the two event bits per simulation step separately from poses.
+
+## Tests and saves
 
 Run `make -C host test` for the box solver and the older point solver.
 Saves record commands. Changes to the physics solver can affect older replays.
@@ -181,7 +209,7 @@ Saves record commands. Changes to the physics solver can affect older replays.
 | C+Down, C+Right, C+Up, C+Left | Combo preset draft, save, apply, load for editing. |
 | Replay A or Start | Toggle REPLAY NORMAL / REPLAY SLOW. HUD shows the speed and measured fps. |
 | Replay Left/Right, B+D-pad | Rotate replay camera. B, Y or A+B+C opens replay menu. |
-| Title Up/Down, Left/Right | Title menu, mode and POWER / GRAVITY / MASS settings. A or Start plays. |
+| Title Up/Down, Left/Right | Title menu, mode and POWER / GRAVITY / MASS settings. A switches STATS, BONES, FREE CAM and MUSIC. A on the mode, or Start, plays. |
 
 Auto framing keeps the warrior, his floor shadow and the floor ticks
 in frame, including during high jumps, so jump height reads against
@@ -264,8 +292,8 @@ and the floor use the same projection. Bone lengths, collision checks and
 all measurements in meters stay in physics coordinates. Automatic framing
 can zoom out for a wide pose.
 
-The 21 joints and landmarks use a copper and ceramic palette with a red
-torso and black visor. Nine capsules connect the limbs and trunk. The
+The 21 joints and landmarks are red on the arms, head and trunk, blue on
+the legs and gold on hands and feet, with a black visor. Nine capsules connect the limbs and trunk. The
 renderer picks from six lengths, seven angles and their reflections,
 with capsule width following screen length down to a 6x3 capsule at
 wide zoom. It skips a capsule only when its ends are under 5 px apart.
@@ -291,33 +319,41 @@ about 1.8 to 0.6 percentage points. The largest remaining gap is shoulder
 span. The measurements leave out differences in pose, color and
 shading. Sprite rounding and viewing angle also affect the result.
 
-The generated graphics use 1,070 tiles, including 159 for capsules.
-After the dynamic layers, backdrop and system tiles, 81 tiles remain
-before the font. Rebuild the art and release ROM with `sh tools/build.sh`.
+The warrior, the balls and the rings use 1,112 tiles, including 195 for
+capsules. The arena takes 308, the floor marks and rope 47. 12 tiles of video
+memory are free. Rebuild the art and release ROM with `sh tools/build.sh`.
 Run `make -C host test` to check the goals, forecast, physics and saves.
+
+### The arena
+
+`tools/gen_backdrop.py` draws the picture: a striped sun with the flickering
+edge it had in classic Elite, a pagoda, mountains, trees and a lake. The
+scenery is a ring once round the warrior. When the camera turns or he moves,
+it slides at four speeds: the sky with the sun, pagoda and mountains in full,
+then the terrace, the lake with the trees, and the edge of the floor slowest.
+Three interrupts a frame change its 16 colours on the way down the screen.
+
+The floor marks are map cells that point at 44 ready-made tiles, so the floor
+can follow a turning camera without drawing. The rope is a chain of sprites.
 
 ### Live turn playback
 
-Start holds the current pose under CALCULATING while the first chunk
-of up to five steps runs. Longer runs calculate and play in five-step
-chunks, holding each chunk final pose while the next is calculated.
-The game saves the starting pose and every endpoint separately from the
-long replay so its compression never removes a step from a live move.
-For a settled camera with bones off it also prepares ten sprite attribute
-tables, each with matching floor projection and camera framing. Playback
-queues one table per refresh, alternating midpoints and endpoints. Impact
-sounds play at the corresponding endpoints. A missed refresh stretches
-the move. The ten samples take about 167 ms at 60 Hz or 200 ms at 50 Hz
-if all deadlines are met, plus the initial calculation time.
+While you plan, the next five steps are calculated in the time each frame
+leaves over. If nothing changes after that, Start plays them within about two
+frames. After a late edit, Start shows CALCULATING while the rest is worked
+out, up to about 0.6 seconds when none of it was ready. Longer runs calculate and
+play in five-step chunks and hold the last pose of a chunk meanwhile.
 
-Each table has room for 34 eight-byte entries including the selection
-ring, visor, target and shadow. The tables, framing data and six fighter
-and target poses share storage with the full replay backup.
-The sprite artwork stays in VRAM. The floor
-and HUD still update during playback. Turning the camera switches the
-rest of that move to drawing from the saved poses. Moving cameras and
-skeleton lines use that path from the start. Neither path advances physics.
-Finish & Play retains its independent display clock.
+The game saves the starting pose and every endpoint separately from the
+long replay, so its compression never removes a step from a live move. Each
+frame is drawn from those poses as it is shown, alternating midpoints and
+endpoints, at any camera angle. Impact sounds play at their endpoints. A
+missed refresh stretches the move. The ten pictures of a turn take about
+167 ms at 60 Hz or 200 ms at 50 Hz if all deadlines are met.
+
+The long replay keeps up to 112 poses and halves them each time they run out,
+then interpolates. **REPLAY SLOW** calculates every step again instead.
+Finish & Play keeps its own display clock.
 
 ## Build and test
 
@@ -330,30 +366,25 @@ sh tools/build.sh
 python3 -B tools/check_sizes.py
 ```
 
-`tools/build.sh` regenerates sprite and backdrop headers, builds the
-release ROM to `out/rom.bin`, 393,216 bytes, and runs the m68k
-alignment check on the linked ROM. Host tests cover physics, box
+`tools/build.sh` regenerates the sprite, backdrop and music headers, builds
+the release ROM to `out/rom.bin`, 524,288 bytes, fills in the size and the
+checksum in its header and runs the m68k alignment check on the linked ROM. Host tests cover physics, box
 solver, challenges, preview workflow, camera framing, run amount and
 remaining counter, sequence recording, SRAM recovery and replay hashes.
 Screenshot with `sh tools/screenshot.sh docs/spike.png` in BlastEm.
 
 Stack: SGDK C for m68k, fixed-point physics shared between ROM and
-host tests, BlastEm for verification. Design research is in
+host tests, BlastEm and Genesis Plus GX for verification. Design research is in
 `docs/research.md`, build history and measured numbers in
 `docs/spike.md`.
 
 ## Status
 
-This README describes the PR #25 branch, `muse/gpt-modes-patch`,
-stacked on PR #24, the ball capture address error crash fix. Main is
-`380a973`. PR #25 adds challenge modes, capsule warrior, single and
-full preview, run amount and remaining counter, floor-visible auto
-camera and manual zoom. Nothing in PR #24 or PR #25 is merged until
-Dayset playtests and gives the verdict. Merge order is #24 first,
-then #25.
+The game for one warrior is complete: seven modes, planning with previews,
+replays, one saved final, music and sound. A second fighter is not planned.
+Both emulators above run it. It has not been tried on a real console yet.
 
-The palette motion demo is separate work on Claude branch
-`claude/palette-motion-demo`. It is not in this PR and not in this ROM.
+`demos/palball` is a separate demo ROM about Sonic 3D's palette trick.
 
 This is an unofficial fan project, not affiliated with Sega or with
 Toribash / Nabi Studios.
