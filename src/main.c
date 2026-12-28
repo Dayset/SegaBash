@@ -1301,9 +1301,11 @@ static void sun_edge(void)
                  BACKDROP_VRAM(SUN_FIRST) * 32, SUN_TILE_COUNT * 16, 2);
 }
 
-/* The scenery turns with the camera: a ring of 128 columns, one pixel per
- * yaw step, so a full turn is 1024 pixels. The plane holds 64 of them.
- * Only the rows above the floor scroll. */
+/* The scenery turns with the camera. The far rows are a ring of 128
+ * columns, one pixel per yaw step, so a full turn is 1024 pixels; the
+ * plane holds 64 of them. The camera circles the warrior, so the nearer a
+ * thing stands to the ring, the less it slides when the camera turns and
+ * the more it slides when the warrior moves: see near_speed. */
 static u16 scenery_left;    /* first ring column in the plane */
 static void scenery_column(u16 c)
 {
@@ -1312,18 +1314,27 @@ static void scenery_column(u16 c)
     SYS_disableInts();
     *(vu16 *)VDP_CTRL_PORT = 0x8F80;        /* one map row per word */
     *(vu32 *)VDP_CTRL_PORT = VDP_WRITE_VRAM_ADDR((u32)VDP_BG_B + (c & 63) * 2);
-    for (k = SCENERY_ROWS; k; k--) *(vu16 *)VDP_DATA_PORT = *t++;
+    for (k = FAR_ROWS; k; k--) *(vu16 *)VDP_DATA_PORT = *t++;
     *(vu16 *)VDP_CTRL_PORT = 0x8F02;
     SYS_enableInts();
 }
 
 static void scenery_scroll(void)
 {
-    static u16 scroll[SCENERY_ROWS];
-    u16 k, x = cam_presets[1].yaw - cam_yaw;
-    if (scroll[0] == x) return;
-    for (k = 0; k < SCENERY_ROWS; k++) scroll[k] = x;
-    DMA_queueDma(DMA_VRAM, scroll, VDP_HSCROLL_TABLE + 2, SCENERY_ROWS, 32);
+    /* Quarters of the far speed: terrace, trees and lake, floor edge. */
+    static const u8 near_speed[NEAR_ROWS] = { 3, 2, 2, 2, 2, 1, 1 };
+    static s16 scroll[FAR_ROWS + NEAR_ROWS], pan;
+    s16 x = cam_presets[1].yaw - cam_yaw, p = ((160 << 4) - cam_cx) >> 4;
+    u16 k;
+    if (scroll[0] == x && pan == p) return;
+    pan = p;
+    for (k = 0; k < FAR_ROWS; k++) scroll[k] = x;
+    for (; k < FAR_ROWS + NEAR_ROWS; k++)
+    {
+        s16 v = near_speed[k - FAR_ROWS];
+        scroll[k] = (x * v + p * (4 - v)) >> 2;
+    }
+    DMA_queueDma(DMA_VRAM, scroll, VDP_HSCROLL_TABLE + 2, FAR_ROWS + NEAR_ROWS, 32);
 }
 
 /* New columns go in 11 columns before they come into view. */
@@ -2492,6 +2503,14 @@ static u16 build_sat(VDPSprite *spr, u16 sel_joint, bool ring_on)
         spr->link = ++n;
     }
     if (PROPS && mode == MODE_ROPE) n = add_rope(&spr, n);
+    /* Light of the sun on the lake. It stays under the sun, the lake
+     * does not. */
+    i = ((SUN_X - 16 + 32 + cam_presets[1].yaw - cam_yaw) & YAW_MASK) - 32;
+    if (i < 320)
+    {
+        *++spr = (VDPSprite){ .y = 136 + 0x80, .size = SPRITE_SIZE(4, 2), .link = ++n, .x = i + 0x80,
+                              .attribut = SHADOW_TILE + GLINT_TILE - SHADOW32_TILE };
+    }
     spr->link = 0;
     return n;
 }
@@ -3343,9 +3362,9 @@ int main(bool hardReset)
         u16 bx, by;
         VDP_setScrollingMode(HSCROLL_TILE, VSCROLL_PLANE);
         for (bx = 0; bx < 64; bx++) scenery_column(bx);
-        for (by = SCENERY_ROWS; by < 28; by++)
-            for (bx = 0; bx < 40; bx++)
-                VDP_setTileMapXY(BG_B, floor_map[by - SCENERY_ROWS][bx], bx, by);
+        for (by = FAR_ROWS; by < 28; by++)
+            for (bx = 0; bx < 64; bx++)
+                VDP_setTileMapXY(BG_B, near_map[by - FAR_ROWS][bx], bx, by);
     }
     init_floor_tiles();
     outline_font();
