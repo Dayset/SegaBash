@@ -650,13 +650,46 @@ static void sample_ball(const sb_target_key *a, const sb_target_key *b, u16 weig
 
 /* Sub-step movie sample for replay: warrior and prop interpolate
  * together at the fractional tick. */
+#ifdef SB_FIGHT_SHOW
+/* Test build: 10 idle seconds on the title start a recorded fight, with
+ * one turn of the camera. Any button that ends it restarts the game. */
+#include "fight_show.h"
+static bool show;
+static void sample_show(u32 tick_q8)
+{
+    u16 k = tick_q8 >> 8, i;
+    s16 w = tick_q8 & 255;
+    const s16 *a, *b;
+    if (k >= SHOW_STEPS) { k = SHOW_STEPS; w = 0; }
+    else if (show_key[k + 1][2] < show_key[k][2]) w = 0;
+    a = show_pose[0][k].xyz[0];
+    b = show_pose[0][w ? k + 1 : k].xyz[0];
+    for (i = 0; i < SB_POINT_COUNT; i++)
+    {
+        body.points[i].x = replay_axis(*a++, *b++, w);
+        body.points[i].y = replay_axis(*a++, *b++, w);
+        body.points[i].z = replay_axis(*a++, *b++, w);
+    }
+    bot_view(&show_pose[1][k], &show_pose[1][w ? k + 1 : k], w);
+    for (i = 0; i < 3; i++) ball_view.xyz[i] = show_key[k][i];
+    ball_view.damage = show_key[k][3];
+    ball_view.result = ACTIVE;
+}
+#endif
+
 static void sample_movie_q8(u32 tick_q8)
 {
+#ifdef SB_FIGHT_SHOW
+    if (show) { sample_show(tick_q8); return; }
+#endif
     u32 duration_q8 = (u32)movie.steps << 8;
     u16 key, start, span;
     if (tick_q8 > duration_q8) tick_q8 = duration_q8;
     key = (u16)((tick_q8 >> 8) >> movie.shift);
     start = (u16)(key << movie.shift);
+    /* Nothing between the last picture of a round and the next round. */
+    if (mode == MODE_FIGHT && track[key + 1].xyz[2] < track[key].xyz[2])
+        tick_q8 = (u32)start << 8;
     span = (u16)(1 << movie.shift);
     if (movie.steps - start < span) span = movie.steps - start;
     if (!span || tick_q8 == ((u32)start << 8))
@@ -2734,6 +2767,7 @@ static u16 build_sat(VDPSprite *spr, u16 sel_joint, bool ring_on)
 
 static void draw_fighter(u16 sel_joint, bool ring_on)
 {
+    bot_follow();
     sprite_count = build_sat(vdpSpriteCache, sel_joint, ring_on);
     VDP_updateSprites(sprite_count, DMA_QUEUE);
     frames_drawn++;
@@ -3074,14 +3108,35 @@ static void draw_measures(bool prompt)
     u32 now[3] = { ((u32)(u16)x << 16) | (u16)z,
                    ((u32)ball_view.damage << 16) | (u16)fx8(p->y),
                    ((u32)slot << 16) | (editing << 8) | mode };
+    if (FIGHT)
+    {
+        now[0] = ((u32)(u16)ball_view.xyz[0] << 16) | (u16)ball_view.xyz[1];
+        now[1] = (u32)ball_view.damage << 16;
+    }
     /* Formatting costs about 17 scanlines, so only when a value moved. */
     if (measures_stale || now[0] != shown[0] || now[1] != shown[1] ||
         now[2] != shown[2])
     {
         char buf[64];
-        char *end = put_metres(put_s(buf, "D "), ground_distance(x,z));
-        end = put_metres(put_s(end, " H "), p->y < 0 ? 0 : fx8(p->y));
-        if (mode == MODE_JUMP || mode == MODE_STRIDE)
+        char *end = buf;
+        if (FIGHT)
+        {
+            u16 over = ball_view.xyz[1] & 15, from = ball_view.xyz[1] >> 4;
+            end = put_u(put_s(end, "YOU "), ball_view.xyz[0] & 15);
+            end = put_u(put_s(end, "  CPU "), ball_view.xyz[0] >> 4);
+            if (over)
+                end = put_s(end, over == DUEL_YOU ? "  YOU WIN THE ROUND" :
+                                 over == DUEL_CPU ? "  CPU WINS THE ROUND" : "  DRAW");
+            else if (from)
+                end = put_u(put_s(end, from == DUEL_YOU ? "  YOU HIT " : "  CPU HITS "), ball_view.damage);
+        }
+        else
+        {
+            end = put_metres(put_s(end, "D "), ground_distance(x,z));
+            end = put_metres(put_s(end, " H "), p->y < 0 ? 0 : fx8(p->y));
+        }
+        if (FIGHT) ;
+        else if (mode == MODE_JUMP || mode == MODE_STRIDE)
             end = put_metres(put_s(end, " BEST "), ball_view.damage);
         else if (mode != MODE_FREE)
             end = put_u(put_s(end, mode == MODE_LEGACY ? " DMG " : " FORCE "), ball_view.damage);
@@ -3096,8 +3151,9 @@ static void draw_measures(bool prompt)
     if (!prompt && !sequence_menu && !replaying && !editing && !combo_notice)
     {
         const char *msg = goals[mode];
-        if (ball_view.result == CLEARED) msg = "GOAL CLEARED  ABC/Y FOR NEW SEQUENCE";
-        if (ball_view.result == MISSED) msg = mode == MODE_STRIDE ?
+        if (ball_view.result == CLEARED) msg = FIGHT ? "YOU WIN THE FIGHT   ABC/Y MENU" :
+            "GOAL CLEARED  ABC/Y FOR NEW SEQUENCE";
+        if (ball_view.result == MISSED) msg = FIGHT ? "CPU WINS THE FIGHT   ABC/Y MENU" : mode == MODE_STRIDE ?
             "ABOVE 1M   ABC/Y TO UNDO" : "WIDE OR HIGH   ABC/Y TO UNDO";
         if (goal_shown != msg)
         {
@@ -4160,6 +4216,9 @@ int main(bool hardReset)
             start_used_for_cam = FALSE;
         }
 
+#ifdef SB_FIGHT_SHOW
+        if (show && title) restart = watch = TRUE;
+#endif
         if (restart)
         {
             bool from_title = title;
@@ -4309,6 +4368,19 @@ int main(bool hardReset)
             if (demo_tick >= 720) demo_tick -= 720;
             show_attract(demo_tick);
             film_wait += dt;
+#ifdef SB_FIGHT_SHOW
+            if (film_wait >= FILM_WAIT)
+            {
+                show = TRUE;
+                sequence.mode = MODE_FIGHT;
+                sequence.power10 = 20;
+                sequence.gravity10 = sequence.mass10 = 10;
+                sequence.count = SHOW_CODES;
+                memcpy(sequence.code, show_code, SHOW_CODES);
+                memcpy(cues, show_cues, sizeof show_cues);
+            }
+            else
+#endif
             if (!film && film_wait >= FILM_WAIT)
             {
                 film_set(TRUE, sel);
@@ -4325,6 +4397,9 @@ int main(bool hardReset)
 
         if (preparing)
         {
+#ifdef SB_FIGHT_SHOW
+            if (show) { recorded = sequence.count; movie.steps = SHOW_STEPS; }
+#endif
             if (!prep_left && recorded < sequence.count)
             {
                 recorded = seq_next_steps(&sequence, &body, recorded, &prep_left);
@@ -4385,6 +4460,7 @@ int main(bool hardReset)
             snap_framing = TRUE;
             compute_proj(TRUE);
             snap_framing = FALSE;
+            bot_cut();
             cue_pos = 0;
             replay_pos = 0;
             replay_seg_end = 0;
@@ -4591,6 +4667,10 @@ int main(bool hardReset)
             sim_steps = tick;
             turn_frame = sim_steps % TURN_STEPS;
             prof_mark(PH_IN, &t_mark);
+#ifdef SB_FIGHT_SHOW
+            if (show && stop) SYS_hardReset();
+            if (show) cam_yaw = cam_yaw_t = (cam_presets[1].yaw + divu(replay_clock, 75)) & YAW_MASK;
+#endif
             if (stop)
             {
                 wait_release = (pad & abc) != 0;

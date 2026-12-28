@@ -18,7 +18,7 @@
 #define DUEL_ROUNDS 3            /* rounds to win the match */
 #define DUEL_GAP 346             /* Q8 metres between the hips at the start */
 #define DUEL_TIME 200            /* steps, then the harder hitter wins */
-#define DUEL_AFTER 15            /* steps shown after a fall */
+#define DUEL_AFTER 30            /* steps shown after a fall */
 #define DUEL_READY 5             /* steps the bot waits in a new round */
 #define DUEL_SHRUG 9             /* slower blows don't move the bot */
 #define DUEL_LEAN 2              /* he catches himself up to a lean of 1:3 */

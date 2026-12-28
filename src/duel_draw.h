@@ -35,7 +35,8 @@ static const u16 pal_duel[7] = {        /* palette 3, entries 8 to 14 */
 
 static sb_pose bot_pose;         /* planning */
 
-typedef struct { u8 n, cell[BOT_BLOCKS]; s16 x, y; } bot_picture;
+/* Per block its place in the grid, first used column and columns. */
+typedef struct { u8 n, cell[BOT_BLOCKS], from[BOT_BLOCKS], wide[BOT_BLOCKS]; s16 x, y; } bot_picture;
 static bot_picture bot_shown;    /* x, y: first block from his hips */
 
 static struct {
@@ -204,6 +205,15 @@ static void bot_points(void)
     bj.used = 0;
 }
 
+/* An 8 pixel column without a pixel: his sprites leave those out at both
+ * sides, which saves a quarter of their width on a line. */
+static inline bool bot_clear(const u32 *p)
+{
+    u16 n;
+    for (n = 32; n; n--) if (*p++) return FALSE;
+    return TRUE;
+}
+
 static bool bot_stale(void)
 {
     return bj.step || bj.id != bot_look_id || bj.yaw != (s16)cam_yaw || bj.pitch != cam_pitch ||
@@ -218,7 +228,7 @@ static void bot_job(u32 deadline)
     for (;;)
     {
         /* Most lines a step can take, measured. */
-        u16 need = bj.step < 2 ? 45 : bj.step == 2 ? 72 : bj.step == 255 ? 1 : 34;
+        u16 need = bj.step < 2 ? 45 : bj.step == 2 ? 72 : bj.step == 255 ? 14 : 34;
         if (!bj.step && !bot_stale()) return;
         if ((sent && bj.step == 3) || (deadline && prof_now() + need >= deadline)) return;
         if (bj.step < 2) { bot_points(); bj.step = 2; }
@@ -243,7 +253,16 @@ static void bot_job(u32 deadline)
             /* Both half sets fit one VBlank; sprites change with them. */
             DMA_queueDmaFast(DMA_VRAM, line_pool, (BOT_TILE + (bj.set ? BOT_BLOCKS*16 : 0)) * 32,
                              bj.used * 256, 2);
-            for (k = 0; k < bj.used; k++) bot_shown.cell[k] = bj.cell[k] | (bj.set ? 0x80 : 0);
+            for (k = 0; k < bj.used; k++)
+            {
+                const u32 *b = line_pool + k * 128;
+                u8 from = 0, to = 3;
+                while (from < 3 && bot_clear(b + from * 32)) from++;
+                while (to > from && bot_clear(b + to * 32)) to--;
+                bot_shown.cell[k] = bj.cell[k] | (bj.set ? 0x80 : 0);
+                bot_shown.from[k] = from;
+                bot_shown.wide[k] = to - from + 1;
+            }
             bot_shown.n = bj.used;
             bot_shown.x = bj.left - bj.hips_x;
             bot_shown.y = bj.top - bj.hips_y;
@@ -254,6 +273,25 @@ static void bot_job(u32 deadline)
             if (!deadline) return;
         }
     }
+}
+
+/* A new round or a rewind puts him somewhere else: the old picture would
+ * stand there for a moment, so finish a new one first. */
+static void bot_cut(void)
+{
+    if (!FIGHT) return;
+    compute_proj(FALSE);
+    bj.step = 0;
+    bot_job(0);
+}
+
+static void bot_follow(void)
+{
+    static s16 last_x, last_z;
+    s16 dx = bot_from->xyz[SB_PELVIS][0] - last_x, dz = bot_from->xyz[SB_PELVIS][2] - last_z;
+    if (!FIGHT) return;
+    last_x += dx; last_z += dz;
+    if (dx > 100 || dx < -100 || dz > 100 || dz < -100) bot_cut();
 }
 
 /* His hips on screen, every frame. */
@@ -275,11 +313,13 @@ static VDPSprite *bot_sprites(VDPSprite *spr, u16 *count)
     {
         u16 cell = bot_shown.cell[k] & 0x7F;
         s16 x = bot_x + bot_shown.x + (cell / BOT_GH) * 32, y = bot_y + bot_shown.y + (cell % BOT_GH) * 32;
+        u16 from = bot_shown.from[k];
+        x += from * 8;
         if (x <= -32 || x >= 320 || y <= -32 || y >= 224) continue;
         spr++;
         spr->y = y + 0x80;
-        spr->size_link = (SPRITE_SIZE(4, 4) << 8) | ++n;
-        spr->attribut = TILE_ATTR_FULL(PAL3, FALSE, FALSE, FALSE, BOT_TILE + k*16 +
+        spr->size_link = (SPRITE_SIZE(bot_shown.wide[k], 4) << 8) | ++n;
+        spr->attribut = TILE_ATTR_FULL(PAL3, FALSE, FALSE, FALSE, BOT_TILE + k*16 + from*4 +
                                        ((bot_shown.cell[k] & 0x80) ? BOT_BLOCKS*16 : 0));
         spr->x = x + 0x80;
     }
