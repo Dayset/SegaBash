@@ -178,9 +178,10 @@ runs it. One more track is one more function in its `TRACKS` list. The music
 needs 8 bytes of RAM. In both emulators planning, menus and camera turns run
 at the same frame rate as without it, replays lose up to 3 frames a second.
 
-The two impact sounds are XGM samples of 5,632 bytes, signed 8-bit mono at
-14 kHz: a smack for a blocked limb, 256 ms cut from a supplied recording, and
-a calculated thump for landings. In the title menu, Up/Down plays the smack
+The two impact sounds are XGM samples of 3,328 bytes, signed 8-bit mono at
+14 kHz: a smack for a blocked limb, 80 ms cut from a supplied recording and
+played at half level so that the music stays in front, and a calculated thump
+for landings. In the title menu, Up/Down plays the smack
 and confirming plays the thump. A jam plays once until motion resumes or the
 command changes. Against the theme the thump plays on two sample channels at
 once, twice as loud. The landing cue rearms after about 2.4 cm of clearance.

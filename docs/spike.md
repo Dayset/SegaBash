@@ -1885,3 +1885,13 @@ tune are the same byte for byte.
   as track 1 or softer in the thump's low band, so the landing stays as clear.
 - Speed: frames drawn in the fixed benches stay within 2 of track 1 alone, in
   both emulators. 4 more bytes of RAM. The ROM grows from 512 to 640 KB.
+
+## Softer hits, 2026-12-28
+
+Dayset: the hit sound blocks everything. Measured in replays of five modes, 16
+seconds each, as the same ROM with and without the two samples: 1 to 3 hits a
+second, louder than the music 25% of the time (17 to 35), nearly all of it the
+smack of 256 ms. The smack is now 80 ms at half level. Its 20 ms of quiet
+run-in are gone, so it starts sharp. Now hits are louder than the music 2% of
+the time (1 to 4), and above 250 Hz the smack is as loud as the music. The
+landing thump is unchanged. Emulator only.
