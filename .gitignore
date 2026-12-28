@@ -11,7 +11,8 @@ build/
 .DS_Store
 
 # SGDK copies boot code here at build time
-src/boot/
+src/boot/sega.s
+src/music.h
 demos/palball/src/packs.h
 demos/palball/src/packs1.h
 demos/palball/src/boot/

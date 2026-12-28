@@ -7,6 +7,7 @@
 #include "preview.h"
 #include "camera.h"
 #include "samples.h"
+#include "music.h"
 #include <sram.h>
 #include "sequence.h"
 #include "sphere_tiles.h"
@@ -59,6 +60,7 @@ static void text_fill(const char *t, u16 x, u16 y, u16 w)
 #define LINE_Y0     3               /* first tile row of line layer */
 #define LINE_ROWS   22              /* rows 3..24, above floor row 25 */
 #define TURN_STEPS SEQ_STEPS
+#define MENU_ROW    17              /* title menu, up to 9 rows */
 
 /* One shaded sphere per physics point. Nine capsule sprites
  * join the long bones and trunk. Diameters are half-pixels at neutral depth. */
@@ -985,7 +987,7 @@ static const u16 tick_attr[64] = { CELL64(TICK) }, cross_attr[64] = { CELL64(CRO
 static bool text_cell(s16 cell)
 {
     s16 col = cell & 63, row = cell >> 6;
-    if (title) return !PROPS && col >= 27 && row >= 18 - LINE_Y0;
+    if (title) return !PROPS && col >= 27 && row >= MENU_ROW - LINE_Y0;
     return col < 16 && (list_text[row] & (1 << col));
 }
 
@@ -1345,6 +1347,36 @@ static void scenery_load(void)
     for (; d < 0; d++) scenery_column(--scenery_left);
 }
 
+static bool music_off;       /* MUSIC on the title screen */
+
+/* The full theme on the title, in a replay and once the goal is cleared,
+ * the light tune while planning and for single turns. XGM_startPlay also
+ * rebuilds its sample table, 65 lines without interrupts, and the colour
+ * change at line 56 would be late. Both tunes share the samples, so here
+ * it is only the address and the play command. */
+static void update_music(void)
+{
+    static const u8 *playing;
+    const u8 *tune = music_off ? NULL :
+        title || replaying || ball_view.result == CLEARED ? theme : planning_tune;
+    vu8 *arg = (vu8 *)Z80_DRV_PARAMS, *command = (vu8 *)Z80_DRV_COMMAND;
+    if (tune == playing || preparing) return;
+    playing = tune;
+    if (!tune)
+    {
+        XGM_stopPlay();
+        return;
+    }
+    SYS_disableInts();
+    Z80_requestBus(TRUE);
+    arg[0] = (u32)tune;
+    arg[1] = (u32)tune >> 8;
+    arg[2] = (u32)tune >> 16;
+    *command = (*command & 0x0F) | (1 << 6);
+    Z80_releaseBus();
+    SYS_enableInts();
+}
+
 /* End of a frame: the queued DMA, then the map cells that go with it. */
 static void next_frame(void)
 {
@@ -1353,6 +1385,7 @@ static void next_frame(void)
     SYS_doVBlankProcess();
     map_flush();
     scenery_load();
+    update_music();
 }
 
 /* Time slicing (adaptive floor rate). A rebuild of this layer is a job
@@ -3120,36 +3153,37 @@ static void draw_sequence_menu(void)
                      choice == 0 && !at_end ? "SAVE FINAL AND PLAY" : "");
 }
 
-#define MENU_ITEMS (saved ? 8 : 7)
+#define MENU_ITEMS (saved ? 9 : 8)
 static u16 menu_sel;
 static void draw_menu(void)
 {
-    static const char *item[8] = { "", "STATS", "BONES", "FREE CAM",
+    static const char *item[9] = { "", "STATS", "BONES", "FREE CAM", "MUSIC",
                                    "POWER ", "GRAVITY ", "MASS ", "PLAY FINAL" };
     static char buf[20] __attribute__((aligned(2)));
     u16 i;
     if (film)
     {
-        VDP_clearTileMapRect(BG_A, 27, 18, 13, 8);
+        VDP_clearTileMapRect(BG_A, 27, MENU_ROW, 13, 9);
         return;
     }
     for (i = 0; i < MENU_ITEMS; i++)
     {
         char *p = put_s(buf, i == menu_sel ? ">" : " ");
         p = put_s(p, i == 0 ? modes[mode] : item[i]);
-        if (i >= 4 && i <= 6)
+        if (i >= 5 && i <= 7)
         {
-            p = put_u(p, 10 * (i == 4 ? power10 : i == 5 ? gravity10 : mass10));
+            p = put_u(p, 10 * (i == 5 ? power10 : i == 6 ? gravity10 : mass10));
             *p++ = '%';
         }
-        if (i > 0 && i < 4)
+        if (i > 0 && i < 5)
         {
             while (p < buf + 10) *p++ = ' ';
-            p = put_s(p, (i == 1 ? debug_hud : i == 2 ? show_bones : free_cam) ? "ON" : "OFF");
+            p = put_s(p, (i == 1 ? debug_hud : i == 2 ? show_bones :
+                           i == 3 ? free_cam : !music_off) ? "ON" : "OFF");
         }
         *p = 0;
         VDP_setTextPalette(i == menu_sel ? PAL1 : PAL0);
-        VDP_drawTextFill(buf, 27, 18 + i, 13);
+        VDP_drawTextFill(buf, 27, MENU_ROW + i, 13);
     }
     VDP_setTextPalette(PAL0);
     if (!debug_hud)
@@ -3158,7 +3192,7 @@ static void draw_menu(void)
         VDP_drawTextFill(goals[mode], 1, 26, 38);
         VDP_setTextPalette(PAL0);
         VDP_drawTextFill(!menu_sel ? "LEFT/RIGHT MODE     A / START PLAY" :
-                         menu_sel >= 4 && menu_sel <= 6 ? "LEFT/RIGHT  -/+10%" :
+                         menu_sel >= 5 && menu_sel <= 7 ? "LEFT/RIGHT  -/+10%" :
                          "A SELECT     START PLAY", 1, 27, 38);
     }
 }
@@ -3378,6 +3412,11 @@ int main(bool hardReset)
 
     reset_body();
 
+    {
+        const u8 *at = drums;
+        for (u16 i = 0; i < sizeof drum_pages; at += drum_pages[i++] << 8)
+            XGM_setPCM(i + 1, at, drum_pages[i] << 8);
+    }
     XGM_setPCM(64, pcm_land, sizeof pcm_land);
     XGM_setPCM(65, pcm_block, sizeof pcm_block);
     orbit_base = cam_yaw - 2 * (u16)vtimer;
@@ -3659,7 +3698,7 @@ int main(bool hardReset)
             sound(SB_BLOCK);
             draw_menu();
         }
-        if (title && (menu_sel >= 4 && menu_sel <= 6))
+        if (title && (menu_sel >= 5 && menu_sel <= 7))
         {
             u16 lr = pad & (BUTTON_LEFT | BUTTON_RIGHT);
             u16 change = pressed & (BUTTON_LEFT | BUTTON_RIGHT | BUTTON_A | BUTTON_B);
@@ -3668,14 +3707,14 @@ int main(bool hardReset)
             else if (!change) change = lr;
             if (change)
             {
-                u8 *setting = menu_sel == 4 ? &power10 : menu_sel == 5 ? &gravity10 : &mass10;
+                u8 *setting = menu_sel == 5 ? &power10 : menu_sel == 6 ? &gravity10 : &mass10;
                 *setting = adjust10(*setting + (change & (BUTTON_LEFT | BUTTON_B) ? -1 : 1));
                 adjust_wait = pressed & lr ? 14 : 4;
                 if (pressed & lr) sound(SB_BLOCK);
                 draw_menu();
             }
         }
-        if (title && menu_sel > 0 && menu_sel < 4 &&
+        if (title && menu_sel > 0 && menu_sel < 5 &&
             (pressed & (BUTTON_A | BUTTON_B | BUTTON_C)))
         {
             if (menu_sel == 1)
@@ -3689,6 +3728,7 @@ int main(bool hardReset)
                 }
             }
             else if (menu_sel == 2) show_bones = !show_bones;
+            else if (menu_sel == 4) music_off = !music_off;
             else
             {
                 free_cam = !free_cam;
@@ -3715,7 +3755,7 @@ int main(bool hardReset)
             draw_hud_line(1, sel, turn);
         }
         else if ((pad & (BUTTON_LEFT | BUTTON_RIGHT)) &&
-                 !(title && (!menu_sel || (menu_sel >= 4 && menu_sel <= 6))) &&
+                 !(title && (!menu_sel || (menu_sel >= 5 && menu_sel <= 7))) &&
                  !group && !combo && !sequence_menu && !(pad & BUTTON_START))
         {
             s16 v = (pressed & (BUTTON_LEFT | BUTTON_RIGHT)) ? 16 : 3 * dt;
@@ -3751,10 +3791,10 @@ int main(bool hardReset)
         if (title)
         {
             if ((pressed & BUTTON_START) ||
-                ((menu_sel == 0 || menu_sel == 7) && (pressed & BUTTON_A)))
+                ((menu_sel == 0 || menu_sel == 8) && (pressed & BUTTON_A)))
             {
                 restart = TRUE;
-                watch = menu_sel == 7;
+                watch = menu_sel == 8;
             }
         }
         else if (sequence_menu)
@@ -3965,7 +4005,7 @@ int main(bool hardReset)
                 compute_proj(TRUE);
                 snap_framing = FALSE;
             }
-            for (play_phase = 18; play_phase < 27; play_phase++)
+            for (play_phase = MENU_ROW; play_phase < 27; play_phase++)
                 VDP_drawTextFill("", 1, play_phase, 39);
             play_phase = 0;
             draw_hud(sel, turn);
