@@ -1688,3 +1688,16 @@ BlastEm 0.6.3 and Genesis Plus GX 1.7.4 with `tools/bench.sh`.
 - The goal line and distance line are formatted only when they change.
 - Background turn slices were skipped when a loop ended before line 0,
   because the V counter still read 0xE5-0xFF. Now timed by the line clock.
+
+## Compiler settings and operand order, 2026-12-28
+
+49 flag sets were timed on the same three turns, calculated in full. Plain
+`-O3` takes 13,516 lines in BlastEm and 12,585 in Genesis Plus GX. Turning
+off if-conversion, function inlining, PRE, TER, VRP and the dominator passes
+gives 12,944 and 12,069. `-O2`, `-Os`, `-fno-tree-sra` and `-fno-ivopts` are
+slower. For the whole game the same flags cost the warrior 9 lines a frame,
+so only boxes.c uses them, by pragma. `muls.w` takes 38 cycles plus 2 per bit
+change in its source operand in both emulators, nothing for the target, and
+taking `a` as the source of `mul(a,b)` gains another 1%. Together a turn
+calculated at once goes from 5,620 to 5,332 lines (GX 5,209 to 4,962). 48
+random turns end in the same positions as before.
