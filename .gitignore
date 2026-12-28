@@ -17,3 +17,5 @@ demos/palball/src/packs.h
 demos/palball/src/packs1.h
 demos/palball/src/boot/
 __pycache__/
+host/test_*
+!host/test_*.c
