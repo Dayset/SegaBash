@@ -584,7 +584,10 @@ static inline s16 fx8(fx v)
 
 /* The bot on screen, see duel_draw.h: hips, the floor under them, depth
  * and height. */
-#define BOT_ZOOM 160    /* closest view, 8.8: his picture has 11 blocks */
+/* Closest view, 8.8. Here most joints fit 8 pixel sprites and the head
+ * and chest 16, which is what lets two bodies share a line. */
+#define BOT_ZOOM 144
+#define SNUG(dia) ((dia) == 9 || (dia) == 17 ? (dia) - 1 : (dia))
 static s16 bot_x, bot_y, bot_z, bot_foot_x, bot_foot_y, bot_h;
 static void bot_place(void);
 
@@ -617,6 +620,7 @@ static s16 bot_mix;
 static u16 bot_look_id;
 static void bot_view(const sb_pose *from, const sb_pose *to, s16 mix)
 {
+    if (mix == 256) { from = to; mix = 0; }
     if (bot_from != from || bot_to != to || bot_mix != mix) bot_look_id++;
     bot_from = from; bot_to = to; bot_mix = mix;
 }
@@ -2621,6 +2625,12 @@ static u16 build_sat(VDPSprite *spr, u16 sel_joint, bool ring_on)
         for (d = 0; d < (s16)DRAW_COUNT; d++, def++, sp++, slot++)
         {
             s16 a = def->a, z, factor, dia;
+            /* Parts that the ones round them hide, see bot_make_parts. */
+            if (fight && (a == SB_NECK || (a != def->b && (a == SB_R_SHOULDER || a == SB_L_SHOULDER))))
+            {
+                *slot = -32768;
+                continue;
+            }
             if (a != def->b)
             {
                 add_capsule(d, def);
@@ -2634,6 +2644,7 @@ static u16 build_sat(VDPSprite *spr, u16 sel_joint, bool ring_on)
             dia = (m16(zoomed[d], factor) + 32768) >> 16;
             if (dia < BALL_DIA_MIN) dia = BALL_DIA_MIN;
             if (dia > BALL_DIA_MAX) dia = BALL_DIA_MAX;
+            if (fight) dia = SNUG(dia);
             *slot = z;
             sp->y = proj_y[a] + ball_look[dia].off;
             sp->size_link = ball_look[dia].size;
@@ -2671,7 +2682,9 @@ static u16 build_sat(VDPSprite *spr, u16 sel_joint, bool ring_on)
     {
         VDPSprite *sp = &slot_spr[SLOT_SHADOW];
         bool big = shadow_h < 300 && cam_scale >= 140;
-        slot_z[SLOT_SHADOW] = shadow_y >= 232 || shadow_y < -8 ? -32768 : -30000;
+        /* In a fight a body on the floor covers its shadow, and the line
+         * needs the room. */
+        slot_z[SLOT_SHADOW] = shadow_y >= 232 || shadow_y < -8 || (fight && shadow_h < 90) ? -32768 : -30000;
         sp->y = shadow_y - (big ? 8 : 4) + 0x80;
         sp->size_link = (big ? SPRITE_SIZE(4, 2) : SPRITE_SIZE(2, 1)) << 8;
         sp->attribut = TILE_ATTR_FULL(PAL0, FALSE, FALSE, FALSE,
@@ -2746,7 +2759,7 @@ static u16 build_sat(VDPSprite *spr, u16 sel_joint, bool ring_on)
     {
         bool big = bot_h < 300 && cam_scale >= 140;
         if (bot_z <= proj_z[SB_PELVIS]) spr = bot_sprites(spr, &n);
-        if (bot_foot_y > -8 && bot_foot_y < 232 && bot_foot_x > -16 && bot_foot_x < 336)
+        if (bot_h >= 90 && bot_foot_y > -8 && bot_foot_y < 232 && bot_foot_x > -16 && bot_foot_x < 336)
             *++spr = (VDPSprite){ .y = bot_foot_y - (big ? 8 : 4) + 0x80,
                 .size = big ? SPRITE_SIZE(4, 2) : SPRITE_SIZE(2, 1), .link = ++n,
                 .x = bot_foot_x - (big ? 16 : 8) + 0x80,
@@ -4701,7 +4714,8 @@ int main(bool hardReset)
             else if (!replay_slow)
             {
                 s16 was = ball_view.xyz[2];
-                sample_movie_q8(replay_clock);
+                /* A fight shows whole steps, 30 a second. */
+                sample_movie_q8(FIGHT ? replay_clock & ~255UL : replay_clock);
                 view_points = body.points;
                 if (FIGHT && ball_view.xyz[2] < was)
                 {
@@ -4906,9 +4920,9 @@ int main(bool hardReset)
                  * third one. */
                 static u16 floor_last;
                 if (bot_stale() || lj.active) lines_deadline += 262 - 8;
-                if ((u16)(bot_pictures - floor_last) >= 3 && lines_job_run())
+                if ((u16)(bot_pictures - floor_last) >= 4 && lines_job_run())
                     floor_last = bot_pictures;
-                bot_job(lines_deadline + 2);
+                bot_job(lines_deadline + 16);
             }
             lines_job_run();
             lines_deadline = 0;

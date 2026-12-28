@@ -48,12 +48,13 @@ static struct {
     s16 yaw, pitch, scale;       /* view of the last picture */
     s16 left, top;               /* screen corner of the block grid */
     s16 hips_x, hips_y;
-    u32 *block[BOT_GW * BOT_GH];
     u8 cell[BOT_BLOCKS];
     s16 x[SB_POINT_COUNT], y[SB_POINT_COUNT], z[SB_POINT_COUNT];
 } bj;
 #define BOT_PARTS (DRAW_COUNT + 1)
-static struct { const s16 *art; s16 x, y; } bot_part[BOT_PARTS];
+typedef struct { const s16 *art; s16 x, y; } bot_part_t;
+__attribute__((externally_visible)) bot_part_t bot_part[BOT_PARTS];
+__attribute__((externally_visible)) u32 *bot_cells[BOT_GW * BOT_GH];   /* column by column */
 static s16 bot_depth[BOT_PARTS];
 static u8 bot_order[BOT_PARTS];
 static u16 bot_pictures, bot_clipped;   /* counters for the tests */
@@ -72,8 +73,10 @@ __attribute__((used, externally_visible)) u32 *bot_block(u32 **at)
     u32 *b;
     if (bj.used >= BOT_BLOCKS) { bot_clipped++; return NULL; }
     b = line_pool + bj.used * 128;
-    bj.cell[bj.used++] = at - bj.block;
-    *at = b;
+    bj.cell[bj.used++] = at - bot_cells;
+    /* The top byte of an address is not wired up on a 68000. It collects
+     * which of the four 8 pixel columns have pixels. */
+    *at = (u32 *)((u32)b & 0xFFFFFF);
     b += 128;
     __asm__ volatile(
         "moveq #0,%%d1\n\tmoveq #0,%%d2\n\tmoveq #0,%%d3\n\tmoveq #0,%%d4\n\tmoveq #0,%%d5\n\t"
@@ -83,11 +86,10 @@ __attribute__((used, externally_visible)) u32 *bot_block(u32 **at)
     return b;
 }
 
-/* Mask one image into the blocks: for every 8 pixel column first row and
- * rows, then per row the mask of what stays and the new pixels. cells is
- * the column of block pointers its left edge is in, at the byte offset of
- * the 8 pixel column in a block (0, 128, 256 or 384). In bot_draw.s. */
-void bot_draw(const s16 *art, u32 **cells, u32 at, s32 y);
+/* Mask the images of n parts into the blocks, in bot_draw.s. An image is
+ * 8 pixel columns: first row and rows, then per row the mask of what
+ * stays and the new pixels. */
+void bot_draw(const u8 *order, u32 n);
 
 static inline const s16 *bot_image(u16 k)
 {
@@ -100,9 +102,26 @@ static inline const s16 *bot_image(u16 k)
 static void bot_make_parts(void)
 {
     const draw_def *def = draw_defs;
-    u16 d, head = 3;
+    static u8 ball_half[DRAW_COUNT];
+    static const u32 *ball_image[DRAW_COUNT];
+    static s16 ball_size;
+    u16 d, head;
     s16 i = 256 + (bj.z[SB_PELVIS] >> 3), size;
     size = m16(bj.scale, i < 230 ? 230 : i > 282 ? 282 : i) >> 8;
+    if (size != ball_size)
+    {
+        ball_size = size;
+        for (d = 0; d < DRAW_COUNT; d++)
+        {
+            s16 dia = (m16(def[d].a == SB_LUMBAR ? (3*def[d].dia)/2 : 2*def[d].dia, size) + 512) >> 10;
+            if (dia < 3) dia = 3;
+            if (dia > 24) dia = 24;
+            dia = SNUG(dia);
+            ball_half[d] = dia >> 1;
+            ball_image[d] = (const u32 *)bot_art + ART_BALL(def[d].pal == PAL2, dia, 0);
+        }
+    }
+    head = m16(116, size) >> 10;
     for (d = 0; d < DRAW_COUNT; d++, def++)
     {
         s16 a = def->a, b = def->b, z = bj.z[a], x = bj.x[a], y = bj.y[a];
@@ -111,13 +130,9 @@ static void bot_make_parts(void)
         if (a == SB_NECK) continue;
         if (a == b)
         {
-            s16 dia = (m16(a == SB_LUMBAR ? (3*def->dia)/2 : 2*def->dia, size) + 512) >> 10;
-            if (dia < 3) dia = 3;
-            if (dia > 24) dia = 24;
-            if (!d) head = dia;
-            bot_part[d].x = x -= dia >> 1;
-            bot_part[d].y = y - (dia >> 1);
-            bot_part[d].art = bot_image(ART_BALL(hue, dia, x & 7));
+            bot_part[d].x = x -= ball_half[d];
+            bot_part[d].y = y - ball_half[d];
+            bot_part[d].art = (const s16 *)(bot_art + ball_image[d][x & 7]);
         }
         else
         {
@@ -155,6 +170,13 @@ static void bot_make_parts(void)
             bot_part[d].art = bot_image(ART_VISOR(across < -70 ? 0 : across > 70 ? 2 : 1, big, x & 7));
         }
     }
+    if (bj.wide)
+        for (d = 0; d < BOT_PARTS; d++)
+            if (bot_part[d].art && ((u16)bot_part[d].x > BOT_GW*32 - 40 || (u16)bot_part[d].y > BOT_GH*32 - 32))
+            {
+                bot_part[d].art = NULL;
+                bot_clipped++;
+            }
     /* Far to near, over the order of the last picture. */
     for (i = 1; i < (s16)BOT_PARTS; i++)
     {
@@ -201,17 +223,8 @@ static void bot_points(void)
     bj.left = low_x - i; bj.top = low_y - i;
     for (i = 0; i < SB_POINT_COUNT; i++) { bj.x[i] -= bj.left; bj.y[i] -= bj.top; }
     bj.wide = high_x - low_x > BOT_GW*32 - 40 || high_y - low_y > BOT_GH*32 - 32;
-    memset(bj.block, 0, sizeof bj.block);
+    memset(bot_cells, 0, sizeof bot_cells);
     bj.used = 0;
-}
-
-/* An 8 pixel column without a pixel: his sprites leave those out at both
- * sides, which saves a quarter of their width on a line. */
-static inline bool bot_clear(const u32 *p)
-{
-    u16 n;
-    for (n = 32; n; n--) if (*p++) return FALSE;
-    return TRUE;
 }
 
 static bool bot_stale(void)
@@ -228,7 +241,7 @@ static void bot_job(u32 deadline)
     for (;;)
     {
         /* Most lines a step can take, measured. */
-        u16 need = bj.step < 2 ? 45 : bj.step == 2 ? 72 : bj.step == 255 ? 14 : 34;
+        u16 need = bj.step < 2 ? 50 : bj.step == 2 ? 66 : bj.step == 255 ? 4 : 23;
         if (!bj.step && !bot_stale()) return;
         if ((sent && bj.step == 3) || (deadline && prof_now() + need >= deadline)) return;
         if (bj.step < 2) { bot_points(); bj.step = 2; }
@@ -236,16 +249,11 @@ static void bot_job(u32 deadline)
         else if (bj.step < 3 + BOT_PARTS)
         {
             /* A few at a time: asking for the time costs as much as a small part. */
-            u16 n = 4;
-            do
-            {
-                u16 o = bot_order[bj.step - 3];
-                s16 x = bot_part[o].x, y = bot_part[o].y;
-                if (!bot_part[o].art) ;
-                else if (bj.wide && ((u16)x > BOT_GW*32 - 40 || (u16)y > BOT_GH*32 - 32)) bot_clipped++;
-                else bot_draw(bot_part[o].art, bj.block + (x >> 5) * BOT_GH, (x & 24) << 4, y);
-                if (++bj.step == 3 + BOT_PARTS) { bj.step = 255; break; }
-            } while (--n);
+            u16 n = 3 + BOT_PARTS - bj.step;
+            if (n > 3) n = 3;
+            bot_draw(bot_order + bj.step - 3, n);
+            bj.step += n;
+            if (bj.step == 3 + BOT_PARTS) bj.step = 255;
         }
         else
         {
@@ -255,10 +263,9 @@ static void bot_job(u32 deadline)
                              bj.used * 256, 2);
             for (k = 0; k < bj.used; k++)
             {
-                const u32 *b = line_pool + k * 128;
-                u8 from = 0, to = 3;
-                while (from < 3 && bot_clear(b + from * 32)) from++;
-                while (to > from && bot_clear(b + to * 32)) to--;
+                static const u8 first[16] = { 0,0,1,0,2,0,1,0,3,0,1,0,2,0,1,0 },
+                                last[16] = { 0,0,1,1,2,2,2,2,3,3,3,3,3,3,3,3 };
+                u8 used = *(u8 *)&bot_cells[bj.cell[k]], from = first[used], to = last[used];
                 bot_shown.cell[k] = bj.cell[k] | (bj.set ? 0x80 : 0);
                 bot_shown.from[k] = from;
                 bot_shown.wide[k] = to - from + 1;
