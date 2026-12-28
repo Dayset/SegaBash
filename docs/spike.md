@@ -1724,4 +1724,20 @@ Backdrop after Dayset's Arena picture, drawn by `tools/gen_backdrop.py`.
   before the font.
 - The font gets a dark outline at boot, so the joint list reads over the
   picture. Floor marks stop at the edge of the floor.
-- The picture stands still while the camera turns, like the backdrop before.
+
+## The sky turns with the camera, 2026-12-28
+
+- The scenery (rows 0 to 19) is a ring of 128 tile columns, 1024 pixels for
+  a full turn, one per yaw step. BG_B holds 64 columns; new ones are written
+  11 columns outside the view, about one scanline each.
+- BG_B scrolls per tile row: 20 words to the scroll table per turning frame.
+  The floor rows below stay where they are.
+- Goal, plank and bones moved from BG_B to BG_A, next to the floor marks.
+  Their tiles start empty instead of as a copy of the backdrop. Cells with
+  list or title menu text keep the text.
+- Mountains, trees, clouds and stars come back round the ring at whole tile
+  distances, with slopes of 1 and 1/2, so the ring takes one tile more than
+  the still picture. There is one pagoda and one sun.
+- SGDK's `VDP_drawTextFill` holds the video ports for about 15 lines. That
+  could delay a palette change into view when a menu opened. `text_fill`
+  builds the row first.

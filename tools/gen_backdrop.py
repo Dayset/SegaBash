@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
 """Generate backdrop, logo and shadow tiles (src/backdrop.h).
 
-Backdrop is a static BG_B tilemap, 40x28: the sunset arena. Night sky,
-pagoda, a sun with Elite's fuzzy edge, mountains, a lake behind a tree
-line, teal floor with the ring, dark panel rows at the bottom for the HUD.
+Backdrop is the BG_B tilemap, the sunset arena. The scenery (rows 0-19:
+night sky, pagoda, a sun with Elite's fuzzy edge, mountains, a lake behind
+a tree line) is a ring of 128 columns, 1024 pixels for a full turn of the
+camera; main.c slides it. Below it stand the teal floor with the ring and
+dark panel rows for the HUD, 40 columns. Hills, clouds and trees come back
+at whole tile distances, so the ring needs few tiles of its own.
 
 All of it uses palette 0, which is changed three times on the way down
 the screen (PALS, band_hint in src/main.c). The change may come a few
@@ -30,6 +33,7 @@ import pathlib
 import random
 
 W, H = 40, 28
+RING, SCENERY = 1024, 20     # pixels round, rows
 
 # 8x8 block font for the logo letters, rows top to bottom.
 FONT = {
@@ -118,17 +122,25 @@ def ridge(x, points):
     """Height of a jagged ridge at x, from (x, y) corners."""
     for (x0, y0), (x1, y1) in zip(points, points[1:]):
         if x0 <= x <= x1:
-            return y0 + (y1 - y0) * (x - x0) // (x1 - x0) + (x * 7 % 5) // 2
+            return y0 + (y1 - y0) * (x - x0) // (x1 - x0) + (x * 3 % 8) // 3
     return 999
 
 
 def trees(x):
-    """Tree line on both shores: distance of its top from line 120. It
-    repeats every 48 pixels, so it needs few tiles."""
-    if 96 <= x < 264:
-        return 99
+    """Tree line, repeating every 48 pixels: distance of its top from
+    line 120."""
     return min(tip + 2 * abs(x % 48 - at) - (abs(x % 48 - at) % 3 == 0)
                for at, tip in ((5, 7), (13, 1), (22, 8), (31, 4), (42, 9)))
+
+
+# Ridges from (x, y) corners, and where each one starts on the ring, near
+# ones first. Slopes of 1 and 1/2 on whole tiles, so that they share tiles.
+HILL = ((-16, 112), (48, 80), (80, 112))
+RANGE = ((0, 112), (32, 96), (48, 104), (64, 96), (96, 112))
+PEAK = ((0, 112), (48, 88), (72, 112))
+SCENE = ((HILL, 10, (0, 472, 832)), (RANGE, 3, (72, 384, 544, 904)),
+         (PEAK, 10, (264, 704)))
+OPEN = (96, 384, 768)       # open water between the trees, 160 wide
 
 
 def sun_half(y):
@@ -147,30 +159,33 @@ def ramp(steps, x, y):
 def backdrop_px(x, y, fringe):
     """Palette 0 index for backdrop pixel x,y (320x224). fringe is what
     the random edge adds to the sun on this line."""
+    if y >= 160:
+        return floor_px(x, y)
+    p = (x if x < 976 else x - 976) % 48        # 48 does not divide the ring
+    shore = next((a for a in OPEN if a <= x < a + 160), None)
     if y < 112:
         c = pagoda(x, y)
         if c is not None:
             return c
-        # Hill behind the pagoda, far range on the left, peak on the right.
-        if y >= ridge(x, ((0, 106), (14, 96), (50, 78), (80, 101), (92, 112))):
-            return 10
-        if y >= ridge(x, ((64, 100), (84, 96), (104, 102), (118, 95),
-                          (150, 108), (176, 112))):
-            return 3
-        r = ridge(x, ((262, 111), (274, 106), (290, 97), (308, 87),
-                      (319, 95)))
-        if y >= r:
-            if x > 292 and y < r + 9 - abs(308 - x) // 2 and (x + y // 2) % 7 < 4:
-                return 9            # last light on the peak
-            return 3 if (x // 4 * 3 + y // 4 * 5) % 11 < 2 else 10
+        for shape, colour, starts in SCENE:
+            for a in starts:
+                k = (x - a + 512) % RING - 512
+                if y < ridge(k, shape):
+                    continue
+                if shape is PEAK:
+                    if abs(k - 44) < 16 and y < ridge(k, shape) + 9 \
+                            - abs(48 - k) // 2 and (k + y // 2) % 7 < 4:
+                        return 9        # last light on the peak
+                return colour
+        k = (x % 320 + x // 320 * 136) % 320
         for cy, cx, n in CLOUDS:
-            if y == cy and cx <= x < cx + n:
+            if y == cy and cx <= k < cx + n:
                 return 11 if y < 56 else 9
-        if (x, y) in STARS:
+        if (k, y) in STARS:
             return 5
         for sx, sy in SPARKLES:
-            if abs(x - sx) + abs(y - sy) < 2:
-                return 15 if (x, y) == (sx, sy) else 11
+            if abs(k - sx) + abs(y - sy) < 2:
+                return 15 if (k, y) == (sx, sy) else 11
         half = sun_half(y)
         if half and abs(x + 0.5 - SUN_X) < half + fringe:
             if y in (92, 93, 99, 100, 101, 107, 108, 109):
@@ -180,24 +195,26 @@ def backdrop_px(x, y, fringe):
     if y < 120:                     # terrace edge with lights
         return 7 if y == 114 and x % 16 < 2 else 13 if y < 116 else 12
     if y < 139:
-        if y >= 120 + trees(x):
+        if shore is None and y >= 120 + trees(p):
             return 12
-        # Hills repeat every 88 pixels and are flat behind the trees.
-        far = 126 - 5 * math.sin((x - 96) % 88 / 88 * math.pi) \
-            if 96 <= x < 272 else 126
+        # Two hills over open water, flat behind the trees.
+        far = 126 - 5 * math.sin((x - shore) % 80 / 80 * math.pi) \
+            if shore is not None else 126
         if y >= far + 5:
             return 3
         if y >= far:
             return 2
         return ramp(((0, 0), (126, 11)), x, y)
     if y < 152:                     # lake
-        k = (x % 48 // 4 * 7 + y * 13 + (x % 48 // 16) * (y % 5)) % 23
+        k = (p // 4 * 7 + y * 13 + (p // 16) * (y % 5)) % 23
         if abs(x - SUN_X) < 4 + (y * 5 % 7) + (y - 139) // 2 and k % 3 == 0:
             return 9 if y & 1 else 1
         base = (6, 0, 6, 11)[y % 4]
         return 4 if k == 1 else 3 if k == 2 else 10 if k == 3 else base
-    if y < 160:
-        return 12
+    return 12
+
+
+def floor_px(x, y):
     if y >= 200:                    # HUD panel
         return 12
     if y in (162, 163):             # edge lights
@@ -272,17 +289,17 @@ def main():
         for _ in range(SUN_FRAMES)]
 
     # Backdrop map: still cells first, then the cells the fuzz changes.
-    bmap = [0] * (W * H)
+    bmap = {}
     edge = []
     for ty in range(H):
-        for tx in range(W):
+        for tx in range(RING // 8 if ty < SCENERY else W):
             looks = [cell(tx, ty, f) for f in fringes] \
                 if BAND_Y[1] <= ty * 8 < BAND_Y[2] and 26 <= tx < 38 else \
                 [cell(tx, ty, fringes[0])]
             if any(px != looks[0] for px in looks):
-                edge.append((ty * W + tx, looks[1:]))
+                edge.append(((ty, tx), looks[1:]))
             else:
-                bmap[ty * W + tx] = add(looks[0])
+                bmap[ty, tx] = add(looks[0])
     sun_first = len(tiles)
     for k, (at, looks) in enumerate(edge):
         bmap[at] = sun_first + k
@@ -334,10 +351,20 @@ def main():
     for t in tiles:
         lines.append("    " + ", ".join(f"0x{w:08x}" for w in t) + ",")
     lines.append("};")
-    lines.append("static const u16 backdrop_map[40 * 28] = {")
-    for r in range(H):
-        lines.append("    " + ", ".join(str(v) for v in bmap[r * W:(r + 1) * W]) + ",")
+    lines.append("/* Tilemap words: the scenery by columns, the floor by rows. */")
+    lines.append("#define T(k) BACKDROP_VRAM(k)")
+    lines.append(f"#define SCENERY_ROWS {SCENERY}")
+    lines.append(f"static const u16 scenery_map[{RING // 8}][SCENERY_ROWS] = {{")
+    for c in range(RING // 8):
+        lines.append("    { " + ", ".join(
+            f"T({bmap[r, c]})" for r in range(SCENERY)) + " },")
     lines.append("};")
+    lines.append(f"static const u16 floor_map[{H - SCENERY}][{W}] = {{")
+    for r in range(SCENERY, H):
+        lines.append("    { " + ", ".join(
+            f"T({bmap[r, c]})" for c in range(W)) + " },")
+    lines.append("};")
+    lines.append("#undef T")
     lines.append("/* Logo letter tiles TL,TR,BL,BR per letter of SEGABASH. */")
     lines.append("static const u16 logo_letter_tiles[8][4] = {")
     for letter in LOGO:

@@ -10,20 +10,29 @@
 #include <sram.h>
 #include "sequence.h"
 #include "sphere_tiles.h"
-#include "backdrop.h"
 
 /* The interrupts that change palette 0 down the screen (band_hint) use
  * the VDP ports, so every port write outside VBlank masks them. Else one
  * can land between the two halves of an address. */
 #define MASKED(call) do { SYS_disableInts(); call; SYS_enableInts(); } while (0)
 #define VDP_drawText(...) MASKED(VDP_drawText(__VA_ARGS__))
-#define VDP_drawTextFill(...) MASKED(VDP_drawTextFill(__VA_ARGS__))
 /* Row by row, so that a colour change is never held up for long. */
 #define VDP_clearTileMapRect(plane, x, y, w, h) \
     for (u16 row_ = 0; row_ < (h); row_++) \
         MASKED(VDP_clearTileMapRect(plane, x, (y) + row_, w, 1))
 #define VDP_setTileMapXY(...) MASKED(VDP_setTileMapXY(__VA_ARGS__))
 #define VDP_setTileMapDataRow(...) MASKED(VDP_setTileMapDataRow(__VA_ARGS__))
+/* SGDK's own holds the ports for 15 lines, long enough to show a band of
+ * the picture in the wrong colours. This one builds the row first. */
+static void text_fill(const char *t, u16 x, u16 y, u16 w)
+{
+    u16 m[40], i;
+    for (i = 0; i < w; i++)
+        m[i] = TILE_ATTR_FULL(VDP_getTextPalette(), TRUE, FALSE, FALSE,
+                              TILE_FONT_INDEX + ((*t ? *t++ : ' ') - 32));
+    VDP_setTileMapDataRow(BG_A, m, y, x, w, CPU);
+}
+#define VDP_drawTextFill text_fill
 
 /* One fighter. START advances a turn. Y or A+B+C opens the
  * sequence menu. The title demo never records player commands. */
@@ -45,6 +54,7 @@
 #define BACKDROP_LOW (0xC000 / 32 - FONT_LEN - BACKDROP_TILE)
 #define BACKDROP_VRAM(k) ((k) + ((k) < BACKDROP_LOW ? BACKDROP_TILE : \
                                  WINDOW_TILE - BACKDROP_LOW))
+#include "backdrop.h"
 /* tools/check_sizes.py checks the generated layout against the font. */
 #define LINE_Y0     3               /* first tile row of line layer */
 #define LINE_ROWS   22              /* rows 3..24, above floor row 25 */
@@ -415,9 +425,10 @@ static const struct { u16 yaw; u8 pitch; const char *name; } cam_presets[5] = {
 };
 
 /* Skeleton line layer state. Pool tiles are allocated per redraw to
- * the BG_B cells the lines touch; the tilemap cells are patched right
- * after the tile data is DMAed in VBlank. Buffers are static so queued
- * DMA sources stay valid until the transfer runs. */
+ * the BG_A cells the lines touch, in front of the scenery on BG_B; the
+ * tilemap cells are patched right after the tile data is DMAed in
+ * VBlank. Buffers are static so queued DMA sources stay valid until the
+ * transfer runs. */
 static u32 line_pool[LINE_POOL * 8];
 static u8 line_cell[LINE_ROWS * 64];     /* pool index, 255 empty;
                                             64 wide: index by shift */
@@ -807,26 +818,17 @@ static void compute_proj(bool update_framing)
 }
 
 /* ------------------------------------------------------------------ */
-/* Skeleton lines into BG_B dynamic tiles                             */
+/* Skeleton lines into BG_A dynamic tiles                             */
 /* ------------------------------------------------------------------ */
 
-/* Allocate a zeroed pool tile for a cell that has none yet. */
+/* Allocate an empty pool tile for a cell that has none yet. */
 static u16 line_alloc(u16 cell)
 {
-    u16 idx = line_tiles_used++;
-    u16 row = cell >> 6;
+    u16 idx = line_tiles_used++, k;
     u32 *t = &line_pool[idx * 8];
-    const u32 *bg;
-    u16 k;
     line_cell[cell] = (u8)idx;
     line_cells[line_side][idx] = cell;
-    /* V13: line tile starts as a copy of the backdrop tile under
-     * it, dots draw over, so the backdrop has no square holes
-     * where skeleton lines pass. 32 byte copy per allocated
-     * cell, line build rate measured in spike.md. */
-    bg = &backdrop_tiles[backdrop_map[(row + LINE_Y0) * 40 +
-                                       (cell & 63)] * 8];
-    for (k = 8; k; k--) *t++ = *bg++;
+    for (k = 8; k; k--) *t++ = 0;
     return idx;
 }
 
@@ -972,12 +974,18 @@ static void init_floor_tiles(void)
 #define CELL64(M) ROW8(M,0), ROW8(M,1), ROW8(M,2), ROW8(M,3), ROW8(M,4), ROW8(M,5), ROW8(M,6), ROW8(M,7)
 static const u16 tick_attr[64] = { CELL64(TICK) }, cross_attr[64] = { CELL64(CROSS) };
 
-/* A cell already used by a prop or by list text keeps it. */
+/* Joint list or title menu text in a cell of the text plane. */
+static bool text_cell(s16 cell)
+{
+    s16 col = cell & 63, row = cell >> 6;
+    if (title) return col >= 27 && row >= 18 - LINE_Y0;
+    return col < 16 && (list_text[row] & (1 << col));
+}
+
+/* A cell already used by a prop or by text keeps it. */
 static bool cell_free(s16 cell)
 {
-    s16 col = cell & 63;
-    return line_cell[cell] == 255 &&
-           (col >= 16 || !(list_text[(s16)(cell >> 6)] & (1 << col)));
+    return line_cell[cell] == 255 && !text_cell(cell);
 }
 
 /* The one or two pixels a mark has in the next cells. */
@@ -1262,17 +1270,13 @@ static void map_flush(void)
     map_pending = FALSE;
     SYS_disableInts();
     for (cell = line_cells[line_side ^ 1], k = line_tiles_shown; k; k--, cell++)
-        if (line_cell[*cell] == 255)
-            PATCH(VDP_BG_B, *cell, TILE_ATTR_FULL(PAL0, FALSE, FALSE, FALSE,
-                BACKDROP_VRAM(backdrop_map[((*cell >> 6) + LINE_Y0) * 40 +
-                                           (*cell & 63)])));
-    for (cell = line_cells[line_side], k = 0; k < line_tiles_used; k++, cell++)
-        PATCH(VDP_BG_B, *cell, TILE_ATTR_FULL(PAL0, FALSE, FALSE, FALSE, LINE_TILE + k));
-    line_tiles_shown = line_tiles_used;
+        if (line_cell[*cell] == 255 && !text_cell(*cell)) PATCH(VDP_BG_A, *cell, 0);
     for (m = marks[line_side ^ 1], k = mark_count[line_side ^ 1]; k; k--, m++)
-        if ((m->cell & 63) >= 16 ||
-            !(list_text[m->cell >> 6] & (1 << (m->cell & 63))))
-            PATCH(VDP_BG_A, m->cell, 0);
+        if (!text_cell(m->cell)) PATCH(VDP_BG_A, m->cell, 0);
+    for (cell = line_cells[line_side], k = 0; k < line_tiles_used; k++, cell++)
+        if (!text_cell(*cell))
+            PATCH(VDP_BG_A, *cell, TILE_ATTR_FULL(PAL0, FALSE, FALSE, FALSE, LINE_TILE + k));
+    line_tiles_shown = line_tiles_used;
     for (m = marks[line_side], k = mark_count[line_side]; k; k--, m++)
         PATCH(VDP_BG_A, m->cell, m->attr);
     SYS_enableInts();
@@ -1290,12 +1294,47 @@ static void sun_edge(void)
                  BACKDROP_VRAM(SUN_FIRST) * 32, SUN_TILE_COUNT * 16, 2);
 }
 
+/* The scenery turns with the camera: a ring of 128 columns, one pixel per
+ * yaw step, so a full turn is 1024 pixels. The plane holds 64 of them.
+ * Only the rows above the floor scroll. */
+static u16 scenery_left;    /* first ring column in the plane */
+static void scenery_column(u16 c)
+{
+    const u16 *t = scenery_map[c & 127];
+    u16 k;
+    SYS_disableInts();
+    *(vu16 *)VDP_CTRL_PORT = 0x8F80;        /* one map row per word */
+    *(vu32 *)VDP_CTRL_PORT = VDP_WRITE_VRAM_ADDR((u32)VDP_BG_B + (c & 63) * 2);
+    for (k = SCENERY_ROWS; k; k--) *(vu16 *)VDP_DATA_PORT = *t++;
+    *(vu16 *)VDP_CTRL_PORT = 0x8F02;
+    SYS_enableInts();
+}
+
+static void scenery_scroll(void)
+{
+    static u16 scroll[SCENERY_ROWS];
+    u16 k, x = cam_presets[1].yaw - cam_yaw;
+    if (scroll[0] == x) return;
+    for (k = 0; k < SCENERY_ROWS; k++) scroll[k] = x;
+    DMA_queueDma(DMA_VRAM, scroll, VDP_HSCROLL_TABLE + 2, SCENERY_ROWS, 32);
+}
+
+/* New columns go in 11 columns before they come into view. */
+static void scenery_load(void)
+{
+    s16 d = ((((cam_yaw - cam_presets[1].yaw) >> 3) - 11 - scenery_left + 64) & 127) - 64;
+    for (; d > 0; d--) scenery_column(scenery_left++ + 64);
+    for (; d < 0; d++) scenery_column(--scenery_left);
+}
+
 /* End of a frame: the queued DMA, then the map cells that go with it. */
 static void next_frame(void)
 {
     sun_edge();
+    scenery_scroll();
     SYS_doVBlankProcess();
     map_flush();
+    scenery_load();
 }
 
 /* Time slicing (adaptive floor rate). A rebuild of this layer is a job
@@ -3238,16 +3277,13 @@ int main(bool hardReset)
     VDP_loadTileData(backdrop_tiles + SHADOW32_TILE * 8, SHADOW_TILE,
                      BACKDROP_TILE_COUNT - SHADOW32_TILE, DMA);
     VDP_loadTileData(marker_tiles, MARKER_TILE, MARKER_TILE_COUNT, DMA);
-    /* V13 backdrop: gradient sky, checker arena floor, dojo ring,
-     * HUD panel, all static BG_B. Line tiles composite over it. */
     {
         u16 bx, by;
-        for (by = 0; by < 28; by++)
+        VDP_setScrollingMode(HSCROLL_TILE, VSCROLL_PLANE);
+        for (bx = 0; bx < 64; bx++) scenery_column(bx);
+        for (by = SCENERY_ROWS; by < 28; by++)
             for (bx = 0; bx < 40; bx++)
-                VDP_setTileMapXY(BG_B,
-                    TILE_ATTR_FULL(PAL0, FALSE, FALSE, FALSE,
-                        BACKDROP_VRAM(backdrop_map[by * 40 + bx])),
-                    bx, by);
+                VDP_setTileMapXY(BG_B, floor_map[by - SCENERY_ROWS][bx], bx, by);
     }
     init_floor_tiles();
     outline_font();
