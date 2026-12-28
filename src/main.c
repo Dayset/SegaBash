@@ -4178,7 +4178,11 @@ int main(bool hardReset)
             else if (!title && !sequence_menu && !preparing && !replaying && !play_steps_left && !start_used_for_cam && !restart)
             {
                 attempted = TRUE;
-                if (seq_commit(&sequence)) total = TURN_STEPS;
+                /* After a fall one press goes on to the next round. */
+                if (FIGHT && duel.over && ball.result == ACTIVE &&
+                    seq_run_commit(&sequence, DUEL_AFTER + 1 - duel.after))
+                    total = DUEL_AFTER + 1 - duel.after;
+                else if (seq_commit(&sequence)) total = TURN_STEPS;
             }
             if (total)
             {
@@ -4696,8 +4700,14 @@ int main(bool hardReset)
             }
             else if (!replay_slow)
             {
+                s16 was = ball_view.xyz[2];
                 sample_movie_q8(replay_clock);
                 view_points = body.points;
+                if (FIGHT && ball_view.xyz[2] < was)
+                {
+                    for (u16 j = 0; j < SB_JOINT_COUNT; j++) body.joints[j].state = SB_HOLD;
+                    replay_dirty = (1UL << SB_JOINT_COUNT) - 1;
+                }
             }
             draw_fighter(sel, FALSE);
         }
@@ -4752,6 +4762,8 @@ int main(bool hardReset)
                     draw_hud_line(1, sel, turn);
                     draw_hud_line(0, sel, turn);
                     draw_hud_line(5, sel, turn);
+                    /* A new round starts with every joint on hold. */
+                    if (FIGHT && duel.time < play_total) draw_joint_list(sel);
                     if (play_run)
                         draw_run_progress(play_total, play_total);
                 }
