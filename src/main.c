@@ -374,6 +374,13 @@ static s16 cam_cy = 120 << 4;
 static bool cam_manual;       /* B+Up/Down zoom overrides auto */
 static s16 cam_manual_scale = 256;
 static bool title = TRUE;    /* attract replay behind title */
+/* SB_FILM (make EXTRA_FLAGS=-DSB_FILM): the title plays the 3 second loop
+ * of film.h with the ball, the rope and the floor, and hides the menu. */
+#ifdef SB_FILM
+#define PROPS TRUE
+#else
+#define PROPS (!title)
+#endif
 /* V15 options, set in the title menu: stats HUD (the old Y debug
  * HUD) and skeleton lines, both off by default. */
 static bool show_bones;
@@ -699,14 +706,14 @@ static void compute_proj(bool update_framing)
     fighter.min_x = min_x; fighter.max_x = max_x;
     fighter.min_y = min_y; fighter.max_y = max_y;
     bounds = fighter;
-    if (!title)
+    if (PROPS)
     {
         s16 x = ball_view.xyz[0], y = ball_view.xyz[1], z = ball_view.xyz[2];
         ball_x = (s16)((m16(x, ax) + m16(z, az)) >> 16) + kx;
         ball_y = (s16)((m16(x, yx) + m16(y, yy) + m16(z, yz)) >> 16) + ky;
         ball_z = (s16)((m16(z, c) - m16(x, sn)) >> 14);
-        if (mode == MODE_LEGACY || mode == MODE_ROPE ||
-            mode == MODE_SOCCER)
+        if (!title && (mode == MODE_LEGACY || mode == MODE_ROPE ||
+            mode == MODE_SOCCER))
             sb_frame_include(&bounds, ball_x, ball_y);
     }
     /* Contact shadow anchor: pelvis x/z projected at ground
@@ -736,7 +743,7 @@ static void compute_proj(bool update_framing)
          * against the floor ticks instead of the ground leaving the
          * screen. The top anchor keeps a minimum vertical span when
          * crouched, so the camera cannot zoom tight on the body. */
-        if (!title)
+        if (PROPS)
             sb_frame_include_floor(&bounds, shadow_x, shadow_y,
                                    (s16)(marg >> 1));
         if (bounds.min_y > top) bounds.min_y = top;
@@ -978,7 +985,7 @@ static const u16 tick_attr[64] = { CELL64(TICK) }, cross_attr[64] = { CELL64(CRO
 static bool text_cell(s16 cell)
 {
     s16 col = cell & 63, row = cell >> 6;
-    if (title) return col >= 27 && row >= 18 - LINE_Y0;
+    if (title) return !PROPS && col >= 27 && row >= 18 - LINE_Y0;
     return col < 16 && (list_text[row] & (1 << col));
 }
 
@@ -1398,7 +1405,7 @@ static bool lines_job_run(void)
         {
             /* Stay on this step while a line or piece is left. */
             if (pen.left) { pen_run(PEN_SLICE); if (pen.left || lj.more) lj.step--; }
-            else if (!title)
+            else if (PROPS)
             {
                 lj.more = draw_prop(lj.part++);
                 if (pen.left || lj.more) lj.step--;
@@ -1406,12 +1413,12 @@ static bool lines_job_run(void)
         }
         else if (lj.step <= LJ_ROWS + 1)
         {
-            if (!title) build_floor_row(&lj.g, lj.cx, 2 * lj.cz - 8 + lj.step, lj.moving);
+            if (PROPS) build_floor_row(&lj.g, lj.cx, 2 * lj.cz - 8 + lj.step, lj.moving);
         }
         else if (lj.step == LJ_ROWS + 2)
         {
             u16 k;
-            for (k = 0; (show_bones || title) && k < SEGMENT_COUNT; k++)
+            for (k = 0; (show_bones || !PROPS) && k < SEGMENT_COUNT; k++)
             {
                 u8 a0 = segments[k][0], a1 = segments[k][1];
                 u8 color = (lj.z[a0] + lj.z[a1] < 2 * FAR_Z) ? 6 : 5;
@@ -1452,7 +1459,7 @@ static bool update_lines(bool may_hide)
     s16 cz = floor_cz();
     u16 i, n = SB_POINT_COUNT;
     bool same = TRUE;
-    bool hide = title && (may_hide || !show_bones);
+    bool hide = !PROPS && (may_hide || !show_bones);
     if (line_dma_active)
     {
         service_line_dma();
@@ -2389,7 +2396,7 @@ static u16 build_sat(VDPSprite *spr, u16 sel_joint, bool ring_on)
     /* Sort the ball with the warrior. Cull
      * before writing the hardware coordinates to avoid wrapping. */
     slot_z[SLOT_TARGET] = -32768;
-    if (!title && (mode == MODE_LEGACY || mode == MODE_ROPE || mode == MODE_SOCCER)
+    if (PROPS && (mode == MODE_LEGACY || mode == MODE_ROPE || mode == MODE_SOCCER)
         && ball_x > -16 && ball_x < 336 && ball_y > -16 && ball_y < 240)
     {
         u8 dia = desired_dia(mode == MODE_SOCCER ? 96 : 128, ball_z);
@@ -2484,7 +2491,7 @@ static u16 build_sat(VDPSprite *spr, u16 sel_joint, bool ring_on)
         *++spr = *(VDPSprite *)((u8 *)slot_spr + 4*o);
         spr->link = ++n;
     }
-    if (!title && mode == MODE_ROPE) n = add_rope(&spr, n);
+    if (PROPS && mode == MODE_ROPE) n = add_rope(&spr, n);
     spr->link = 0;
     return n;
 }
@@ -3102,6 +3109,7 @@ static void draw_menu(void)
                                    "POWER ", "GRAVITY ", "MASS ", "PLAY FINAL" };
     static char buf[20] __attribute__((aligned(2)));
     u16 i;
+    if (PROPS) return;
     for (i = 0; i < MENU_ITEMS; i++)
     {
         char *p = put_s(buf, i == menu_sel ? ">" : " ");
@@ -3190,6 +3198,28 @@ static void ease_yaw(void)
 }
 
 #include "attract_poses.h"
+#ifdef SB_FILM
+#include "film.h"
+/* Frame f of the loop, two per step. One full turn of the camera per loop,
+ * slow round the kick (frame 76, seen from the side) and fast behind. */
+static void show_film(u16 f)
+{
+    u16 a = f >> 1, i, turn = divu((f + 180 - 76) * 1024UL, 180);
+    s16 weight = (f & 1) << 7;
+    for (i = 0; i < SB_POINT_COUNT; ++i)
+    {
+        sb_point *p = &body.points[i];
+        const s16 *u = film_pose[a].xyz[i], *v = film_pose[a+1].xyz[i];
+        p->x = replay_axis(u[0], v[0], weight);
+        p->y = replay_axis(u[1], v[1], weight);
+        p->z = replay_axis(u[2], v[2], weight);
+    }
+    for (i = 0; i < 3; i++)
+        ball_view.xyz[i] = (film_ball[a][i] * (128 - (weight >> 1)) +
+                            film_ball[a+1][i] * (weight >> 1)) >> 7;
+    cam_yaw = cam_yaw_t = (960 + turn - (((s32)yaw_sin(turn) * 114) >> 14)) & YAW_MASK;
+}
+#endif
 
 /* Three 120-step takes, shown at half speed. The previous 30 Hz
  * throttle is gone. Interpolate the ROM keys at the display clock. */
@@ -3959,6 +3989,9 @@ int main(bool hardReset)
             demo_tick += dt;
             if (demo_tick >= 720) demo_tick -= 720;
             show_attract(demo_tick);
+#ifdef SB_FILM
+            show_film(modu(vtimer, 2 * FILM_STEPS));
+#endif
         }
 
         if (preparing)
