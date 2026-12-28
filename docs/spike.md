@@ -1858,3 +1858,30 @@ byte for byte.
 The landing thump is 8 dB above the theme at 60 to 250 Hz, level with it from
 1 to 3 kHz and 2 dB above it higher up. Frames drawn stay within 3 of the
 second version in the fixed benches of both emulators.
+
+## Tracks 2 and 3, 2026-12-28
+
+Asked for: more tracks in the mood of the Turtles games of that time, jazzier,
+stranger, improvised. Style only, nothing quoted. Track 1 and the planning
+tune are the same byte for byte.
+
+- Swing: two steps last 16 frames in track 2 and 22 in track 3, and the second
+  one comes after 10 and 13 of them.
+- Whole jazz chords in one FM channel, four sine waves with whole number
+  ratios: 8:10:12:15 is a major seventh, 5:6:7:9 a half diminished and 4:5:6:7
+  a dominant chord. Over another bass note they turn into ninths and altered
+  chords, F major seventh over D is D minor ninth. Measured notes are within
+  20 cents of equal temperament.
+- Leads bend into notes from two semitones below, fall off the end and start
+  to shake after 16 frames, all by rewriting the pitch every second frame.
+- Improvising: three written takes of 36 s and 33 s follow each other. All
+  registers are written again at each take, so the game can start at any of
+  them. The driver adds the loop's offset to the start address, so the game
+  puts the track's own address back a second later. Checked by sound: nine
+  shows in a row start with tracks 2, 3, 1 and the right takes, and after the
+  end both tracks go on from their first bar.
+- Drums against the rest: -2 dB in track 2, -5 in track 3, which is sparser.
+  At a drum the sound over 250 Hz jumps by 4 to 5 dB. Both tracks are as loud
+  as track 1 or softer in the thump's low band, so the landing stays as clear.
+- Speed: frames drawn in the fixed benches stay within 2 of track 1 alone, in
+  both emulators. 4 more bytes of RAM. The ROM grows from 512 to 640 KB.
