@@ -1785,15 +1785,11 @@ samples three frames ahead because the driver mixes that far ahead.
   long enough to miss the colour change at line 56. Both tunes share their
   samples, so `update_music` writes only the address and the command, 2 to 3
   lines, right after VBlank.
-- Level: the theme is 6 dB below its first mix. The smack is then level with
-  it or above in every band from 250 Hz up, and 8 to 18 dB above the
-  planning tune. The landing thump is 4 to 9 dB below the theme there and
-  about level at 60 to 250 Hz.
-- Cost, frames drawn before and after. BlastEm, Rope: turning 239 and 239 of
-  240, replay 165 and 164 of 180, replay turning 110 and 108 of 120. Soccer:
-  227 and 226, 171 and 162, 107 and 106. Genesis Plus GX: planning, joint
-  list, title and turning unchanged at 60, a looping one-turn replay 51 and
-  49 a second. 4 bytes of RAM. ROM 384 to 512 KB.
+- Cost, frames drawn before the music and now. BlastEm, Rope: turning 239
+  and 239 of 240, replay 165 and 162 of 180, replay turning 110 and 109 of
+  120. Soccer: 227 and 224, 171 and 167, 107 and 104. Genesis Plus GX:
+  planning, joint list and title unchanged at 60. 4 bytes of RAM. ROM 384 to
+  512 KB.
 - Tempo: in both emulators the drums stay on the beat while the camera
   turns, turns are calculated and menus scroll, within the one frame the
   driver's sample buffer moves them. The loop point is exact to the frame.
@@ -1803,3 +1799,29 @@ samples three frames ahead because the driver mixes that far ahead.
 - Header: with SGDK's sample header Genesis Plus GX picks a 3 button pad.
   "J6" gives a 6 button pad, so Y, X and Z work without a setting. Saves from
   ROMs before and after this change load in each other.
+
+## The theme, second version, 2026-12-28
+
+Dayset liked the planning tune and found the first theme too aggressive with
+barely any beat. Asked for: beats and stretched bass in the style of Jesper
+Kyd and Vectorman, separate left and right parts that complete each other,
+sounds that fly between the sides, then a merge. Style only, nothing quoted.
+The planning tune's data is the same byte for byte.
+
+- Beat: the drums were 9 dB below everything else, and 16 dB below it above
+  250 Hz, which is all a phone speaker plays. Now 1 and 4 dB. An overdriven
+  kick has overtones a small speaker can play, the snare carries three quick
+  claps, hi-hats are samples on channel 3 plus PSG noise, and bass and chords
+  give way for 9 frames at each drum. The 60 ms after a drum are 6 dB louder
+  than the 40 ms before it (250 Hz to 8 kHz), 1.4 dB in the first version.
+- Bass: 12 frame slides without a new attack, by rewriting the pitch every
+  frame. The level of the first operator moves in a slow wave, like a filter.
+- An FM channel is left, right or both. Notes that fly go to the next place
+  every 16th. The long ones in the break use two channels with the same note,
+  one fading out while the other comes up.
+- Left minus right, 350 Hz to 5 kHz, drums included: 5 to 9 dB in bars that
+  belong to the left, -4 to -7 dB in bars of the right, 0 once the parts have
+  merged. Both emulators agree within about 1 dB.
+- The landing thump plays on sample channels 1 and 3 together while the theme
+  runs. It is now 7 dB above the theme at 60 to 250 Hz, level with it from
+  1 to 3 kHz and 4 dB above it higher up.

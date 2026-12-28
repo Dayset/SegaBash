@@ -216,9 +216,13 @@ static sb_combo combos[COMBO_COUNT], draft;
 static u16 slot, combo_notice;
 static bool editing;
 
+static const u8 *tune_now;   /* theme, planning_tune or none */
+
 static void sound(u8 events)
 {
     if (events & SB_LAND) XGM_startPlayPCM(64, 8, SOUND_PCM_CH2);
+    /* Twice as loud against the theme, in place of its hi-hat. */
+    if ((events & SB_LAND) && tune_now == theme) XGM_startPlayPCM(64, 8, SOUND_PCM_CH4);
     if (events & SB_BLOCK) XGM_startPlayPCM(65, 8, SOUND_PCM_CH3);
 }
 static bool preparing, replaying, sequence_menu, at_end, saved;
@@ -1356,12 +1360,11 @@ static bool music_off;       /* MUSIC on the title screen */
  * it is only the address and the play command. */
 static void update_music(void)
 {
-    static const u8 *playing;
     const u8 *tune = music_off ? NULL :
         title || replaying || ball_view.result == CLEARED ? theme : planning_tune;
     vu8 *arg = (vu8 *)Z80_DRV_PARAMS, *command = (vu8 *)Z80_DRV_COMMAND;
-    if (tune == playing || preparing) return;
-    playing = tune;
+    if (tune == tune_now || preparing) return;
+    tune_now = tune;
     if (!tune)
     {
         XGM_stopPlay();

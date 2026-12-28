@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Writes src/music.h: the two tunes, as data for SGDK's XGM driver.
 
-theme     title, replay and a cleared goal: one bar of intro, then a loop
+theme     title, replay and a cleared goal: one bar of intro, then a loop of
+          four parts in which a tune split between left and right comes
+          together in the middle
 planning  the same key and tempo with bass, light drums, pads and bells
 
 Everything here was written for SegaBash. The drums are calculated, no
@@ -12,13 +14,14 @@ channels, three PSG channels with noise, and sample channels 0 (drums) and
 A step is a 16th of 7 frames, 128.6 beats a minute at 60 Hz. XGM adds
 frames on a 50 Hz console, so the tempo is the same there.
 """
-from math import exp, pi, sin
+from math import cos, exp, pi, sin, tanh
 from pathlib import Path
 from random import Random
 import re
 
 STEP = 7
 BAR = 16 * STEP
+GLIDE = 12                          # frames a slide takes
 RATE = 14000                        # XGM sample rate
 
 # ---------------------------------------------------------------- samples
@@ -53,29 +56,38 @@ def saw(t, f):
 
 
 def drums():
-    lp, body = Lowpass(.55), Lowpass(.35)
-    kick = lambda t, n: sweep(t, 46, 190, 34) * exp(-13 * t) + .35 * n * exp(-260 * t)
-    snare = lambda t, n: (.8 * sweep(t, 180, 150, 60) * exp(-20 * t) +
-                          .9 * lp(n) * (exp(-11 * t) if t < .15 else .19 * exp(-40 * (t - .15))) +
-                          .5 * kick(t, 0))
+    lp, body, low = Lowpass(.7), Lowpass(.35), Lowpass(.45)
+
+    def metal(t, n):                # noise and clashing squares, bass removed
+        x = n + .35 * sum(1 if t * f % 1 < .5 else -1 for f in (3170, 4210, 5390, 6130))
+        return x - low(x)
+    # Overdriven, so that its overtones carry the beat on a small speaker too.
+    kick = lambda t, n: (tanh(5 * sweep(t, 47, 330, 34) * exp(-9 * t)) * exp(-4 * t) +
+                         .8 * n * exp(-150 * t))
+    # A drum, wire noise and three quick claps on top.
+    clap = lambda t: sum(exp(-160 * (t - d)) for d in (0, .010, .021) if t >= d) + exp(-15 * t)
+    snare = lambda t, n: (tanh(2 * sweep(t, 190, 180, 50) * exp(-16 * t)) * .6 + 1.5 * lp(n) * clap(t) +
+                          .3 * kick(t, 0))
     # D minor without a third in the bass, falling into tune, plus a drum.
     notes = [(73.4, 1), (110, .8), (146.8, 1), (220, .7), (293.7, .8), (349.2, .7), (587.3, .5)]
     hit = lambda t, n: (body(sum(a * saw(t * (1 + .004 * i) + .012 * exp(-30 * t), f)
                                  for i, (f, a) in enumerate(notes)) + 2 * n * exp(-30 * t)) *
-                        exp(-5 * t) + 1.5 * kick(t, 0))
+                        exp(-5 * t) + 1.1 * kick(t, 0))
     return [
-        sample(.18, kick, 50),
-        sample(.20, snare, 46),
-        sample(.55, hit, 37),
-        sample(.22, lambda t, n: sweep(t, 105, 90, 18) * exp(-12 * t) + .15 * n * exp(-90 * t), 42),
-        sample(.26, lambda t, n: sweep(t, 72, 66, 16) * exp(-10 * t) + .15 * n * exp(-90 * t), 44),
+        sample(.22, kick, 100),
+        sample(.22, snare, 104),
+        sample(.55, hit, 58),
+        sample(.22, lambda t, n: sweep(t, 105, 90, 18) * exp(-12 * t) + .15 * n * exp(-90 * t), 62),
+        sample(.26, lambda t, n: sweep(t, 72, 66, 16) * exp(-10 * t) + .15 * n * exp(-90 * t), 66),
         sample(.13, lambda t, n: sweep(t, 48, 90, 40) * exp(-22 * t), 44),
         sample(.05, lambda t, n: (sin(2 * pi * 820 * t) + .6 * sin(2 * pi * 1270 * t) + .5 * n) *
                exp(-90 * t), 28),
+        sample(.035, lambda t, n: metal(t, n) * exp(-85 * t), 62),
+        sample(.13, lambda t, n: metal(t, n) * exp(-19 * t), 58),
     ]
 
 
-KICK, SNARE, HIT, TOM1, TOM2, SOFT, RIM = range(1, 8)
+KICK, SNARE, HIT, TOM1, TOM2, SOFT, RIM, HAT, OPEN = range(1, 10)
 
 # ------------------------------------------------------------ instruments
 # FM: algorithm, feedback, vibrato depth, octaves and chord divisor, then per
@@ -85,19 +97,26 @@ CARRIERS = {4: (1, 3), 5: (1, 2, 3), 7: (0, 1, 2, 3)}
 FM = {
     'bass': (4, 5, 0, 1, [(0, 1, 20, 31, 13, 2, 3, 9), (0, 1, 9, 31, 7, 3, 2, 10),
                           (3, 2, 30, 31, 17, 6, 5, 9), (0, 0, 15, 31, 6, 2, 2, 10)]),
-    # Root, fifth and octave with one modulator on the octave.
-    # More feedback than 5 turns the modulator into hiss.
-    'drive': (5, 5, 0, 2, [(0, 4, 14, 31, 4, 1, 1, 8), (1, 2, 11, 31, 6, 3, 1, 9),
-                           (5, 3, 13, 31, 6, 3, 1, 9), (2, 4, 16, 31, 7, 3, 1, 9)]),
+    # Holds its note. The theme moves the level of its first operator, which
+    # opens and closes the sound like a filter.
+    'deep': (4, 5, 0, 1, [(0, 1, 11, 31, 0, 0, 0, 7), (0, 1, 13, 31, 2, 0, 1, 8),
+                          (3, 2, 34, 31, 5, 1, 2, 7), (0, 0, 17, 31, 2, 0, 1, 8)]),
+    # Muted power chord: root, fifth and octave with one modulator on the
+    # octave. More feedback than 5 turns the modulator into hiss.
     'mute': (5, 5, 0, 2, [(0, 4, 17, 31, 14, 9, 3, 9), (1, 2, 11, 31, 15, 14, 4, 11),
                           (5, 3, 13, 31, 15, 14, 4, 11), (2, 4, 16, 31, 16, 14, 4, 11)]),
-    'lead': (4, 5, 4, 1, [(0, 1, 26, 31, 6, 1, 1, 7), (3, 1, 14, 28, 5, 1, 1, 7),
-                          (0, 2, 30, 31, 8, 2, 2, 7), (7, 1, 14, 28, 5, 1, 1, 7)]),
+    # The two halves of the tune: hollow on the left, bright on the right.
+    'left': (4, 4, 2, 1, [(0, 2, 27, 31, 9, 3, 3, 8), (2, 1, 13, 31, 9, 5, 2, 8),
+                          (0, 2, 30, 31, 12, 4, 4, 8), (6, 1, 15, 31, 9, 5, 2, 8)]),
+    'right': (4, 5, 2, 1, [(0, 1, 23, 31, 10, 3, 3, 8), (1, 1, 9, 31, 9, 5, 2, 8),
+                           (0, 3, 31, 31, 12, 4, 4, 8), (5, 2, 13, 31, 11, 6, 3, 8)]),
+    'glass': (4, 3, 0, 1, [(0, 3, 32, 31, 14, 8, 5, 8), (0, 1, 17, 31, 13, 9, 4, 9),
+                           (0, 7, 38, 31, 15, 9, 6, 8), (3, 2, 21, 31, 14, 9, 4, 9)]),
+    'wind': (4, 5, 5, 1, [(0, 1, 26, 14, 0, 0, 0, 5), (3, 1, 14, 13, 0, 0, 0, 5),
+                          (0, 2, 32, 12, 0, 0, 0, 5), (7, 1, 14, 13, 0, 0, 0, 5)]),
     'bell': (4, 2, 2, 1, [(0, 4, 40, 31, 9, 4, 4, 5), (1, 1, 18, 31, 9, 6, 3, 5),
                           (0, 7, 48, 31, 12, 6, 6, 5), (5, 2, 26, 31, 11, 7, 3, 5)]),
     # Whole chords in one channel: minor is 10:12:15, major is 4:5:6.
-    'stab-': (7, 5, 0, 10, [(0, 10, 19, 31, 10, 7, 3, 9), (0, 12, 20, 31, 10, 7, 3, 9),
-                            (0, 15, 20, 31, 10, 7, 3, 9), (0, 5, 22, 31, 10, 7, 3, 9)]),
     'pad-': (7, 4, 2, 10, [(0, 10, 27, 11, 2, 0, 1, 4), (1, 12, 24, 10, 2, 0, 1, 4),
                            (5, 15, 24, 10, 2, 0, 1, 4), (0, 5, 22, 12, 2, 0, 1, 4)]),
     'pad+': (7, 4, 2, 4, [(0, 4, 27, 11, 2, 0, 1, 4), (1, 5, 24, 10, 2, 0, 1, 4),
@@ -136,15 +155,24 @@ class Song:
         self.notes = {}             # channel -> [(frame, order, action)]
         self.pcm = []
 
-    def fm(self, channel, bar, text, inst, vol=0, pan=3, tune=0, gate=1.0, up=0):
+    def fm(self, channel, bar, text, inst, vol=0, pan=3, tune=0, gate=1.0, up=0, move=None):
         """text: one token per step. A note, '.' to go on, '-' to stop. '^'
-        before a note is an accent, '~' plays it muted ('mute')."""
-        for at, length, note, mark in tokens(text):
+        before a note is an accent, '~' plays it muted ('mute'), '/' slides
+        there from the note before without a new attack. move holds functions
+        of the frame: 'level' and 'tone' in steps of 0.75 dB down, 'pan'."""
+        slides = []
+        for at, length, note, mark in reversed(list(tokens(text))):
             f, n = bar * BAR + at * STEP, midi(note) + up
+            if mark == '/':
+                slides.insert(0, (f, n))
+                tail = length if len(slides) == 1 else tail + length
+                continue
+            length += tail if slides else 0
             name = 'mute' if mark == '~' else inst
             v = vol - 3 if mark == '^' else vol
             off = f + max(2, int(length * STEP * gate))
-            self.notes.setdefault(channel, []).append((f, off, n, name, v + 5 * self.soft // 2, pan, tune))
+            self.notes.setdefault(channel, []).append((f, off, n, name, v + 5 * self.soft // 2, pan, tune, slides, move or {}))
+            slides = []
 
     def psg(self, channel, bar, text, env, late=0, up=0):
         for at, length, note, mark in tokens(text):
@@ -159,7 +187,7 @@ class Song:
                 self.notes.setdefault('p3', []).append((f, f + 99999, 0, c))
 
     def drum(self, bar, text, channel=0):
-        key = dict(K=KICK, S=SNARE, H=HIT, T=TOM1, t=TOM2, k=SOFT, r=RIM)
+        key = dict(K=KICK, S=SNARE, H=HIT, T=TOM1, t=TOM2, k=SOFT, r=RIM, h=HAT, o=OPEN)
         for i, c in enumerate(text.replace(' ', '')):
             if c in key:
                 self.pcm.append((bar * BAR + i * STEP, channel, key[c]))
@@ -212,7 +240,9 @@ class Song:
 
     @staticmethod
     def fm_note(out, cache, ch, n, stop):
-        start, _, note, name, vol, pan, tune = n
+        start, _, note, name, vol, pan, tune, slides, move = n
+        level, tone = move.get('level', lambda f: 0), move.get('tone', lambda f: 0)
+        side = move.get('pan', lambda f: pan)
         port, c = ch // 3, ch % 3
         key = ch + (ch > 2)
         alg, fb, vib, div, ops = FM[name]
@@ -222,25 +252,46 @@ class Song:
             if cache.get((port, reg)) != value:
                 cache[port, reg] = value
                 w.append((port, reg, value))
+
+        def loud(i, r, tl, f):
+            more = vol + level(f) if i in CARRIERS[alg] else tone(f) if i == 0 else 0
+            put(0x40 + r, min(127, max(0, tl + round(more))))
+
+        def moving(f):
+            for i, op in enumerate(ops):
+                loud(i, (0, 8, 4, 12)[i] + c, op[2], f)
+            put(0xB4 + c, side(f) << 6 | vib)
         for i, (dt, mul, tl, ar, d1, d2, sl, rr) in enumerate(ops):
             r = (0, 8, 4, 12)[i] + c
             put(0x30 + r, dt << 4 | mul)
-            put(0x40 + r, min(127, max(0, tl + (vol if i in CARRIERS[alg] else 0))))
+            loud(i, r, tl, start)
             put(0x50 + r, 1 << 6 | ar)
             put(0x60 + r, d1)
             put(0x70 + r, d2)
             put(0x80 + r, sl << 4 | rr)
         put(0xB0 + c, fb << 3 | alg)
-        put(0xB4 + c, pan << 6 | vib)
-        hz = hertz(note + tune) / div
-        block = 0
-        while block < 7 and hz * 144 * 2 ** (21 - block) / 7670453 >= 1366:
-            block += 1
-        fnum = round(hz * 144 * 2 ** (21 - block) / 7670453)
-        # The high byte waits for the low one, so both are always written.
-        w.extend(((port, 0xA4 + c, block << 3 | fnum >> 8), (port, 0xA0 + c, fnum & 255)))
+
+        def pitch(note):
+            hz = hertz(note + tune) / div
+            block = 0
+            while block < 7 and hz * 144 * 2 ** (21 - block) / 7670453 >= 1366:
+                block += 1
+            fnum = round(hz * 144 * 2 ** (21 - block) / 7670453)
+            # The high byte waits for the low one, so both are always written.
+            return ((port, 0xA4 + c, block << 3 | fnum >> 8), (port, 0xA0 + c, fnum & 255))
+        put(0xB4 + c, side(start) << 6 | vib)
+        w.extend(pitch(note))
         w.append(('key', 0xF0 | key))
         out[start][2].extend(w)
+        for f in range(start + 1, stop):
+            w = out[f][2]
+            if move:
+                moving(f)
+            for i, (at, to) in enumerate(slides):
+                if at <= f < at + GLIDE:
+                    came = slides[i - 1][1] if i else note
+                    x = (f - at + 1) / GLIDE
+                    w.extend(pitch(came + (to - came) * x * x * (3 - 2 * x)))
         if stop < len(out):
             out[stop][2].insert(0, ('key', key))
 
@@ -309,18 +360,14 @@ def tokens(text):
         while j < len(t) and t[j] == '.':
             j += 1
         if t[i] not in '.-':
-            yield i, j - i, t[i].lstrip('^~'), t[i][0]
+            yield i, j - i, t[i].lstrip('^~/'), t[i][0]
         i = j
 
 
 # ------------------------------------------------------------- the tunes
 
-BASS, GTR_L, GTR_R, LEAD, CHORD = range(5)
-
-
-def guitars(s, bar, text, vol=0):
-    s.fm(GTR_L, bar, text, 'drive', vol, 2, .06, .92)
-    s.fm(GTR_R, bar, text, 'drive', vol, 1, -.06, .92)
+BASS, LEFT, RIGHT, LEAD, CHORD = range(5)
+FLY = LEAD                          # the theme's fourth channel
 
 
 def arp(s, bar, chords, env='pluck', order=(0, 2, 1, 3, 2, 1, 3, 0)):
@@ -337,107 +384,131 @@ def arp(s, bar, chords, env='pluck', order=(0, 2, 1, 3, 2, 1, 3, 0)):
         s.psg(1, bar + i // 16, ' '.join(late[i:i + 16]), 'echo')
 
 
+# The whole tune, one chord a bar. The first half of the theme deals it out
+# between left and right, the last part plays it in one piece.
+CHORDS = ['d', 'd', 'bb', 'c', 'd', 'g', 'bb', 'a']
+TUNE = ('d4 . f4 . a4 . . g4 . . f4 . g4 . a4 . | c5 . . a4 . . g4 . f4 . g4 . d4 . . . |'
+        'd4 . f4 . bb4 . . a4 . . f4 . a4 . bb4 . | g4 . . e4 . . c4 . e4 . g4 . a4 . . . |'
+        'd5 . . c5 . . a4 . g4 . a4 . c5 . a4 . | bb4 . . g4 . . d4 . g4 . bb4 . d5 . . . |'
+        'f5 . . d5 . . bb4 . a4 . bb4 . d5 . c5 . | a4 . . c5 . . e5 . d5 . . c5 a4 . . .')
+
+
+def deal(steps):
+    """TUNE as two scores that take turns every so many steps."""
+    t = TUNE.replace('|', ' ').split()
+    sides = [], []
+    for i, x in enumerate(t):
+        turn = i // steps % 2
+        sides[turn].append(x)
+        sides[1 - turn].append('-' if i % steps == 0 else '.')
+    return ' '.join(sides[0]), ' '.join(sides[1])
+
+
 def theme():
-    s = Song(33, 1, 3)          # the impact sounds have to stay on top
-    # Bar 0: the hit that also marks a cleared goal, then a drum roll.
-    s.drum(0, 'H... .... T.T. tttt', 3)
-    s.drum(0, 'K... ..K. S... S.SS')
-    s.hats(0, 'c')
-    guitars(s, 0, '^d2 . . . . . . . ^eb2 . . . ^c2 . . .')
-    s.fm(BASS, 0, 'd2 . . . . . . . eb2 . . . c2 . . .', 'bass')
-    s.fm(CHORD, 0, 'd4 . . . . . . . - . . . . . . .', 'stab-', 0)
+    s = Song(33, 1, 1)
 
-    riff = ['^d2 ~d2 ~d2 ~d2 ^f2 . ^eb2 . ~d2 ~d2 ^c2 . ^d2 . . ~d2',
-            '^d2 ~d2 ~d2 ~d2 ^f2 . ^eb2 . ~d2 ~d2 ^g2 . ^ab2 . ^g2 .',
-            '^d2 ~d2 ~d2 ~d2 ^f2 . ^eb2 . ~d2 ~d2 ^c2 . ^d2 . . ~d2',
-            '^bb1 . ~bb1 ~bb1 ^c2 . ~c2 ~c2 ^c#2 . . . ^c#2 ~c#2 ~c#2 ~c#2']
-    pump = ['d2 d2 - d3 d2 - d2 d2 - d2 d3 - d2 d2 c3 d3',
-            'd2 d2 - d3 d2 - d2 d2 - d2 d3 - d2 d2 ab2 g2',
-            'd2 d2 - d3 d2 - d2 d2 - d2 d3 - d2 d2 eb3 d3',
-            'bb1 bb1 - bb2 c2 - c2 c3 - c#2 c#3 - c#2 c#2 c#3 c#2']
-    beat, beat2 = 'K..K S.K. K..K S...', 'K..K S.K. K.K. S.SS'
+    # A drum pushes the held sounds down for a moment, so the beat stands
+    # clear of them.
+    def duck(depth):
+        beats = {f for f, c, n in s.pcm if n in (KICK, SNARE, HIT)}
 
-    def drums(bar, n, fill=True):
+        def level(f):
+            return next((depth * (9 - k) / 9 for k in range(9) if f - k in beats), 0)
+        return level
+
+    def wave(f, period, phase=0):
+        return (1 - cos(2 * pi * (f / period + phase))) / 2         # 0 to 1
+
+    # Drums first: the ducking follows them.
+    beat = ['K... S..K ..K. S...', 'K... S..K .KK. S..S', 'K... S..K ..K. S...', 'K.K. S..K .KK. S.SS']
+    drive = ['K... S... K.K. S...', 'K..K S... K.K. S..K', 'K... S... K.K. S...', 'K..K S..K K.K. S.SS']
+    hat = ['h.o. h.o. h.o. h.oh', 'h.o. h.oh h.o. hho.']
+
+    def drums(bar, n, kick):
         for i in range(n):
-            last = i % 4 == 3
-            s.drum(bar + i, beat2 if last else beat)
-            s.hats(bar + i, 'h.oh h.oh h.oh h.oh' if i else 'c... h.oh h.oh h.oh')
-        if fill:
-            s.drum(bar + n - 1, '.... .... T.T. t.tt', 3)
-
-    # A, bars 1 to 8: the riff, then arpeggios and chord stabs over it.
-    for i in range(8):
-        guitars(s, 1 + i, riff[i % 4])
-        s.fm(BASS, 1 + i, pump[i % 4], 'bass', gate=.85)
-    drums(1, 8)
-    s.drum(1, 'H', 3)
-    arp(s, 5, ['d4 f4 a4', 'd4 f4 ab4', 'd4 f4 a4', 'c4 eb4 g4'])
+            s.drum(bar + i, kick[i % 4])
+            s.drum(bar + i, hat[i % 2] if i % 8 != 7 else 'h.o. h.o. T.T. t.tt', 3)
+            s.hats(bar + i, ('c' if i % 8 == 0 else 'h') + 'tht httt ttht hthh')
+    s.drum(0, 'K... .... ..K. S.SS')
+    s.drum(0, 'H... .... .... ttTT', 3)
+    s.hats(0, 'c')
+    drums(1, 16, beat)
     for i in range(4):
-        s.fm(CHORD, 5 + i, ['d4 - - d4 - - f4 . - - d4 - - - eb4 .',
-                            'd4 - - d4 - - c4 . - - d4 - - - f4 .',
-                            'd4 - - d4 - - f4 . - - d4 - - - eb4 .',
-                            'c4 - - c4 - - c4 . . - c4 - - - - -'][i], 'stab-', 4)
+        s.drum(17 + i, ['K... .... .... ....', 'K... .... ..K. ....'][i % 2])
+        s.drum(17 + i, '..h. ..h. ..o. ..h.', 3)
+    for i in range(3):
+        s.drum(21 + i, 'K... K... K... K...')
+        s.drum(21 + i, 'h.o. h.o. h.o. h.o.', 3)
+    s.drum(24, 'S.S. S.S. SSSS SSSS')
+    s.drum(24, '.... .... T.T. t.tt', 3)
+    s.hats(17, 'c')
+    drums(25, 8, drive)
 
-    # B, bars 9 to 16: the tune over held chords.
-    roots = ['d', 'bb', 'g', 'a', 'd', 'bb', 'eb', 'a']
-    low = dict(d='d2', bb='bb1', g='g1', a='a1', eb='eb2', c='c2')
-    full = dict(d='d4 f4 a4', bb='bb3 d4 f4', g='g3 bb3 d4', a='a3 c#4 e4',
-                eb='eb4 g4 bb4', c='c4 e4 g4')
-    tune = ['a4 . . . . . f4 . d4 . . . e4 . f4 .',
-            'd5 . . . . . c5 . bb4 . . . . . . .',
-            'bb4 . . . a4 . g4 . d5 . . . . . bb4 .',
-            'c#5 . . . . . e5 . a4 . . . . . . .',
-            'f5 . . . . . e5 . d5 . . . a4 . . .',
-            'd5 . . c5 . . bb4 . f4 . . . . . . .',
-            'eb5 . . . . . d5 . bb4 . . . g4 . . .',
-            'a4 . . . c#5 . . . e5 . . . g5 . . .']
-    for i, r in enumerate(roots):
-        x, up = low[r], low[r][:-1] + str(int(low[r][-1]) + 1)
-        guitars(s, 9 + i, f'^{x} . . ~{x} ~{x} . ^{x} . . . ~{x} ~{x} ^{x} . ~{x} ~{x}', 3)
-        s.fm(BASS, 9 + i, f'{x} - {x} {x} - {x} {up} - {x} - {x} {x} - {x} {up} {x}', 'bass', gate=.85)
-        s.fm(LEAD, 9 + i, tune[i], 'lead', 0)
-        s.fm(CHORD, 9 + i, full[r].split()[0] + ' .' * 15, 'pad-' if r in 'dg' else 'pad+', 5)
-    arp(s, 9, [full[r] for r in roots], 'soft')
-    drums(9, 8)
-    s.drum(9, 'H', 3)
+    # Bass: long notes that slide, while their sound opens and closes.
+    line = ('d2 . . . . . . . . . /f2 . /d2 . . . | d2 . . . . . /c2 . . . /d2 . . . /a1 . |'
+            'bb1 . . . . . . . . . /d2 . /c2 . . . | c2 . . . . . /e2 . . . /g2 . /c2 . . . |'
+            'd2 . . . . . . . . . /a2 . /f2 . /d2 . | g1 . . . . . /bb1 . . . /d2 . /g1 . . . |'
+            'bb1 . . . . . . . /f2 . . . /d2 . . . | a1 . . . . . /c2 . . . /e2 . /g2 . /c#2 .')
+    held = ' | '.join(x + '2' * (x != 'bb') + '1' * (x == 'bb') + ' .' * 15 for x in ('d', 'bb', 'c', 'd'))
+    low = duck(16)
+    s.fm(BASS, 0, 'd2 . . . . . . . /d1 . . . . . /d2 .', 'deep', 0, move={
+        'level': low, 'tone': lambda f: 26 * f / BAR})
+    for bar, text, period in ((1, line, 96 * STEP / 4), (9, line, 12 * STEP), (17, held, 2 * BAR),
+                              (21, held, 8 * STEP), (25, line, 6 * STEP)):
+        s.fm(BASS, bar, text, 'deep', 1, move={
+            'level': low, 'tone': lambda f, p=period, b=bar: 2 + 22 * wave(f - b * BAR, p)})
 
-    # C, bars 17 to 24: half time, minor stabs, the riff comes back low.
-    stabs = ['d4 . - d4 - - d4 - - - f4 . - eb4 . -', 'd4 . - d4 - - d4 - - - c4 . - bb3 . -',
-             'd4 . - d4 - - d4 - - - g4 . - d4 . -', 'eb4 . - eb4 - - eb4 - - - f4 . - eb4 . -']
-    for i in range(8):
-        s.fm(CHORD, 17 + i, stabs[i % 4], 'stab-', 0)
-        r = 'd2' if i % 4 < 3 else 'eb2'
-        s.fm(BASS, 17 + i, f'{r} . . . . . {r} . - - {r} . c2 . c#2 .', 'bass')
-        s.drum(17 + i, ['K... .... S... ..K.', 'K..K .... S... ....'][i % 2])
-        s.hats(17 + i, ('c' if i % 4 == 0 else 'h') + '.t. h.t. h.t. h.tt')
-        if i >= 4:
-            guitars(s, 17 + i, (riff[:3] + ['^eb2 ~eb2 ~eb2 ~eb2 ^bb2 . ^ab2 . ~eb2 ~eb2 ^f2 . ^eb2 . . .'])[i % 4], 2)
-    s.drum(17, 'H', 3)
-    s.drum(21, 'H', 3)
-    s.fm(LEAD, 19, '- . . . . . . . a4 . . . bb4 . a4 . | f4 . . . . . . . . . . . - . . .', 'lead', 5)
-    s.drum(24, 'K.K. K.K. SSSS SSSS')
-    s.drum(24, '.... T.T. t.t. tttt', 3)
+    # A chord on both sides holds the mood under all of it.
+    soft = duck(8)
+    for i in range(32):
+        k = CHORDS[i % 8] if not 16 <= i < 24 else ('d', 'bb', 'c', 'd')[i % 4]
+        top = dict(d='d4', bb='bb3', g='g3', a='a3', c='c4')[k]
+        s.fm(CHORD, 1 + i, top + ' .' * 15, 'pad-' if k in 'dga' else 'pad+', 9, move={'level': soft})
 
-    # D, bars 25 to 32: everything.
-    roots = ['d', 'eb', 'c', 'd', 'bb', 'c', 'eb', 'a']
-    tune = ['f5 . . . e5 f5 e5 . d5 . . . . . c5 d5',
-            'eb5 . . . d5 eb5 g5 . . . f5 . eb5 . d5 .',
-            'e5 . . . g5 . . . c5 . . . e5 d5 c5 .',
-            'd5 . . . . . a4 . f5 . . . e5 . c#5 .',
-            'bb5 . . . a5 bb5 a5 . f5 . . . . . d5 f5',
-            'g5 . . . f5 g5 e5 . . . c5 . g5 . bb5 .',
-            'bb5 . g5 . eb5 . bb5 . a5 . g5 . f5 . eb5 .',
-            'e5 . . . . . c#5 . a5 . . . . . g5 a5']
-    for i, r in enumerate(roots):
-        x, up = low[r], low[r][:-1] + str(int(low[r][-1]) + 1)
-        guitars(s, 25 + i, f'^{x} ~{x} ~{x} ^{x} ~{x} ~{x} ^{x} . ~{x} ~{x} ~{x} ^{x} ~{x} ~{x} ^{x} .', 1)
-        s.fm(BASS, 25 + i, f'{x} {x} - {x} {up} - {x} {x} - {x} {x} {up} - {x} {up} {x}', 'bass', gate=.85)
-        s.fm(LEAD, 25 + i, tune[i], 'lead', 0)
-        s.fm(CHORD, 25 + i, full[r].split()[0] + ' .' * 15, 'pad-' if r == 'd' else 'pad+', 5)
-    arp(s, 25, [full[r] for r in roots])
-    drums(25, 8)
-    s.drum(25, 'H', 3)
-    s.drum(29, 'H', 3)
+    # Left asks, right answers: whole bars, half bars, then beats.
+    def pair(bar, steps, first=0, bars=8):
+        for ch, name, pan, text in zip((LEFT, RIGHT), ('left', 'right'), (2, 1), deal(steps)):
+            t = text.split()[first * 16:(first + bars) * 16]
+            s.fm(ch, bar + first, ' '.join(t), name, 3, pan, gate=.9)
+    pair(1, 16, 0, 4)
+    pair(1, 8, 4, 4)
+    pair(9, 4)
+
+    # Something small that flies: every 16th from the next place.
+    def flight(bar, n, vol, places=(2, 3, 1, 3)):
+        where = lambda f: places[f // STEP % len(places)]
+        far = lambda f: 3 * (where(f) == 3)         # both sides are louder
+        tones = dict(d='d5 a5 f5 d6', bb='bb4 f5 d5 bb5', c='c5 g5 e5 c6', g='g4 d5 bb4 g5', a='a4 e5 c5 a5')
+        for i in range(n):
+            t = tones[CHORDS[(bar + i - 1) % 8]].split()
+            s.fm(FLY, bar + i, ' '.join(t[(k * 3) % 4] if k % 8 != 5 else '-' for k in range(16)),
+                 'glass', vol, move={'pan': where, 'level': far})
+    flight(5, 4, 6)
+    flight(9, 8, 3)
+
+    # The break: one long note at a time crosses over from side to side, one
+    # channel fading out on the left while the other comes up on the right.
+    for i, note in enumerate(['a4', 'd5', 'g4', 'f4 . . . . . . . /a4']):
+        text = note + ' .' * (16 - len(note.split()))
+        for ch, pan, phase in ((LEFT, 2, 0), (RIGHT, 1, .5)):
+            s.fm(ch, 17 + i, text, 'wind', 0, pan, .05 * (3 - 2 * pan), .97, move={
+                'level': lambda f, p=phase: 34 * wave(f - 17 * BAR, 2 * BAR, p) ** 1.5})
+    flight(17, 4, 8, (2, 2, 3, 3, 1, 1, 3, 3))
+    # Faster and faster turns, until both meet.
+    for i, (steps, a, b) in enumerate(((4, 'd4', 'a4'), (2, 'f4', 'bb4'), (2, 'g4', 'c5'), (1, 'a4', 'd5'))):
+        one = ' '.join(a if k // steps % 2 == 0 and k % steps == 0 else '-' if k % steps == 0 else '.' for k in range(16))
+        two = ' '.join(b if k // steps % 2 and k % steps == 0 else '-' if k % steps == 0 else '.' for k in range(16))
+        s.fm(LEFT, 21 + i, one, 'left', 4 - i, 2)
+        s.fm(RIGHT, 21 + i, two, 'right', 4 - i, 1)
+    flight(21, 4, 5)
+
+    # Together: both channels in the middle with the whole tune, the bright
+    # one an octave up for the second half.
+    whole = TUNE.replace('|', ' ').split()
+    s.fm(LEFT, 25, ' '.join(whole), 'left', 7, 3, .04, .9)
+    s.fm(RIGHT, 25, ' '.join(whole[:64]), 'right', 7, 3, -.04, .9)
+    s.fm(RIGHT, 29, ' '.join(whole[64:]), 'right', 9, 3, -.04, .9, up=12)
+    flight(25, 8, 3)
     return s
 
 
@@ -468,8 +539,8 @@ def planning():
         if part in (1, 3) and bells[i % 8]:
             s.fm(LEAD, i, bells[i % 8], 'bell', 0)
         if part == 2:
-            s.fm(GTR_L, i, f'{x} ~{x} ~{x} - - - ~{x} ~{x} - - ~{x} - ~{x} - - -', 'mute', 12, 2)
-            s.fm(GTR_R, i, f'- - - {x} ~{x} - - - {x} - - ~{x} - - ~{x} ~{x}', 'mute', 12, 1)
+            s.fm(LEFT, i, f'{x} ~{x} ~{x} - - - ~{x} ~{x} - - ~{x} - ~{x} - - -', 'mute', 12, 2)
+            s.fm(RIGHT, i, f'- - - {x} ~{x} - - - {x} - - ~{x} - - ~{x} ~{x}', 'mute', 12, 1)
     arp(s, 16, [full[r] for r in roots[:8]], 'soft', (0, 2, 1, 2, 3, 2, 1, 2))
     return s
 
