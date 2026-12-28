@@ -1741,3 +1741,30 @@ Backdrop after Dayset's Arena picture, drawn by `tools/gen_backdrop.py`.
 - SGDK's `VDP_drawTextFill` holds the video ports for about 15 lines. That
   could delay a palette change into view when a menu opened. `text_fill`
   builds the row first.
+
+## Parallax on the background, 2026-12-28
+
+- The camera circles the warrior. A thing at the centre of the circle stays
+  put on screen, a thing far away slides by the full turn. So here the far
+  layers move fastest and the near ones slowest, the reverse of a side
+  scroller. Rocket Knight Adventures does the same for a camera on an arc
+  (rasterscroll.com, row and column scrolling).
+- When the warrior moves instead, the near layers follow him most and the
+  sky stays put. One share s per layer does both: scroll = s * turn +
+  (1 - s) * pan.
+- Shares: sky, sun, pagoda and mountains 1, terrace 3/4, trees and lake
+  1/2, edge of the floor 1/4. Quarters, because every layer has to be back
+  in place after a full turn.
+- Rows 14 to 20 repeat within the 512 pixels of the plane, so they need no
+  new columns while turning. A new column of the far rows is 14 cells, was
+  20. The scroll table takes 21 words, was 20.
+- The light on the lake has to stay under the sun while the lake slides, so
+  it is one 32x16 sprite now.
+- Genesis Plus GX, frames drawn of 240, before and after: title 235 and 236,
+  Rope still and turning 236 and 236, Rope replay 227 and 231, Soccer
+  turning 223 and 223, Soccer replay 222 and 226. 12 tiles free, was 18.
+- Not used: the sun or pagoda at a speed of its own. They share rows with
+  the mountains, so one of them would have to be sprites, up to 64 pixels
+  more on lines where the warrior already needs most of the 320 a line can
+  show. Scrolling every line instead of every tile row costs 160 words a
+  frame and only helps a layer that ends inside a tile row; none does.

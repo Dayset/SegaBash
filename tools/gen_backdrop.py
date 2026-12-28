@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
 """Generate backdrop, logo and shadow tiles (src/backdrop.h).
 
-Backdrop is the BG_B tilemap, the sunset arena. The scenery (rows 0-19:
-night sky, pagoda, a sun with Elite's fuzzy edge, mountains, a lake behind
-a tree line) is a ring of 128 columns, 1024 pixels for a full turn of the
-camera; main.c slides it. Below it stand the teal floor with the ring and
-dark panel rows for the HUD, 40 columns. Hills, clouds and trees come back
-at whole tile distances, so the ring needs few tiles of its own.
+Backdrop is the BG_B tilemap, the sunset arena. The far scenery (rows
+0-13: night sky, pagoda, a sun with Elite's fuzzy edge, mountains) is a
+ring of 128 columns, 1024 pixels for a full turn of the camera; main.c
+slides it. The near scenery (rows 14-20: terrace, tree line, lake, edge of
+the floor) slides less, 768, 512 or 256 pixels for a turn, and repeats
+within that, so the 64 columns of the plane hold it all.
+Below it stand the teal floor with the ring and dark panel rows for the
+HUD, 40 columns. Hills, clouds and trees come back at whole tile
+distances, so they need few tiles of their own.
 
 All of it uses palette 0, which is changed three times on the way down
 the screen (PALS, band_hint in src/main.c). The change may come a few
@@ -33,7 +36,7 @@ import pathlib
 import random
 
 W, H = 40, 28
-RING, SCENERY = 1024, 20     # pixels round, rows
+RING, FAR, NEAR = 1024, 14, 21      # pixels round, rows above the floor
 
 # 8x8 block font for the logo letters, rows top to bottom.
 FONT = {
@@ -127,10 +130,11 @@ def ridge(x, points):
 
 
 def trees(x):
-    """Tree line, repeating every 48 pixels: distance of its top from
+    """Tree line, repeating every 64 pixels: distance of its top from
     line 120."""
-    return min(tip + 2 * abs(x % 48 - at) - (abs(x % 48 - at) % 3 == 0)
-               for at, tip in ((5, 7), (13, 1), (22, 8), (31, 4), (42, 9)))
+    return min(tip + 2 * abs(x % 64 - at) - (abs(x % 64 - at) % 3 == 0)
+               for at, tip in ((5, 7), (13, 1), (22, 8), (31, 4), (42, 9),
+                               (53, 3)))
 
 
 # Ridges from (x, y) corners, and where each one starts on the ring, near
@@ -140,7 +144,7 @@ RANGE = ((0, 112), (32, 96), (48, 104), (64, 96), (96, 112))
 PEAK = ((0, 112), (48, 88), (72, 112))
 SCENE = ((HILL, 10, (0, 472, 832)), (RANGE, 3, (72, 384, 544, 904)),
          (PEAK, 10, (264, 704)))
-OPEN = (96, 384, 768)       # open water between the trees, 160 wide
+OPEN = (96, 352)            # open water between the trees, 160 wide
 
 
 def sun_half(y):
@@ -161,7 +165,7 @@ def backdrop_px(x, y, fringe):
     the random edge adds to the sun on this line."""
     if y >= 160:
         return floor_px(x, y)
-    p = (x if x < 976 else x - 976) % 48        # 48 does not divide the ring
+    p = x % 64
     shore = next((a for a in OPEN if a <= x < a + 160), None)
     if y < 112:
         c = pagoda(x, y)
@@ -207,20 +211,28 @@ def backdrop_px(x, y, fringe):
         return ramp(((0, 0), (126, 11)), x, y)
     if y < 152:                     # lake
         k = (p // 4 * 7 + y * 13 + (p // 16) * (y % 5)) % 23
-        if abs(x - SUN_X) < 4 + (y * 5 % 7) + (y - 139) // 2 and k % 3 == 0:
-            return 9 if y & 1 else 1
         base = (6, 0, 6, 11)[y % 4]
         return 4 if k == 1 else 3 if k == 2 else 10 if k == 3 else base
     return 12
+
+
+def glint_px(x, y):
+    """The light of the sun on the lake, a 32x16 sprite from line 136."""
+    y += 136
+    k = (x // 4 * 7 + y * 13 + (x // 16) * (y % 5)) % 23
+    if y >= 139 and abs(x - 16) < 4 + (y * 5 % 7) + (y - 139) // 2 \
+            and k % 3 == 0:
+        return 9 if y & 1 else 1
+    return 0
 
 
 def floor_px(x, y):
     if y >= 200:                    # HUD panel
         return 12
     if y in (162, 163):             # edge lights
-        return 9 if x // 8 % 3 else 15
+        return 9 if x // 8 % 4 else 15
     dx = (x - 159.5) / 118
-    dy = (y - 182) / 16.5
+    dy = (y - 184) / 16
     d = dx * dx + dy * dy
     if 0.88 < d < 1.0:
         return 9
@@ -292,7 +304,7 @@ def main():
     bmap = {}
     edge = []
     for ty in range(H):
-        for tx in range(RING // 8 if ty < SCENERY else W):
+        for tx in range(RING // 8 if ty < FAR else 64 if ty < NEAR else W):
             looks = [cell(tx, ty, f) for f in fringes] \
                 if BAND_Y[1] <= ty * 8 < BAND_Y[2] and 26 <= tx < 38 else \
                 [cell(tx, ty, fringes[0])]
@@ -335,6 +347,10 @@ def main():
                 if first is None:
                     first = idx
         shadow[name] = first
+    glint = len(tiles)
+    tiles += [tile_words([[glint_px(tx * 8 + x, ty * 8 + y) for x in range(8)]
+                          for y in range(8)])
+              for tx in range(4) for ty in range(2)]
     shadow_count = len(tiles) - backdrop_count - logo_count
 
     out = pathlib.Path(__file__).resolve().parent.parent / "src" / "backdrop.h"
@@ -351,18 +367,18 @@ def main():
     for t in tiles:
         lines.append("    " + ", ".join(f"0x{w:08x}" for w in t) + ",")
     lines.append("};")
-    lines.append("/* Tilemap words: the scenery by columns, the floor by rows. */")
+    lines.append("/* Tilemap words: far scenery by columns, the rest by rows. */")
     lines.append("#define T(k) BACKDROP_VRAM(k)")
-    lines.append(f"#define SCENERY_ROWS {SCENERY}")
-    lines.append(f"static const u16 scenery_map[{RING // 8}][SCENERY_ROWS] = {{")
+    lines.append(f"#define FAR_ROWS {FAR}\n#define NEAR_ROWS {NEAR - FAR}")
+    lines.append(f"static const u16 scenery_map[{RING // 8}][FAR_ROWS] = {{")
     for c in range(RING // 8):
         lines.append("    { " + ", ".join(
-            f"T({bmap[r, c]})" for r in range(SCENERY)) + " },")
+            f"T({bmap[r, c]})" for r in range(FAR)) + " },")
     lines.append("};")
-    lines.append(f"static const u16 floor_map[{H - SCENERY}][{W}] = {{")
-    for r in range(SCENERY, H):
+    lines.append(f"static const u16 near_map[{H - FAR}][64] = {{")
+    for r in range(FAR, H):
         lines.append("    { " + ", ".join(
-            f"T({bmap[r, c]})" for c in range(W)) + " },")
+            f"T({bmap[r, c]})" for c in range(64) if (r, c) in bmap) + " },")
     lines.append("};")
     lines.append("#undef T")
     lines.append("/* Logo letter tiles TL,TR,BL,BR per letter of SEGABASH. */")
@@ -388,6 +404,7 @@ def main():
     lines.append("};")
     lines.append(f"#define SHADOW32_TILE {shadow['shadow32']}")
     lines.append(f"#define SHADOW16_TILE {shadow['shadow16']}")
+    lines.append(f"#define GLINT_TILE {glint}\n#define SUN_X {SUN_X}")
     out.write_text("\n".join(lines) + "\n")
     print(f"backdrop tiles {len(tiles)} "
           f"(backdrop {backdrop_count}, logo {logo_count}, "

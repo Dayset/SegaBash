@@ -246,6 +246,11 @@ Q8 coordinates occupy 23,058 bytes in ROM. Each display frame interpolates
 two poses. The solver runs for gameplay, forecasts, the initial
 cache rebuild of a saved final and explicit benchmarks. STATS starts those benchmarks on demand.
 
+After 10 seconds without a button the menu gives way to a 3 second loop: a
+high kick at the hanging ball, with one full turn of the camera. Any button
+brings the menu back. `make -C host bake_film` and `host/bake_film` rebuild
+its poses, `src/film.h`.
+
 To regenerate the title data after a physics change, run
 `make -C host bake_attract` and redirect `host/bake_attract` to
 `src/attract_poses.h`. The host generator runs each take once.
