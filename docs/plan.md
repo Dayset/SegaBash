@@ -2,8 +2,11 @@
 
 Goal: a playable Toribash-like turn-based ragdoll fighter ROM for
 Sega Genesis / Mega Drive. Sphere sprites, simplified joints, smooth
-over detailed. Two players on one console is the core; single player
-is sandbox plus scripted opponent unless that scope changes.
+over detailed. One warrior, decided by Dayset on 2026-12-28: challenges and
+a sandbox, no second fighter. Two bodies side by side would need more than
+the 20 sprites a line can show, physics would take at least twice as long,
+and players who share a screen cannot plan in secret. Everything below about
+two players or an opponent is the earlier plan and no longer applies.
 
 ## Done
 
@@ -17,14 +20,21 @@ is sandbox plus scripted opponent unless that scope changes.
   MD5 recorded in chat and commit history.
 - Physics core: fixed-point Verlet ragdoll, 21 points, 18 joints,
   deterministic, host tests pass. host/README.md.
+- One-warrior game: seven modes, planning with previews, replays, saves,
+  arena, title film, music, the game's own ROM header. README.md has the
+  state, docs/spike.md the measurements.
 
-## In progress
+## Left
+
+- A try on a real console. All testing so far is in emulators.
+
+## Earlier plan: in progress
 
 - ROM spike: physics in the ROM, two ball-men, pad joint selection,
   contract/extend/hold/relax, turn advance, measured physics rate,
   screenshot. This decides 3D simulation readability from pixels.
 
-## Milestones after the spike
+## Earlier plan: milestones after the spike
 
 1. Turn loop proper: planning, ghost preview, both lock in, simulate,
    playback. 2P simultaneous planning on two pads.
@@ -55,7 +65,7 @@ is sandbox plus scripted opponent unless that scope changes.
 - Decisions go in docs/research.md as dated sections. Status and
   controls go in README.md. This file is the roadmap.
 
-## Open decisions
+## Earlier plan: decisions that were open
 
 - 3D simulation vs 2D plane, decided by spike pixels and pad feel.
 - 1P scope: sandbox plus scripted opponent, or AI research project.

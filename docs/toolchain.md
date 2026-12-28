@@ -94,9 +94,10 @@ build.sh sets GDK and PATH (jre, toolchain bin, SGDK bin), regenerates
 `src/sphere_tiles.h` via `tools/gen_sphere.py`, and runs
 `make release`. The Makefile defaults GDK to
 `~/workspace/toolchain/SGDK`, override with `GDK=/path make release`.
-Debug build: `make debug`. ROM is padded to 128 KB by sizebnd with
-the SGDK XOR checksum format (not the Sega word-sum; emulators and
-flash carts accept it, SGDK's own boot code does not verify it).
+Debug build: `make debug`. sizebnd pads the ROM to a multiple of 128 KB
+and writes an XOR as checksum; build.sh then puts Sega's own word sum and
+the real end address into the header. The names in the header are in
+`src/boot/rom_head.c`, which SGDK's makefile takes instead of its sample.
 
 ## Verify
 

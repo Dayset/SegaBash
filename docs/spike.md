@@ -1768,3 +1768,38 @@ Backdrop after Dayset's Arena picture, drawn by `tools/gen_backdrop.py`.
   more on lines where the warrior already needs most of the 320 a line can
   show. Scrolling every line instead of every tile row costs 160 words a
   frame and only helps a layer that ends inside a tile row; none does.
+
+## Music, 2026-12-28
+
+Two tunes, written as text in `tools/gen_music.py` and compiled straight to
+the driver's format (XGC, as SGDK's xgmtool writes it): XGM data in frames,
+samples three frames ahead because the driver mixes that far ahead.
+
+- Channels: FM 1 to 5, PSG 1 to 3 and noise, sample channels 0 (drums) and 3
+  (hits). Channels 1 and 2 stay with the impact sounds, so a drum never cuts
+  one off. FM 6 is the sample output.
+- A power chord or a whole minor or major chord sits in one FM channel: the
+  carriers have multiples 2:3:4, 10:12:15 or 4:5:6 of a low base note.
+- Feedback 6 and 7 put most of the energy above 8 kHz as hiss, 5 does not.
+- `XGM_startPlay` rebuilds its sample table with interrupts off, 65 lines,
+  long enough to miss the colour change at line 56. Both tunes share their
+  samples, so `update_music` writes only the address and the command, 2 to 3
+  lines, right after VBlank.
+- Level: the theme is 6 dB below its first mix. The smack is then level with
+  it or above in every band from 250 Hz up, and 8 to 18 dB above the
+  planning tune. The landing thump is 4 to 9 dB below the theme there and
+  about level at 60 to 250 Hz.
+- Cost, frames drawn before and after. BlastEm, Rope: turning 239 and 239 of
+  240, replay 165 and 164 of 180, replay turning 110 and 108 of 120. Soccer:
+  227 and 226, 171 and 162, 107 and 106. Genesis Plus GX: planning, joint
+  list, title and turning unchanged at 60, a looping one-turn replay 51 and
+  49 a second. 4 bytes of RAM. ROM 384 to 512 KB.
+- Tempo: in both emulators the drums stay on the beat while the camera
+  turns, turns are calculated and menus scroll, within the one frame the
+  driver's sample buffer moves them. The loop point is exact to the frame.
+- SGDK stops the Z80 during VBlank DMA. In BlastEm that holds the sample
+  output for 0.8 ms a frame in planning and up to 2.8 ms on the title, heard
+  as slight roughness in a drum. The impact sounds always had it.
+- Header: with SGDK's sample header Genesis Plus GX picks a 3 button pad.
+  "J6" gives a 6 button pad, so Y, X and Z work without a setting. Saves from
+  ROMs before and after this change load in each other.
