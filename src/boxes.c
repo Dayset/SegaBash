@@ -9,6 +9,12 @@
  * Distances are 1/4096 m, axes Q14, velocities Q16 per tick. Scratch is
  * shared by sequential ROM calls, never stored in the replay or
  * allocated on the 68k stack. */
+#ifdef SGDK_GCC
+/* Found by timing the turn physics with 49 flag sets, docs/spike.md. Only
+ * for this file: the drawing code gets slower with them. */
+#pragma GCC optimize ("no-if-conversion", "no-inline-functions", "no-tree-pre", \
+                      "no-tree-ter", "no-tree-vrp", "no-tree-dominator-opts")
+#endif
 #include "boxes.h"
 #include "rom_tables.h"
 
@@ -132,7 +138,7 @@ static __attribute__((always_inline)) inline L mul(I a,I b)
 {
 #ifdef SGDK_GCC
     L r;
-    __asm__("muls.w %2,%0" : "=d"(r) : "0"(a), "dm"(b) : "cc");
+    __asm__("muls.w %2,%0" : "=d"(r) : "0"(b), "dm"(a) : "cc");
     return r;
 #else
     return (L)a*b;

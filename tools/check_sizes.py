@@ -103,14 +103,21 @@ def tile_budget():
     if total != definition(header, "SPHERE_TILE_COUNT"):
         raise SystemExit("Stale sprite header. Run tools/gen_sphere.py")
     lines = definition(MAIN, "LINE_POOL")
-    backdrop = definition((SRC / "backdrop.h").read_text(), "BACKDROP_TILE_COUNT")
+    picture = (SRC / "backdrop.h").read_text()
+    backdrop = definition(picture, "BACKDROP_TILE_COUNT")
+    shadow = backdrop - definition(picture, "SHADOW32_TILE")
     marker = definition(MAIN, "MARKER_TILE_COUNT")
-    end = 16 + total + lines + backdrop + marker
-    font = 0xC000 // 32 - 96
-    print(f"{total} sprite tiles including {bones} capsule tiles, {lines} dynamic, "
-          f"{backdrop} backdrop, {marker} marker. {font - end} tiles free before font.")
-    if end > font:
-        raise SystemExit("Artwork overlaps the SGDK font")
+    floor = definition(MAIN, "FLOOR_TILE_COUNT")
+    # Picture and logo: up to the font, then the unused window plane.
+    low = 0xC000 // 32 - 96 - (16 + total + lines)
+    high = 0x1000 // 32 - (backdrop - shadow - low)
+    end = (0x10000 - 0xF680) // 32 - floor - marker - shadow
+    print(f"{total} sprite tiles including {bones} capsule tiles, {lines} dynamic, {floor} floor and rope, "
+          f"{backdrop} backdrop, {marker} marker. {high} tiles free in the window plane, "
+          f"{end} after the sprite table.")
+    # The edge of the sun goes out in one transfer, so it is in one piece.
+    if min(low, high, end) < 0 or definition(picture, "SUN_FIRST") < low:
+        raise SystemExit("Artwork overlaps the font, the maps or the sprite table")
 
 
 if __name__ == "__main__":

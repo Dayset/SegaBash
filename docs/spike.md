@@ -1667,3 +1667,61 @@ Reported: moving an elbow, shoulder or knee made the whole fighter fly, as if we
 - Measured by sweeping every joint, both directions, five settle times, 90 steps each from the held stance (180 runs, "fall" = head under 1.0): v17 start 83 falls, now 47. Arms 25 to 11, knees 17 to 11. Leg extend (knee, ankle, hip), glute contract and shoulder extend still often topple: a straight held knee chatters at its limit, and the point-foot body has no ankle torque. A balance assist (torso column eased toward the support centre) was tried and did not help reliably. Next: a stance controller or a mass table closer to a human.
 - Pelvis 50 to 25, butt balls 40 to 20, lumbar-pelvis fill 45 to 28, the two neck balls 16 to 8.
 - Title menu item FREE CAM: no forced orbit; Left/Right turn, Mode/Z cycle angles (including top view), X zoom out, Y zoom in (0.4x to 1.3x).
+
+## Floor from ready-made tiles, 2026-12-28
+
+While the camera turned (and in replay) the floor, net and rope layer did not
+update at all in Rope Hit, High Jump, Advance and Soccer: its longest step no
+longer fitted in what was left of a frame, so it never started. Measured in
+BlastEm 0.6.3 and Genesis Plus GX 1.7.4 with `tools/bench.sh`.
+
+- Floor marks are BG_A map words that point at 44 tiles, one for every place
+  a mark can have inside a cell (flips give the rest). No pixels are drawn
+  and no tile data is sent. The CPU patches the map right after the VBlank
+  DMA: 112 cells take 18 lines.
+- The rope is a chain of 8x8 sprites at the end of the sprite list. It
+  follows the ball every frame and is what a full row drops first.
+- Props are drawn in pieces of at most 32 dots or one shape, each step with
+  its own measured cost, and a step that never fits runs after 8 frames.
+- `u16` array indexes cost a zero extension per access on the 68000. Signed
+  indexes and tables per ball diameter took 11 lines off the warrior.
+- The goal line and distance line are formatted only when they change.
+- Background turn slices were skipped when a loop ended before line 0,
+  because the V counter still read 0xE5-0xFF. Now timed by the line clock.
+
+## Compiler settings and operand order, 2026-12-28
+
+49 flag sets were timed on the same three turns, calculated in full. Plain
+`-O3` takes 13,516 lines in BlastEm and 12,585 in Genesis Plus GX. Turning
+off if-conversion, function inlining, PRE, TER, VRP and the dominator passes
+gives 12,944 and 12,069. `-O2`, `-Os`, `-fno-tree-sra` and `-fno-ivopts` are
+slower. For the whole game the same flags cost the warrior 9 lines a frame,
+so only boxes.c uses them, by pragma. `muls.w` takes 38 cycles plus 2 per bit
+change in its source operand in both emulators, nothing for the target, and
+taking `a` as the source of `mul(a,b)` gains another 1%. Together a turn
+calculated at once goes from 5,620 to 5,332 lines (GX 5,209 to 4,962). 48
+random turns end in the same positions as before.
+
+## Sunset arena and an Elite sun, 2026-12-28
+
+Backdrop after Dayset's Arena picture, drawn by `tools/gen_backdrop.py`.
+
+- Classic Elite draws the sun as horizontal lines and adds the same random
+  amount to both ends of each, new on every redraw (elite.bbcelite.com,
+  "Drawing the sun"). Its amount is 0 to 1 at a radius of 16 to 39 and 0 to 3
+  from 40. Ours has radius 26 and uses 0 to 3, so it shows.
+- The edge crosses 27 tiles. Eight sets are in ROM and another one is sent
+  every second frame (864 bytes), so it costs no drawing time or RAM.
+- Palette 0 changes at lines 56, 112 and 152. The counter for an HInt is
+  already loaded when the one before it fires, so the first two gaps have to
+  be equal. The first 8 lines of a band use only colours both sides share:
+  a port write that masks interrupts can hold the change up.
+- A colour written while a line is drawn shows as a dot in BlastEm (not in
+  Genesis Plus GX). One HBlank takes two words clean. The next two land at
+  x 12 and 44, so they get colours close to the line's.
+- Every port write outside VBlank now masks interrupts (`MASKED`).
+- Tiles: the unused window plane and the end of VRAM hold what no longer fits
+  before the font.
+- The font gets a dark outline at boot, so the joint list reads over the
+  picture. Floor marks stop at the edge of the floor.
+- The picture stands still while the camera turns, like the backdrop before.
