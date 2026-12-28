@@ -222,13 +222,13 @@ static sb_combo combos[COMBO_COUNT], draft;
 static u16 slot, combo_notice;
 static bool editing;
 
-static const u8 *tune_now;   /* theme, planning_tune or none */
+static const u8 *tune_now;   /* a track, planning_tune or none */
 
 static void sound(u8 events)
 {
     if (events & SB_LAND) XGM_startPlayPCM(64, 8, SOUND_PCM_CH2);
-    /* Twice as loud against the theme, in place of its hi-hat. */
-    if ((events & SB_LAND) && tune_now == theme) XGM_startPlayPCM(64, 8, SOUND_PCM_CH4);
+    /* Twice as loud against a track, in place of its hi-hat. */
+    if ((events & SB_LAND) && tune_now && tune_now != planning_tune) XGM_startPlayPCM(64, 8, SOUND_PCM_CH4);
     if (events & SB_BLOCK) XGM_startPlayPCM(65, 8, SOUND_PCM_CH3);
 }
 static bool preparing, replaying, sequence_menu, at_end, saved;
@@ -1479,31 +1479,49 @@ static void scenery_load(void)
 
 static bool music_off;       /* MUSIC on the title screen */
 
-/* The full theme on the title, in a replay and once the goal is cleared,
- * the light tune while planning and for single turns. XGM_startPlay also
- * rebuilds its sample table, 65 lines without interrupts, and the colour
- * change at line 56 would be late. Both tunes share the samples, so here
- * it is only the address and the play command. */
-static void update_music(void)
+/* XGM_startPlay also rebuilds its sample table, 65 lines without interrupts,
+ * and the colour change at line 56 would be late. All tunes share the
+ * samples, so here it is only the address and the play command. */
+static void music_address(const u8 *at, bool play)
 {
-    const u8 *tune = music_off ? NULL :
-        title || replaying || ball_view.result == CLEARED ? theme : planning_tune;
     vu8 *arg = (vu8 *)Z80_DRV_PARAMS, *command = (vu8 *)Z80_DRV_COMMAND;
-    if (tune == tune_now || preparing) return;
-    tune_now = tune;
-    if (!tune)
-    {
-        XGM_stopPlay();
-        return;
-    }
     SYS_disableInts();
     Z80_requestBus(TRUE);
-    arg[0] = (u32)tune;
-    arg[1] = (u32)tune >> 8;
-    arg[2] = (u32)tune >> 16;
-    *command = (*command & 0x0F) | (1 << 6);
+    arg[0] = (u32)at;
+    arg[1] = (u32)at >> 8;
+    arg[2] = (u32)at >> 16;
+    if (play) *command = (*command & 0x0F) | (1 << 6);
     Z80_releaseBus();
     SYS_enableInts();
+}
+
+/* Track 1 on the title. A replay or a cleared goal gets the next track, and
+ * a track whose turn comes again starts from its next take. The light tune
+ * runs while planning and for single turns. */
+static void update_music(void)
+{
+    enum { OFF, TITLE, SHOW, PLAN };
+    static u8 scene, shows, rebase;
+    const u8 now = music_off ? OFF : title ? TITLE :
+        replaying || ball_view.result == CLEARED ? SHOW : PLAN;
+    /* The driver adds the loop's offset to the address it was given, so
+     * after a start from a later take it gets the track's own. */
+    if (rebase && !--rebase) music_address(tune_now, FALSE);
+    if (now == scene || preparing) return;
+    scene = now;
+    rebase = 0;
+    tune_now = now == OFF ? NULL : now == PLAN ? planning_tune : tracks[0].data;
+    if (now == OFF)
+        XGM_stopPlay();
+    else if (now == SHOW)
+    {
+        const u8 n = sizeof tracks / sizeof *tracks, i = ++shows % n;
+        tune_now = tracks[i].data;
+        music_address(tune_now + tracks[i].start[shows / n % 3], TRUE);
+        rebase = 60;
+    }
+    else
+        music_address(tune_now, TRUE);
 }
 
 /* End of a frame: the queued DMA, then the map cells that go with it. */
