@@ -1,8 +1,8 @@
 # SegaBash
 
 SegaBash is a turn-based ragdoll game for the Sega Genesis / Mega Drive,
-inspired by Toribash. One warrior, no second fighter. Choose a challenge,
-set his 18 joints, preview the move, then approve it and watch physics
+inspired by Toribash. Choose a challenge or fight the CPU,
+set your warrior's 18 joints, preview the move, then approve it and watch physics
 play it out. The warrior is built from shaded sphere sprites for joints
 and pill-shaped capsule sprites for the long bones and torso. No polygons.
 He trains in a sunset arena whose sky turns with the camera, to two tunes
@@ -32,6 +32,7 @@ choose an exact step count, then release to run.
 | Dojo | Break the plank with a downward hand or foot strike of at least 250 points. | Extend Shoulder R and tap Start. |
 | Soccer | Kick with either foot. The whole ball must cross the goal line between the posts and under the bar. | Contract Hip R and play five turns. |
 | Free Play | Practice without props or scoring. | Try the moves below or experiment with combo presets. |
+| VS CPU | Knock the green and gold fighter down. A round is lost when the trunk or head touches the floor, or by the softer hitter after 200 steps. First to 3 rounds. One Start after a fall goes on to the next round. | Contract ABS, extend Elbow R and play two turns. Then extend ABS, contract Shoulder R and keep tapping Start: a blow of 1140 from above knocks him down. |
 
 A score stays cleared until you undo the winning turn or start again.
 **Y** or **A+B+C** opens the menu. Use **Undo Turn** to retry a move,
@@ -388,8 +389,9 @@ host tests, BlastEm and Genesis Plus GX for verification. Design research is in
 
 ## Status
 
-The game for one warrior is complete: seven modes, planning with previews,
-replays, one saved final, music and sound. A second fighter is not planned.
+The game is complete: seven challenges and a fight against the CPU, planning with previews,
+replays, one saved final, music and sound. There is no mode for two
+players: they cannot plan in secret on one screen.
 Both emulators above run it. It has not been tried on a real console yet.
 
 `demos/palball` is a separate demo ROM about Sonic 3D's palette trick.

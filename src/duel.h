@@ -21,7 +21,7 @@
 #define DUEL_AFTER 30            /* steps shown after a fall */
 #define DUEL_READY 5             /* steps the bot waits in a new round */
 #define DUEL_SHRUG 9             /* slower blows don't move the bot */
-#define DUEL_LEAN 2              /* he catches himself up to a lean of 1:3 */
+#define DUEL_LEAN 2              /* he catches himself up to a lean of 1:2 */
 #define DUEL_TURN (3*64)         /* the bot turns 3 degrees a step */
 enum { DUEL_YOU = 1, DUEL_CPU = 2, DUEL_DRAW = 3 };
 

@@ -1895,3 +1895,80 @@ smack of 256 ms. The smack is now 80 ms at half level. Its 20 ms of quiet
 run-in are gone, so it starts sharp. Now hits are louder than the music 2% of
 the time (1 to 4), and above 250 Hz the smack is as loud as the music. The
 landing thump is unchanged. Emulator only.
+
+## A CPU fighter, 2026-12-28
+
+Dayset: the second fighter would be a CPU bot. Three ways compared, then the
+third one built as the mode VS CPU. Everything here is emulator only.
+
+| Way | Found |
+| --- | --- |
+| Ready-made moves from ROM only | No physics cost, always clean. But he cannot be knocked about, so no winner by a blow |
+| Full physics for both, he sends joint commands like a player | Physics takes twice as long in every turn. Of 200,000 random attacks of 4 turns 6.1% stay on their feet, 16.0% land a blow of 300 or more, 0.27% do both, and a good one repeated works 1% of the time |
+| Both: moves from ROM until a blow lands, then live physics | Chosen. He needs the solver in under 1% of steps against a player who only stands and in 35 to 45% against one who attacks |
+
+How it works:
+
+- src/duel.h has the rules and the bot for the ROM and the host tests. He picks
+  one of 9 moves (src/bot_moves.h, tools/gen_bot.py) by distance and by where
+  the player's body is. He never looks at the commands the player has set. His
+  joints are never faster than the player's at 200% power.
+- A blow of a striking part pushes the part it meets, faster than in
+  proportion to its speed, half as much on an arm or a leg. From a force of 180
+  the solver takes his body over at the exact pose and speed of the move. When
+  he is calm and leans less than 1:2 he goes back to his stance, otherwise he
+  falls.
+- A round is lost when trunk or head touches the floor, or by the softer
+  hitter after 200 steps. First to 3. All of it follows from the player's
+  commands, so undo, saves and replays rebuild a fight exactly.
+- Two bodies of sprites do not fit a line (docs/duel-budget.md). The player
+  stays sprites. The bot is drawn in software into up to 11 blocks of 32x32
+  pixels (src/duel_draw.h, bot_draw.s): 1 to 4 sprites a line.
+
+What gives way in a fight:
+
+- 30 pictures a second while anything moves, 60 while it stands still. The
+  other modes turn at 60 and replay at about 55.
+- Zoom at most 144/256, so head and chest fit 16 pixel sprites and most joints
+  8. The neck and the upper arm bones, hidden by their neighbours, are left out.
+- The player's far hands and feet keep their light gold. Those colours are the
+  bot's greens. No skeleton option. Recordings hold 54 poses of both instead of
+  112 of one.
+
+Measured, first the game before (4eb99e9), then this build:
+
+| | Before | Now |
+| --- | ---: | ---: |
+| Rope: frames drawn of 240 while turning | 239 | 239 |
+| Rope: frames drawn of 180 in a replay | 167 | 171 |
+| Rope: longest pause of a turn at once, lines | 5483 | 5321 |
+| Fight: frames drawn of 240 while turning | - | 117 |
+| Fight: frames drawn of 180 in a replay | - | 90 |
+| Fight: bot pictures a second, turning and replay | - | 23 to 27 |
+| Fight: longest pause of a turn at once, lines | - | 6906 |
+| Frames over a sprite limit, turns, 8 random games of 40 turns | 35.7% (Rope) | 3.1% (fight) |
+| The same in their replays | 30.4% (Rope) | 4.4% (fight) |
+| RAM used by variables, bytes | 49142 | 49698 |
+| ROM | 640 KB | 1 MB |
+
+- 6906 lines are 26 frames or 0.44 s, against 0.35 s. The next turn is worked
+  out while the player plans, so this pause comes only when Start is pressed at
+  once.
+- Tiles: his two sets of 176 use the football's place and the 145 tiles of a
+  pool no fight needs. Soccer loads the football again. No other tile is lost.
+- His art takes 446 KB of ROM: every part in both colours at 8 pixel offsets.
+- Speed on the way: 381 lines a picture at first and 6 pictures a second,
+  now about 260 lines.
+- 16 random games of 4 minutes each: no crash, at least 358 of 1536 bytes of the
+  background stack left.
+- Balance on the host, 100 matches each: a player who only stands wins 0 of 306
+  rounds, random commands 8 of 310, one repeated
+  punch 249 of 396, one repeated kick 7 of 307.
+
+The sun stood still while the game calculated, up to 20 frames for a turn at
+once and 18 before a replay, also in the game before. The loop queues its edge,
+and the loop waits then. Now the VBlank handler sends it itself after 3 frames
+without a new one: never longer than 4.
+
+tools/fight_show.c makes the recorded fight of the test build
+-DSB_FIGHT_SHOW, which starts after 10 idle seconds on the title.
