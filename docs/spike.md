@@ -1701,3 +1701,27 @@ change in its source operand in both emulators, nothing for the target, and
 taking `a` as the source of `mul(a,b)` gains another 1%. Together a turn
 calculated at once goes from 5,620 to 5,332 lines (GX 5,209 to 4,962). 48
 random turns end in the same positions as before.
+
+## Sunset arena and an Elite sun, 2026-12-28
+
+Backdrop after Dayset's Arena picture, drawn by `tools/gen_backdrop.py`.
+
+- Classic Elite draws the sun as horizontal lines and adds the same random
+  amount to both ends of each, new on every redraw (elite.bbcelite.com,
+  "Drawing the sun"). Its amount is 0 to 1 at a radius of 16 to 39 and 0 to 3
+  from 40. Ours has radius 26 and uses 0 to 3, so it shows.
+- The edge crosses 27 tiles. Eight sets are in ROM and another one is sent
+  every second frame (864 bytes), so it costs no drawing time or RAM.
+- Palette 0 changes at lines 56, 112 and 152. The counter for an HInt is
+  already loaded when the one before it fires, so the first two gaps have to
+  be equal. The first 8 lines of a band use only colours both sides share:
+  a port write that masks interrupts can hold the change up.
+- A colour written while a line is drawn shows as a dot in BlastEm (not in
+  Genesis Plus GX). One HBlank takes two words clean. The next two land at
+  x 12 and 44, so they get colours close to the line's.
+- Every port write outside VBlank now masks interrupts (`MASKED`).
+- Tiles: the unused window plane and the end of VRAM hold what no longer fits
+  before the font.
+- The font gets a dark outline at boot, so the joint list reads over the
+  picture. Floor marks stop at the edge of the floor.
+- The picture stands still while the camera turns, like the backdrop before.

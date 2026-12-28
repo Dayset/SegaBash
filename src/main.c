@@ -12,17 +12,39 @@
 #include "sphere_tiles.h"
 #include "backdrop.h"
 
+/* The interrupts that change palette 0 down the screen (band_hint) use
+ * the VDP ports, so every port write outside VBlank masks them. Else one
+ * can land between the two halves of an address. */
+#define MASKED(call) do { SYS_disableInts(); call; SYS_enableInts(); } while (0)
+#define VDP_drawText(...) MASKED(VDP_drawText(__VA_ARGS__))
+#define VDP_drawTextFill(...) MASKED(VDP_drawTextFill(__VA_ARGS__))
+/* Row by row, so that a colour change is never held up for long. */
+#define VDP_clearTileMapRect(plane, x, y, w, h) \
+    for (u16 row_ = 0; row_ < (h); row_++) \
+        MASKED(VDP_clearTileMapRect(plane, x, (y) + row_, w, 1))
+#define VDP_setTileMapXY(...) MASKED(VDP_setTileMapXY(__VA_ARGS__))
+#define VDP_setTileMapDataRow(...) MASKED(VDP_setTileMapDataRow(__VA_ARGS__))
+
 /* One fighter. START advances a turn. Y or A+B+C opens the
  * sequence menu. The title demo never records player commands. */
 #define BALL_TILE   TILE_USER_INDEX
 #define LINE_TILE   (BALL_TILE + SPHERE_TILE_COUNT)
 #define LINE_POOL   145
-#define FLOOR_TILE  (LINE_TILE + LINE_POOL)
+/* The unused window plane and the end of VRAM hold tiles too. */
+#define WINDOW_TILE (0xD000 / 32)
+#define SPARE_TILE  (0xF680 / 32)       /* after the sprite table */
+#define FLOOR_TILE  SPARE_TILE
 #define ROPE_TILE   (FLOOR_TILE + 44)   /* steep, diagonal, flat */
 #define FLOOR_TILE_COUNT 47
-#define BACKDROP_TILE (FLOOR_TILE + FLOOR_TILE_COUNT)
-#define MARKER_TILE (BACKDROP_TILE + BACKDROP_TILE_COUNT)
+#define MARKER_TILE (FLOOR_TILE + FLOOR_TILE_COUNT)
 #define MARKER_TILE_COUNT 4
+#define SHADOW_TILE (MARKER_TILE + MARKER_TILE_COUNT)
+/* Picture and logo: as many as fit before the font, the rest from
+ * WINDOW_TILE on. */
+#define BACKDROP_TILE (LINE_TILE + LINE_POOL)
+#define BACKDROP_LOW (0xC000 / 32 - FONT_LEN - BACKDROP_TILE)
+#define BACKDROP_VRAM(k) ((k) + ((k) < BACKDROP_LOW ? BACKDROP_TILE : \
+                                 WINDOW_TILE - BACKDROP_LOW))
 /* tools/check_sizes.py checks the generated layout against the font. */
 #define LINE_Y0     3               /* first tile row of line layer */
 #define LINE_ROWS   22              /* rows 3..24, above floor row 25 */
@@ -129,24 +151,11 @@ static const u16 pal_gold[16] = {
     RGB3_3_3_TO_VDPCOLOR(3,1,0), RGB3_3_3_TO_VDPCOLOR(3,2,0),
     RGB3_3_3_TO_VDPCOLOR(4,2,0), RGB3_3_3_TO_VDPCOLOR(5,3,0),
     RGB3_3_3_TO_VDPCOLOR(6,5,2),
-    RGB3_3_3_TO_VDPCOLOR(4,4,4)
+    RGB3_3_3_TO_VDPCOLOR(5,5,5)
 };
-/* PAL0: backdrop, floor, skeleton lines, eyes, shadow, text.
- * 0 deep navy, 1 sky low, 2 sky mid, 3 horizon glow, 4 floor
- * light, 5 line light, 6 line dim, 7 black eyes, 8 gold dojo
- * ring, 9 floor dark/grout, 10 floor mid, 11 HUD panel,
- * 12 shadow core, 13 shadow edge, 14 cyan accent, 15 text. */
-static const u16 pal_bg[16] = {
-    RGB3_3_3_TO_VDPCOLOR(0,0,1),
-    RGB3_3_3_TO_VDPCOLOR(0,0,2), RGB3_3_3_TO_VDPCOLOR(0,1,3),
-    RGB3_3_3_TO_VDPCOLOR(0,2,3), RGB3_3_3_TO_VDPCOLOR(1,2,3),
-    RGB3_3_3_TO_VDPCOLOR(5,5,5), RGB3_3_3_TO_VDPCOLOR(2,2,3),
-    RGB3_3_3_TO_VDPCOLOR(0,0,0), RGB3_3_3_TO_VDPCOLOR(7,5,1),
-    RGB3_3_3_TO_VDPCOLOR(0,1,2), RGB3_3_3_TO_VDPCOLOR(1,1,2),
-    RGB3_3_3_TO_VDPCOLOR(0,0,1), RGB3_3_3_TO_VDPCOLOR(0,0,1),
-    RGB3_3_3_TO_VDPCOLOR(0,0,2), RGB3_3_3_TO_VDPCOLOR(0,6,6),
-    RGB3_3_3_TO_VDPCOLOR(7,7,7)
-};
+/* PAL0 is band_pal in backdrop.h: 5 line light, 6 line dim, 7 gold,
+ * 8 text outline, 14 cyan accent, 15 text, the rest is the picture. */
+#define GOLD 7
 
 /* Red X collision marker, 16x16 sprite, PAL1 reds. Tiles in
  * sprite order: top-left, bottom-left, top-right, bottom-right. */
@@ -943,7 +952,7 @@ static void init_floor_tiles(void)
     {
         /* Gold every second pixel along the rope, white every third
          * beside it. */
-        if (!(r & 1)) { PX(3, r, 8); k++; PX(r, r, 8); k++; PX(r, 3, 8); k -= 2; }
+        if (!(r & 1)) { PX(3, r, GOLD); k++; PX(r, r, GOLD); k++; PX(r, 3, GOLD); k -= 2; }
         if (!(r % 3)) { PX(4, r, 15); k++; PX(r+1, r, 15); k++; PX(r, 4, 15); k -= 2; }
     }
     #undef PX
@@ -992,8 +1001,9 @@ static NO_INLINE floor_mark *spill_mark(floor_mark *m, s16 cell, s16 at,
     return m;
 }
 
-/* n marks along a line, 16.16 screen steps. Kept small and signed: the
+/* n marks along a line, 16.16 screen steps, none over the lake. Kept small and signed: the
  * 68000 has registers for exactly this and indexes by a signed word. */
+#define PIER_Y (160 - LINE_Y0*8)        /* where the picture's floor starts */
 static NO_INLINE floor_mark *put_marks(floor_mark *m, s32 sx, s32 sy, s32 ix,
                                        s32 iy, s16 n, const u16 *table)
 {
@@ -1002,7 +1012,7 @@ static NO_INLINE floor_mark *put_marks(floor_mark *m, s32 sx, s32 sy, s32 ix,
     {
         s16 px = sx >> 16, py = sy >> 16, cell, at;
         u16 attr;
-        if ((u16)px >= 320 || (u16)py >= LINE_ROWS*8) continue;
+        if ((u16)px >= 320 || (u16)(py - PIER_Y) >= LINE_ROWS*8 - PIER_Y) continue;
         cell = ((py & 0xF8) << 3) + ((u16)px >> 3);
         at = ((py & 7) << 3) + (px & 7);
         if (used[cell] != 255) continue;
@@ -1103,10 +1113,10 @@ static void plank_face(const screen_pt corner[4])
                     if (line_tiles_used >= LINE_POOL) break;
                     idx = line_alloc(cell);
                 }
-                line_pool[idx*8 + (row & 7)] = 0x88888888;
+                line_pool[idx*8 + (row & 7)] = GOLD * 0x11111111;
                 x += 8;
             }
-            else line_pixel(x++, row, 8);
+            else line_pixel(x++, row, GOLD);
         }
     }
 }
@@ -1149,7 +1159,7 @@ static bool draw_prop(u16 part)
                 segment(face[0], face[3], 5, 1);
                 if (broken)
                     for (s16 x = left+6; x < right; x += 12)
-                        segment(project(x,h,inner), project(x-2,h-9,inner), 8, 1);
+                        segment(project(x,h,inner), project(x-2,h-9,inner), GOLD, 1);
             }
         }
         return part < 7;
@@ -1233,11 +1243,13 @@ static void queue_lines(void)
 static void marks_off(void)
 {
     u16 side, k;
+    SYS_disableInts();
     for (side = 0; side < 2; side++)
     {
         for (k = 0; k < mark_count[side]; k++) PATCH(VDP_BG_A, marks[side][k].cell, 0);
         mark_count[side] = 0;
     }
+    SYS_enableInts();
 }
 
 /* Swap the last build onto both maps, cell by cell. */
@@ -1248,11 +1260,12 @@ static void map_flush(void)
     u16 k;
     if (!map_pending) return;
     map_pending = FALSE;
+    SYS_disableInts();
     for (cell = line_cells[line_side ^ 1], k = line_tiles_shown; k; k--, cell++)
         if (line_cell[*cell] == 255)
             PATCH(VDP_BG_B, *cell, TILE_ATTR_FULL(PAL0, FALSE, FALSE, FALSE,
-                BACKDROP_TILE + backdrop_map[((*cell >> 6) + LINE_Y0) * 40 +
-                                             (*cell & 63)]));
+                BACKDROP_VRAM(backdrop_map[((*cell >> 6) + LINE_Y0) * 40 +
+                                           (*cell & 63)])));
     for (cell = line_cells[line_side], k = 0; k < line_tiles_used; k++, cell++)
         PATCH(VDP_BG_B, *cell, TILE_ATTR_FULL(PAL0, FALSE, FALSE, FALSE, LINE_TILE + k));
     line_tiles_shown = line_tiles_used;
@@ -1262,11 +1275,25 @@ static void map_flush(void)
             PATCH(VDP_BG_A, m->cell, 0);
     for (m = marks[line_side], k = mark_count[line_side]; k; k--, m++)
         PATCH(VDP_BG_A, m->cell, m->attr);
+    SYS_enableInts();
+}
+
+/* The sun's edge, as in classic Elite: both ends of every line get the
+ * same random extra length. Another ready-made set of the edge tiles
+ * every second frame, never the same twice in a row. */
+static void sun_edge(void)
+{
+    static u8 tick, look;
+    if (++tick & 1) return;
+    look = (look + 1 + (random() & 3)) % SUN_FRAMES;
+    DMA_queueDma(DMA_VRAM, (void *)(sun_frames + look * SUN_TILE_COUNT * 8),
+                 BACKDROP_VRAM(SUN_FIRST) * 32, SUN_TILE_COUNT * 16, 2);
 }
 
 /* End of a frame: the queued DMA, then the map cells that go with it. */
 static void next_frame(void)
 {
+    sun_edge();
     SYS_doVBlankProcess();
     map_flush();
 }
@@ -1461,7 +1488,19 @@ static bool update_lines(bool may_hide)
 /* ------------------------------------------------------------------ */
 
 static volatile u16 vint_count;
-static void vint_cb(void) { vint_count++; }
+#define BAND_LINE 55    /* first HInt; band_hint sets the later ones */
+/* Back to the palette and interrupt line of the top band. */
+static void vint_cb(void)
+{
+    const u32 *c = (const u32 *)band_pal[0];
+    vint_count++;
+#ifndef SB_PROF
+    *(vu16 *)VDP_CTRL_PORT = 0x8A00 | BAND_LINE;
+#endif
+    *(vu16 *)VDP_CTRL_PORT = 0x8F02;
+    *(vu32 *)VDP_CTRL_PORT = 0xC0000000;
+    for (u16 i = 8; i; i--) *(vu32 *)VDP_DATA_PORT = *c++;
+}
 
 static void draw_fighter(u16 sel_joint, bool ring_on);
 static void count_scanlines(void);
@@ -1514,7 +1553,8 @@ __attribute__((used, externally_visible)) u32 spec_sp, spec_main_sp;
 /* spec_resume: from the game loop, save its registers and SR under the
  * return address (an exception frame) and continue the background run.
  * spec_yield: from the run, the same frame the other way round.
- * spec_hint: HInt, leaves the run at SPEC_LINE unless spec_hold.
+ * spec_hint: HInt, leaves the run at SPEC_LINE unless spec_hold. Higher
+ * up the screen it is one of the lines where the picture changes band.
  * Interrupts stay masked while the stack pointer changes hands; rte
  * restores each side's own SR. */
 __asm__(
@@ -1541,6 +1581,10 @@ __asm__(
     "  rte\n"
     ".globl spec_hint\n"
     "spec_hint:\n"
+#ifndef SB_PROF
+    "  cmp.b #200,0xC00008\n"
+    "  bcs.s band_hint\n"
+#endif
     "  tst.b spec_running\n"
     "  beq.s 1f\n"
     "  tst.b spec_hold\n"
@@ -1556,7 +1600,49 @@ __asm__(
     "  movem.l %d0-%d7/%a0-%a6,-(%sp)\n"
     "  bra.s spec_out\n"
     "2: move.w (%sp)+,%d0\n"
-    "1: rte\n");
+    "1: rte\n"
+/* HInts at lines 55, 111 and 151 load entries 0-4 and 9-11 of the next
+ * band's palette 0. The counter written here takes effect one HInt later:
+ * 56 lines, then 40, then 66 to SPEC_LINE. A colour written while a line
+ * is drawn shows as a dot, and one HBlank takes four, so it needs two. */
+    "band_hint:\n"
+    "  movem.l %d0-%d6/%a0-%a2,-(%sp)\n"
+    "  lea 0xC00004,%a1\n"
+    "  lea 0xC00000,%a2\n"
+    "  lea band_pal+32,%a0\n"
+    "  move.w #0x8A27,%d0\n"
+    "  cmp.b #100,4(%a1)\n"
+    "  bcs.s 3f\n"
+    "  lea 32(%a0),%a0\n"
+    "  move.w #0x8A41,%d0\n"
+    "  cmp.b #144,4(%a1)\n"
+    "  bcs.s 3f\n"
+    "  lea 32(%a0),%a0\n"
+    "3: move.w %d0,(%a1)\n"
+    "  move.w #0x8F02,(%a1)\n"
+    "  movem.l (%a0),%d0-%d1\n"
+    "  move.w 8(%a0),%d2\n"
+    "  move.w 18(%a0),%d3\n"
+    "  move.l 20(%a0),%d4\n"
+    "  move.l #0xC0000000,%d5\n"
+    "  move.l #0xC0120000,%d6\n"
+    "4: btst #2,1(%a1)\n"
+    "  bne.s 4b\n"
+    "5: btst #2,1(%a1)\n"
+    "  beq.s 5b\n"
+    "  move.l %d5,(%a1)\n"
+    "  move.l %d0,(%a2)\n"
+    "  move.l %d1,(%a2)\n"
+    "6: btst #2,1(%a1)\n"
+    "  bne.s 6b\n"
+    "7: btst #2,1(%a1)\n"
+    "  beq.s 7b\n"
+    "  move.w %d2,(%a2)\n"
+    "  move.l %d6,(%a1)\n"
+    "  move.w %d3,(%a2)\n"
+    "  move.l %d4,(%a2)\n"
+    "  movem.l (%sp)+,%d0-%d6/%a0-%a2\n"
+    "  rte\n");
 extern void spec_resume(void);
 extern void spec_yield(void);
 extern void spec_hint(void);
@@ -1979,7 +2065,6 @@ static void run_benchmarks(void)
     bench_motion = motion;
     /* Every motor running: a held pose costs next to nothing. */
     sb_body_set_all_joint_states(&scratch.backup, SB_CONTRACT);
-    SYS_setVIntCallback(vint_cb);
     next_frame();
     /* Physics over 60 frames for 1/s resolution, one articulated warrior. */
     bench_steps = bench_run(bench_physics, 60);
@@ -2294,7 +2379,7 @@ static u16 build_sat(VDPSprite *spr, u16 sel_joint, bool ring_on)
         sp->y = shadow_y - (big ? 8 : 4) + 0x80;
         sp->size_link = (big ? SPRITE_SIZE(4, 2) : SPRITE_SIZE(2, 1)) << 8;
         sp->attribut = TILE_ATTR_FULL(PAL0, FALSE, FALSE, FALSE,
-            BACKDROP_TILE + (big ? SHADOW32_TILE : SHADOW16_TILE));
+            SHADOW_TILE + (big ? 0 : SHADOW16_TILE - SHADOW32_TILE));
         sp->x = shadow_x - (big ? 16 : 8) + 0x80;
     }
 
@@ -3026,7 +3111,7 @@ static void draw_hud(u16 sel_joint, u16 turn)
             for (q = 0; q < 4; q++)
                 VDP_setTileMapXY(BG_A,
                     TILE_ATTR_FULL(PAL3, TRUE, FALSE, FALSE,
-                        BACKDROP_TILE + logo_letter_tiles[i][q]),
+                        BACKDROP_VRAM(logo_letter_tiles[i][q])),
                     8 + i * 3 + (q & 1), q >> 1);
         VDP_drawTextFill("", 1, 3, 38);
         VDP_drawTextFill("", 1, 4, 38);
@@ -3085,6 +3170,25 @@ static void show_attract(u16 tick)
     }
 }
 
+/* Dark outline (entry 8 of every palette) round the SGDK font, so text
+ * reads over the picture. */
+static void outline_font(void)
+{
+    u32 *ink = line_pool, *out = line_pool + FONT_LEN * 8;
+    u16 i;
+    *(vu32 *)VDP_CTRL_PORT = VDP_READ_VRAM_ADDR(TILE_FONT);
+    for (i = 0; i < FONT_LEN * 8; i++) ink[i] = *(vu32 *)VDP_DATA_PORT;
+    for (i = 0; i < FONT_LEN * 8; i++)
+    {
+        u32 m = ink[i], near;
+        if (i & 7) m |= ink[i - 1];
+        if ((i & 7) < 7) m |= ink[i + 1];
+        near = m | m << 4 | m >> 4;
+        out[i & 7] = ink[i] | (~ink[i] & near & 0x88888888);
+        if ((i & 7) == 7) VDP_loadTileData(out, TILE_FONT_INDEX + (i >> 3), 1, CPU);
+    }
+}
+
 int main(bool hardReset)
 {
     u16 sel = SB_J_R_ELBOW;
@@ -3119,21 +3223,20 @@ int main(bool hardReset)
 
 #ifdef SB_PROF
     prof_start();
-#elif !defined(SB_NO_SPEC)
-    SYS_setHIntCallback(spec_hint);
-    VDP_setHIntCounter(SPEC_LINE - 1);
-    VDP_setHInterrupt(TRUE);
 #endif
 #ifndef SB_NO_SPEC
     sb_boxes_guard = spec_guard;
 #endif
-    PAL_setPalette(PAL0, pal_bg, DMA);
+    PAL_setPalette(PAL0, band_pal[0], DMA);
     PAL_setPalette(PAL1, pal_red, DMA);
     PAL_setPalette(PAL2, pal_limb, DMA);
     PAL_setPalette(PAL3, pal_gold, DMA);
     VDP_loadTileData(sphere_tiles_all, BALL_TILE, SPHERE_TILE_COUNT, DMA);
-    VDP_loadTileData(backdrop_tiles, BACKDROP_TILE,
-                     BACKDROP_TILE_COUNT, DMA);
+    VDP_loadTileData(backdrop_tiles, BACKDROP_TILE, BACKDROP_LOW, DMA);
+    VDP_loadTileData(backdrop_tiles + BACKDROP_LOW * 8, WINDOW_TILE,
+                     SHADOW32_TILE - BACKDROP_LOW, DMA);
+    VDP_loadTileData(backdrop_tiles + SHADOW32_TILE * 8, SHADOW_TILE,
+                     BACKDROP_TILE_COUNT - SHADOW32_TILE, DMA);
     VDP_loadTileData(marker_tiles, MARKER_TILE, MARKER_TILE_COUNT, DMA);
     /* V13 backdrop: gradient sky, checker arena floor, dojo ring,
      * HUD panel, all static BG_B. Line tiles composite over it. */
@@ -3143,10 +3246,16 @@ int main(bool hardReset)
             for (bx = 0; bx < 40; bx++)
                 VDP_setTileMapXY(BG_B,
                     TILE_ATTR_FULL(PAL0, FALSE, FALSE, FALSE,
-                        BACKDROP_TILE + backdrop_map[by * 40 + bx]),
+                        BACKDROP_VRAM(backdrop_map[by * 40 + bx])),
                     bx, by);
     }
     init_floor_tiles();
+    outline_font();
+#ifndef SB_PROF
+    SYS_setHIntCallback(spec_hint);
+    VDP_setHInterrupt(TRUE);
+#endif
+    SYS_setVIntCallback(vint_cb);
     memset(line_cell, 255, sizeof(line_cell));
     init_dia_tables();
 
