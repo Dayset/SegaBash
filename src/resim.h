@@ -5,6 +5,13 @@
 #include "target.h"
 #include "replay.h"
 
+/* One step of everything. main.c adds the CPU fighter. */
+#ifndef RESIM_STEP
+#define RESIM_STEP(body, motion, ball, mass10) do { \
+        sb_boxes_step(body, motion); \
+        if (target_step(ball, body, mass10)) (motion)->events |= SB_BLOCK; \
+    } while (0)
+#endif
 /* Exact replay by re-simulation. The cached movie keeps only 129
  * keys, so a 515-step run decimates to keys every 8 steps and
  * linear interpolation between them cuts limb range: in Slow the
@@ -68,9 +75,7 @@ static void resim_sample(sb_resim *r, sb_body *body, sb_box_motion *motion,
             resim_apply_segment(r, body);
         r->prev = r->cur;
         r->ball_prev = r->ball_cur;
-        sb_boxes_step(body, motion);
-        if (target_step(ball, body, mass10))
-            motion->events |= SB_BLOCK;
+        RESIM_STEP(body, motion, ball, mass10);
         replay_capture(&r->cur, body);
         target_capture(&r->ball_cur, ball);
         ++r->done;
