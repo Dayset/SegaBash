@@ -1423,13 +1423,17 @@ static void map_flush(void)
 
 /* The sun's edge, as in classic Elite: both ends of every line get the
  * same random extra length. Another ready-made set of the edge tiles
- * every second frame, never the same twice in a row. */
-static void sun_edge(void)
+ * every second frame, never the same twice in a row. The game loop queues
+ * them; while it calculates for longer, the VBlank handler sends them, so
+ * the sun never stands still. */
+static u16 sun_at;
+static void sun_edge(TransferMethod how)
 {
-    static u8 tick, look;
-    if (++tick & 1) return;
+    static u8 look;
+    if ((u16)((u16)vtimer - sun_at) < 2) return;
+    sun_at = vtimer;
     look = (look + 1 + (random() & 3)) % SUN_FRAMES;
-    DMA_queueDma(DMA_VRAM, (void *)(sun_frames + look * SUN_TILE_COUNT * 8),
+    DMA_transfer(how, DMA_VRAM, (void *)(sun_frames + look * SUN_TILE_COUNT * 8),
                  BACKDROP_VRAM(SUN_FIRST) * 32, SUN_TILE_COUNT * 16, 2);
 }
 
@@ -1527,7 +1531,7 @@ static void update_music(void)
 /* End of a frame: the queued DMA, then the map cells that go with it. */
 static void next_frame(void)
 {
-    sun_edge();
+    sun_edge(DMA_QUEUE);
     scenery_scroll();
     SYS_doVBlankProcess();
     map_flush();
@@ -1737,6 +1741,7 @@ static void vint_cb(void)
     *(vu16 *)VDP_CTRL_PORT = 0x8F02;
     *(vu32 *)VDP_CTRL_PORT = 0xC0000000;
     for (u16 i = 8; i; i--) *(vu32 *)VDP_DATA_PORT = *c++;
+    if ((u16)((u16)vtimer - sun_at) > 3) sun_edge(DMA);
 }
 
 static void draw_fighter(u16 sel_joint, bool ring_on);
@@ -4634,6 +4639,7 @@ int main(bool hardReset)
 #endif
             }
             prof_mark(PH_IN, &t_mark);
+            if (FIGHT) play_phase++;     /* 30 pictures a second, a whole step each */
             display_turn(play_phase++, sel);
             if (play_phase % TURN_SAMPLES_PER_STEP == 0)
             {
@@ -4801,7 +4807,17 @@ int main(bool hardReset)
             /* The floor rebuild gets what is left of this frame and carries
              * on next frame; the screen keeps the last whole floor meanwhile. */
             lines_deadline = frame_end - 16;
-            if (FIGHT) bot_job(frame_end - 14);
+            if (FIGHT)
+            {
+                /* Two frames for everything that moves in a fight: the
+                 * player, the bot's picture, and the floor ahead of every
+                 * third one. */
+                static u16 floor_last;
+                if (bot_stale() || lj.active) lines_deadline += 262 - 8;
+                if ((u16)(bot_pictures - floor_last) >= 3 && lines_job_run())
+                    floor_last = bot_pictures;
+                bot_job(lines_deadline + 2);
+            }
             lines_job_run();
             lines_deadline = 0;
             prof_mark(PH_LN, &t_mark);
