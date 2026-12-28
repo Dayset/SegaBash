@@ -105,9 +105,10 @@ def tile_budget():
     lines = definition(MAIN, "LINE_POOL")
     backdrop = definition((SRC / "backdrop.h").read_text(), "BACKDROP_TILE_COUNT")
     marker = definition(MAIN, "MARKER_TILE_COUNT")
-    end = 16 + total + lines + backdrop + marker
+    floor = definition(MAIN, "FLOOR_TILE_COUNT")
+    end = 16 + total + lines + floor + backdrop + marker
     font = 0xC000 // 32 - 96
-    print(f"{total} sprite tiles including {bones} capsule tiles, {lines} dynamic, "
+    print(f"{total} sprite tiles including {bones} capsule tiles, {lines} dynamic, {floor} floor and rope, "
           f"{backdrop} backdrop, {marker} marker. {font - end} tiles free before font.")
     if end > font:
         raise SystemExit("Artwork overlaps the SGDK font")

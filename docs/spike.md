@@ -1667,3 +1667,24 @@ Reported: moving an elbow, shoulder or knee made the whole fighter fly, as if we
 - Measured by sweeping every joint, both directions, five settle times, 90 steps each from the held stance (180 runs, "fall" = head under 1.0): v17 start 83 falls, now 47. Arms 25 to 11, knees 17 to 11. Leg extend (knee, ankle, hip), glute contract and shoulder extend still often topple: a straight held knee chatters at its limit, and the point-foot body has no ankle torque. A balance assist (torso column eased toward the support centre) was tried and did not help reliably. Next: a stance controller or a mass table closer to a human.
 - Pelvis 50 to 25, butt balls 40 to 20, lumbar-pelvis fill 45 to 28, the two neck balls 16 to 8.
 - Title menu item FREE CAM: no forced orbit; Left/Right turn, Mode/Z cycle angles (including top view), X zoom out, Y zoom in (0.4x to 1.3x).
+
+## Floor from ready-made tiles, 2026-12-28
+
+While the camera turned (and in replay) the floor, net and rope layer did not
+update at all in Rope Hit, High Jump, Advance and Soccer: its longest step no
+longer fitted in what was left of a frame, so it never started. Measured in
+BlastEm 0.6.3 and Genesis Plus GX 1.7.4 with `tools/bench.sh`.
+
+- Floor marks are BG_A map words that point at 44 tiles, one for every place
+  a mark can have inside a cell (flips give the rest). No pixels are drawn
+  and no tile data is sent. The CPU patches the map right after the VBlank
+  DMA: 112 cells take 18 lines.
+- The rope is a chain of 8x8 sprites at the end of the sprite list. It
+  follows the ball every frame and is what a full row drops first.
+- Props are drawn in pieces of at most 32 dots or one shape, each step with
+  its own measured cost, and a step that never fits runs after 8 frames.
+- `u16` array indexes cost a zero extension per access on the 68000. Signed
+  indexes and tables per ball diameter took 11 lines off the warrior.
+- The goal line and distance line are formatted only when they change.
+- Background turn slices were skipped when a loop ended before line 0,
+  because the V counter still read 0xE5-0xFF. Now timed by the line clock.

@@ -16,8 +16,11 @@
  * sequence menu. The title demo never records player commands. */
 #define BALL_TILE   TILE_USER_INDEX
 #define LINE_TILE   (BALL_TILE + SPHERE_TILE_COUNT)
-#define LINE_POOL   192
-#define BACKDROP_TILE (LINE_TILE + LINE_POOL)
+#define LINE_POOL   145
+#define FLOOR_TILE  (LINE_TILE + LINE_POOL)
+#define ROPE_TILE   (FLOOR_TILE + 44)   /* steep, diagonal, flat */
+#define FLOOR_TILE_COUNT 47
+#define BACKDROP_TILE (FLOOR_TILE + FLOOR_TILE_COUNT)
 #define MARKER_TILE (BACKDROP_TILE + BACKDROP_TILE_COUNT)
 #define MARKER_TILE_COUNT 4
 /* tools/check_sizes.py checks the generated layout against the font. */
@@ -238,6 +241,9 @@ static u32 prof_now(void)
     return vt * 262 + (v >= 224 ? v - 224 : v + 38);
 }
 
+#ifdef SB_SCRIPT
+static u32 script_phase[PH_N];
+#endif
 static void prof_mark(u16 phase, u32 *t)
 {
     u32 now = prof_now();
@@ -245,6 +251,9 @@ static void prof_mark(u16 phase, u32 *t)
     /* A VInt held off by a VRAM write can make one sample a frame
      * off; drop those (no phase here runs 15 frames). */
     if (d < 4000 && d > prof_max[phase]) prof_max[phase] = d;
+#ifdef SB_SCRIPT
+    script_phase[phase] += d;
+#endif
     *t = now;
 }
 
@@ -397,15 +406,29 @@ static const struct { u16 yaw; u8 pitch; const char *name; } cam_presets[5] = {
 };
 
 /* Skeleton line layer state. Pool tiles are allocated per redraw to
- * the BG_B cells the lines touch; tilemap rows are DMAed with the
- * tile data in VBlank. Buffers are static so queued DMA sources
- * stay valid until the transfer runs. */
+ * the BG_B cells the lines touch; the tilemap cells are patched right
+ * after the tile data is DMAed in VBlank. Buffers are static so queued
+ * DMA sources stay valid until the transfer runs. */
 static u32 line_pool[LINE_POOL * 8];
 static u8 line_cell[LINE_ROWS * 64];     /* pool index, 255 empty;
                                             64 wide: index by shift */
-static u16 line_map[LINE_ROWS * 40];
-static u16 line_cell_of[LINE_POOL];      /* cell each pool tile is in */
-static u16 line_tiles_used;
+static u16 line_cells[2][LINE_POOL];     /* cell of each pool tile: the
+                                            build and the one on screen */
+static u16 line_tiles_used, line_tiles_shown;
+static u8 line_side;                     /* line_cells index of the build */
+
+/* Floor marks are BG_A map entries, not pixels: every place a mark can
+ * have inside a tile exists once in VRAM (FLOOR_TILE), so moving the
+ * floor writes one map word per mark and no tile data. */
+#define MARK_MAX 200
+typedef struct { u16 cell, attr; } floor_mark;
+static floor_mark marks[2][MARK_MAX];
+static u16 mark_count[2];
+static bool map_pending;                 /* build ready, flush in VBlank */
+#define LIST_ROW0 3
+#define LIST_END 25
+static u16 list_text[LIST_END - LIST_ROW0];  /* columns 0..15 with text */
+static bool list_changed;                /* rows redrawn over marks */
 /* Planning preview, see preview.h. Four frames cycle: live pose,
  * then forecast steps 2, 3 and 5, each held 8 VBlanks. pv_show
  * means the warrior sprite currently shows a predicted frame
@@ -444,8 +467,6 @@ static const sb_point *floor_pelvis(void)
 {
     return pv_show ? &body.points[SB_PELVIS] : &view_points[SB_PELVIS];
 }
-static u32 line_row_mask;      /* rows with line cells this build */
-static u32 line_prev_row_mask; /* rows queued last build, to clear */
 
 static void reset_body(void)
 {
@@ -620,7 +641,7 @@ static s16 ease8(s16 v, s16 to)
  * pass. */
 static void compute_proj(bool update_framing)
 {
-    u16 i;
+    s16 i;
     s16 c = yaw_sin(cam_yaw + 256);
     s16 sn = yaw_sin(cam_yaw);
     s16 y_scale = 88 - ((36 * cam_pitch) >> 4);
@@ -637,12 +658,12 @@ static void compute_proj(bool update_framing)
     s16 yz = (s16)((m16(c, d_scale) * sc) >> 14);
     s16 kx = (s16)(VIEW_CX + (m16((160 << 4) - cam_cx, sc) >> 12));
     s16 ky = (s16)(118 + (m16((196 << 4) - cam_cy, sc) >> 12));
-    sb_frame_bounds bounds = { 32767, -32768, 32767, -32768 };
-    sb_frame_bounds fighter = bounds;
+    sb_frame_bounds bounds, fighter;
+    s16 min_x = 32767, max_x = -32768, min_y = 32767, max_y = -32768;
+    const sb_point *p = view_points;
 
-    for (i = 0; i < SB_POINT_COUNT; i++)
+    for (i = 0; i < SB_POINT_COUNT; i++, p++)
     {
-        const sb_point *p = &view_points[i];
         s16 x8 = fx8(p->x), y8 = fx8(p->y), z8 = fx8(p->z);
         s16 sx, sy;
         sx = (s16)((m16(x8, ax) + m16(z8, az)) >> 16) + kx;
@@ -650,9 +671,14 @@ static void compute_proj(bool update_framing)
         proj_x[i] = sx;
         proj_y[i] = sy;
         proj_z[i] = (s16)((m16(z8, c) - m16(x8, sn)) >> 14);
-        sb_frame_include(&bounds, sx, sy);
-        sb_frame_include(&fighter, sx, sy);
+        if (sx < min_x) min_x = sx;
+        if (sx > max_x) max_x = sx;
+        if (sy < min_y) min_y = sy;
+        if (sy > max_y) max_y = sy;
     }
+    fighter.min_x = min_x; fighter.max_x = max_x;
+    fighter.min_y = min_y; fighter.max_y = max_y;
+    bounds = fighter;
     if (!title)
     {
         s16 x = ball_view.xyz[0], y = ball_view.xyz[1], z = ball_view.xyz[2];
@@ -784,17 +810,14 @@ static u16 line_alloc(u16 cell)
     const u32 *bg;
     u16 k;
     line_cell[cell] = (u8)idx;
-    line_cell_of[idx] = cell;
-    line_map[row * 40 + (cell & 63)] =
-        TILE_ATTR_FULL(PAL0, FALSE, FALSE, FALSE, LINE_TILE + idx);
-    line_row_mask |= (u32)1 << row;
+    line_cells[line_side][idx] = cell;
     /* V13: line tile starts as a copy of the backdrop tile under
      * it, dots draw over, so the backdrop has no square holes
      * where skeleton lines pass. 32 byte copy per allocated
      * cell, line build rate measured in spike.md. */
     bg = &backdrop_tiles[backdrop_map[(row + LINE_Y0) * 40 +
                                        (cell & 63)] * 8];
-    for (k = 0; k < 8; k++) t[k] = bg[k];
+    for (k = 8; k; k--) *t++ = *bg++;
     return idx;
 }
 
@@ -826,50 +849,174 @@ static screen_pt project(s16 x, s16 y, s16 z)
     return p;
 }
 
+/* DDA in 16.16 with configurable dot spacing. The integer part is a
+ * swap, not a shift, and divs is the 68000 32/16 divide. A long line can
+ * stop after a number of dots and go on in the next call, so one line is
+ * never more than a slice of a frame. */
+static struct { s32 x, y, ix, iy; s16 left; u8 color; } pen = { 0, 0, 0, 0, 0, 0 };
+static void pen_run(s16 dots)
+{
+    s32 x = pen.x, y = pen.y, ix = pen.ix, iy = pen.iy;
+    s16 last = -1, n = pen.left;
+    u8 color = pen.color, hi = color << 4, *tile = NULL;
+    if (dots > n) dots = n;
+    pen.left = n - dots;
+    for (; dots > 0; dots--, x += ix, y += iy)
+    {
+        /* The tile is looked up only when the line enters it. */
+        s16 px = x >> 16, py = y >> 16, cell;
+        u8 *b;
+        if ((u16)px >= 320 || (u16)py >= LINE_ROWS * 8) continue;
+        cell = ((py & 0xF8) << 3) + ((u16)px >> 3);
+        if (cell != last)
+        {
+            u16 idx = line_cell[cell];
+            if (idx == 255)
+            {
+                if (line_tiles_used >= LINE_POOL) { pen.left = 0; return; }
+                idx = line_alloc(cell);
+            }
+            tile = (u8 *)line_pool + (idx << 5);
+            last = cell;
+        }
+        b = tile + (s16)(((py & 7) << 2) + ((px & 7) >> 1));
+        *b = (px & 1) ? (*b & 0xF0) | color : (*b & 0x0F) | hi;
+    }
+    pen.x = x; pen.y = y;
+}
+
+static u32 lines_deadline;
+#define PEN_SLICE 32
 static void stroke(s16 x0, s16 y0, s16 x1, s16 y1, u8 color, u16 spacing)
 {
-    /* DDA in 16.16 with configurable dot spacing. The integer part is a
-     * swap, not a shift. divs is the 68000 32/16 divide (v9 called
-     * __divsi3 twice per segment), cells are 64 wide so the index is
-     * shifts (v9 multiplied by 40 per dot), and a pixel is one byte
-     * read-modify-write. */
     s16 dx = x1 - x0;
     s16 dy = y1 - y0;
     s16 adx = dx >= 0 ? dx : -dx;
     s16 ady = dy >= 0 ? dy : -dy;
     s16 steps = (adx > ady ? adx : ady) / spacing;
-    s32 x, y, ix, iy;
+    if (pen.left) pen_run(pen.left);
     if (steps < 1) steps = 1;
-    ix = (s32)divs((s32)dx * 256, steps) * 256;
-    iy = (s32)divs((s32)dy * 256, steps) * 256;
-    x = (s32)x0 * 65536 + 0x8000;
-    y = (s32)(y0 - LINE_Y0 * 8) * 65536 + 0x8000;
-    do
-    {
-        u16 px = (u16)(x >> 16), py = (u16)(y >> 16);
-        x += ix;
-        y += iy;
-        line_pixel(px, py, color);
-    } while (steps-- > 0);
+    pen.ix = (s32)divs((s32)dx * 256, steps) * 256;
+    pen.iy = (s32)divs((s32)dy * 256, steps) * 256;
+    pen.x = (s32)x0 * 65536 + 0x8000;
+    pen.y = (s32)(y0 - LINE_Y0 * 8) * 65536 + 0x8000;
+    pen.left = steps + 1;
+    pen.color = color;
+    pen_run(lines_deadline ? PEN_SLICE : steps + 1);
 }
 
 /* Empty the cells the previous build used (cost follows line length,
- * not screen size; v9 cleared both whole tables per build). */
+ * not screen size; v9 cleared both whole tables per build). The screen
+ * keeps them until map_flush. */
 static void clear_lines(void)
 {
     u16 k;
+    line_side ^= 1;
     for (k = 0; k < line_tiles_used; k++)
-    {
-        u16 cell = line_cell_of[k];
-        u16 row = cell >> 6;
-        line_cell[cell] = 255;
-        /* Restore the backdrop tile, not empty (v13). */
-        line_map[row * 40 + (cell & 63)] =
-            TILE_ATTR_FULL(PAL0, FALSE, FALSE, FALSE, BACKDROP_TILE +
-                backdrop_map[(row + LINE_Y0) * 40 + (cell & 63)]);
-    }
+        line_cell[line_cells[line_side ^ 1][k]] = 255;
     line_tiles_used = 0;
-    line_row_mask = 0;
+    mark_count[line_side] = 0;
+}
+
+/* Floor mark tiles: 16 crosses, 4 + 4 single pixels where a cross spills
+ * over the left/top edge, 16 half-metre ticks and 4 tick spills. Flips
+ * give the other three quadrants. */
+static void init_floor_tiles(void)
+{
+    u16 r, c, k = 0;
+    #define PX(x, y, color) \
+        if ((u16)(x) < 8 && (u16)(y) < 8) \
+            line_pool[k * 8 + (y)] |= (u32)(color) << (28 - 4 * (x))
+    memset(line_pool, 0, sizeof line_pool);
+    for (r = 0; r < 4; r++)
+        for (c = 0; c < 4; c++, k++)
+        {
+            PX(c, r, 14); PX(c-1, r, 14); PX(c+1, r, 14);
+            PX(c, r-1, 14); PX(c, r+1, 14);
+        }
+    for (r = 0; r < 4; r++, k++) PX(7, r, 14);
+    for (c = 0; c < 4; c++, k++) PX(c, 7, 14);
+    for (r = 0; r < 4; r++)
+        for (c = 1; c < 5; c++, k++) { PX(c, r, 5); PX(c-1, r, 5); }
+    for (r = 0; r < 4; r++, k++) PX(7, r, 5);
+    for (r = 0; r < 8; r++)
+    {
+        /* Gold every second pixel along the rope, white every third
+         * beside it. */
+        if (!(r & 1)) { PX(3, r, 8); k++; PX(r, r, 8); k++; PX(r, 3, 8); k -= 2; }
+        if (!(r % 3)) { PX(4, r, 15); k++; PX(r+1, r, 15); k++; PX(r, 4, 15); k -= 2; }
+    }
+    #undef PX
+    VDP_loadTileData(line_pool, FLOOR_TILE, FLOOR_TILE_COUNT, DMA);
+}
+
+/* Tile and flips of a mark at pixel (x, y) of its cell, from FLOOR_TILE.
+ * Index y << 3 | x; a tick at x 0 is only its right pixel. SPILL marks
+ * the ones that reach into the next cell. */
+#define SPILL TILE_ATTR_PRIORITY_MASK
+#define FLIP(x, y) (((x) > 3 ? TILE_ATTR_HFLIP_MASK : 0) | ((y) > 3 ? TILE_ATTR_VFLIP_MASK : 0))
+#define FOLD(v) ((v) > 3 ? 7 - (v) : (v))
+#define CROSS(x, y) (FOLD(y) * 4 + FOLD(x)) | FLIP(x, y) | (FOLD(x) && FOLD(y) ? 0 : SPILL)
+#define TICK(x, y) (!(x) ? 40 + FOLD(y) : 24 + FOLD(y) * 4 + ((x) > 4 ? 7 - (x) : (x) - 1)) | \
+    FLIP(!(x) || (x) > 4 ? 7 : 0, y) | ((x) ? 0 : SPILL)
+#define ROW8(M, y) M(0,y), M(1,y), M(2,y), M(3,y), M(4,y), M(5,y), M(6,y), M(7,y)
+#define CELL64(M) ROW8(M,0), ROW8(M,1), ROW8(M,2), ROW8(M,3), ROW8(M,4), ROW8(M,5), ROW8(M,6), ROW8(M,7)
+static const u16 tick_attr[64] = { CELL64(TICK) }, cross_attr[64] = { CELL64(CROSS) };
+
+/* A cell already used by a prop or by list text keeps it. */
+static bool cell_free(s16 cell)
+{
+    s16 col = cell & 63;
+    return line_cell[cell] == 255 &&
+           (col >= 16 || !(list_text[(s16)(cell >> 6)] & (1 << col)));
+}
+
+/* The one or two pixels a mark has in the next cells. */
+static NO_INLINE floor_mark *spill_mark(floor_mark *m, s16 cell, s16 at,
+                                        const u16 *table)
+{
+    s16 c = at & 7, r = at >> 3, to;
+    u16 v = r > 3 ? TILE_ATTR_VFLIP_MASK : 0, h = c > 3 ? TILE_ATTR_HFLIP_MASK : 0;
+    to = c ? cell + 1 : cell - 1;
+    if ((!c || (c == 7 && table == cross_attr)) && cell_free(to))
+    {
+        m->cell = to;
+        m++->attr = FLOOR_TILE + (table == cross_attr ? 16 : 40) + (FOLD(r) | v | h);
+    }
+    to = r ? cell + 64 : cell - 64;
+    if ((!r || r == 7) && table == cross_attr && cell_free(to))
+    {
+        m->cell = to;
+        m++->attr = FLOOR_TILE + 20 + (FOLD(c) | v | h);
+    }
+    return m;
+}
+
+/* n marks along a line, 16.16 screen steps. Kept small and signed: the
+ * 68000 has registers for exactly this and indexes by a signed word. */
+static NO_INLINE floor_mark *put_marks(floor_mark *m, s32 sx, s32 sy, s32 ix,
+                                       s32 iy, s16 n, const u16 *table)
+{
+    const u8 *used = line_cell;
+    for (; n; n--, sx += ix, sy += iy)
+    {
+        s16 px = sx >> 16, py = sy >> 16, cell, at;
+        u16 attr;
+        if ((u16)px >= 320 || (u16)py >= LINE_ROWS*8) continue;
+        cell = ((py & 0xF8) << 3) + ((u16)px >> 3);
+        at = ((py & 7) << 3) + (px & 7);
+        if (used[cell] != 255) continue;
+        attr = table[at];
+        if (attr & SPILL)
+        {
+            attr ^= SPILL;
+            m = spill_mark(m, cell, at, table);
+        }
+        if ((cell & 63) < 16 && !cell_free(cell)) continue;
+        m->cell = cell;
+        m++->attr = attr + FLOOR_TILE;
+    }
+    return m;
 }
 
 /* Marks stay on world coordinates as the fighter moves. Crosses at
@@ -880,66 +1027,28 @@ static void clear_lines(void)
  * While the camera moves only the metre crosses are drawn. */
 static void build_floor_row(const floor_grid *g, s16 cx, s16 z, bool moving)
 {
-    s16 x;
-    s32 sx = m16(2*cx-6, g->xx) + m16(z, g->zx);
-    s32 sy = m16(2*cx-6, g->xy) + m16(z, g->zy);
-    for (x = 2*cx-6; x <= 2*cx+6; x++, sx += g->xx, sy += g->xy)
+    /* 16.16 steps, so the integer part is a swap. */
+    s32 ix = (s32)g->xx << 7, iy = (s32)g->xy << 7;
+    s32 sx = ((m16(2*cx-6, g->xx) + m16(z, g->zx)) << 7) + ((s32)g->x << 16);
+    s32 sy = ((m16(2*cx-6, g->xy) + m16(z, g->zy)) << 7) +
+             ((s32)(g->y - LINE_Y0*8) << 16);
+    floor_mark *m = &marks[line_side][mark_count[line_side]];
+    if (mark_count[line_side] > MARK_MAX - 33 || (moving && (z & 1))) return;
+    if (z & 1) m = put_marks(m, sx, sy, 2*ix, 2*iy, 7, tick_attr);
+    else
     {
-        s16 px = g->x + (sx >> 9), py = g->y + (sy >> 9);
-        bool major = !((x | z) & 1);
-        u8 color = (!x && !z) ? 8 : major ? 14 : 5;
-        if (moving && !major) continue;
-        if ((x & z & 1) || px < 1 || px >= 319 || py < LINE_Y0*8+1 ||
-            py >= (LINE_Y0+LINE_ROWS)*8-1) continue;
-        py -= LINE_Y0*8;
-        if ((px & 7) >= 1 && (px & 7) <= 6 && (py & 7) >= 1 && (py & 7) <= 6)
+        if (!moving) m = put_marks(m, sx + ix, sy + iy, 2*ix, 2*iy, 6, tick_attr);
+        /* The origin cross takes its colour from another palette. */
+        if (!z)
         {
-            /* Whole mark inside one cell: find the tile once. */
-            u16 cell = ((py & ~7) << 3) | (px >> 3);
-            u16 idx = line_cell[cell];
-            u8 *r, hi = color << 4;
-            u16 c = px & 7;
-            if (idx == 255)
-            {
-                if (line_tiles_used >= LINE_POOL) continue;
-                idx = line_alloc(cell);
-            }
-            r = (u8 *)line_pool + (idx << 5) + ((py & 7) << 2);
-            /* Pixels c-1 and c of this row are one byte when c is odd. */
-            if (c & 1) r[c >> 1] = hi | color;
-            else
-            {
-                r[(c - 1) >> 1] = (r[(c - 1) >> 1] & 0xF0) | color;
-                r[c >> 1] = (r[c >> 1] & 0x0F) | hi;
-            }
-            if (major)
-            {
-                u8 *b = r + (c >> 1);
-                u8 *u = b - 4, *d = b + 4;      /* rows above and below */
-                if (c & 1)
-                {
-                    *u = (*u & 0xF0) | color;
-                    *d = (*d & 0xF0) | color;
-                    r[(c + 1) >> 1] = (r[(c + 1) >> 1] & 0x0F) | hi;
-                }
-                else
-                {
-                    *u = (*u & 0x0F) | hi;
-                    *d = (*d & 0x0F) | hi;
-                    *b = hi | color;
-                }
-            }
-            continue;
+            floor_mark *o = m;
+            s16 cell = ((((g->y - LINE_Y0*8) & ~7) << 3)) | (g->x >> 3);
+            m = put_marks(m, sx, sy, 2*ix, 2*iy, 7, cross_attr);
+            for (; o < m; o++) if (o->cell == cell) o->attr |= TILE_ATTR_PALETTE_MASK;
         }
-        line_pixel(px, py, color);
-        line_pixel(px-1, py, color);
-        if (major)
-        {
-            line_pixel(px, py-1, color);
-            line_pixel(px, py+1, color);
-            line_pixel(px+1, py, color);
-        }
+        else m = put_marks(m, sx, sy, 2*ix, 2*iy, 7, cross_attr);
     }
+    mark_count[line_side] = m - marks[line_side];
 }
 
 static s16 floor_cx(void) { return (fx8(floor_pelvis()->x) + 128) >> 8; }
@@ -1002,65 +1111,75 @@ static void plank_face(const screen_pt corner[4])
     }
 }
 
-static void draw_props(void)
+/* One piece of the challenge's props per call, so a rebuild can be spread
+ * over several frames. FALSE after the last piece. */
+static bool draw_prop(u16 part)
 {
-    if (mode == MODE_ROPE)
+    if (mode == MODE_PLANK)
     {
-        screen_pt pivot = project(ROPE_X, ROPE_Y+ROPE_LENGTH, 0);
-        screen_pt bob = project(ball_view.xyz[0], ball_view.xyz[1], ball_view.xyz[2]);
-        segment(pivot, bob, 8, 2);
-        ++pivot.x; ++bob.x;
-        segment(pivot, bob, 15, 3);
-    }
-    else if (mode == MODE_PLANK)
-    {
-        /* Two trestles. Split the board at its centre on a clean hit. */
-        for (s16 side = -1; side <= 1; side += 2)
+        /* Two trestles, four pieces each. Split the board at its centre
+         * on a clean hit. */
+        s16 side = part & 4 ? 1 : -1, z = side*BOARD_HALF;
+        bool broken = ball_view.result == CLEARED;
+        s16 inner = broken ? 24*side : 0;
+        s16 h = broken ? BOARD_Y-74 : BOARD_Y;
+        s16 left = BOARD_X-BOARD_DEPTH, right = BOARD_X+BOARD_DEPTH;
+        if (!(part & 2))
         {
-            s16 z = side*BOARD_HALF;
             screen_pt edge = project(BOARD_X, BOARD_Y, z);
             screen_pt base = project(BOARD_X, 0, z);
-            segment(edge, base, 6, 1);
-            ++edge.x; ++base.x;
-            segment(edge, base, 5, 1);
-            segment(project(BOARD_X-24, 0, z), project(BOARD_X+24, 0, z), 5, 1);
-            bool broken = ball_view.result == CLEARED;
-            s16 inner = broken ? 24*side : 0;
-            s16 h = broken ? BOARD_Y-74 : BOARD_Y;
-            s16 left = BOARD_X-BOARD_DEPTH, right = BOARD_X+BOARD_DEPTH;
+            if (part & 1)
+            {
+                ++edge.x; ++base.x;
+                segment(project(BOARD_X-24, 0, z), project(BOARD_X+24, 0, z), 5, 1);
+            }
+            segment(edge, base, part & 1 ? 5 : 6, 1);
+        }
+        else
+        {
             screen_pt face[4] = {
                 project(left,BOARD_Y,z), project(right,BOARD_Y,z),
                 project(right,h,inner), project(left,h,inner)
             };
-            plank_face(face);
-            segment(face[0], face[1], 15, 1);
-            segment(face[1], face[2], 5, 1);
-            segment(face[0], face[3], 5, 1);
-            if (broken)
-                for (s16 x = left+6; x < right; x += 12)
-                    segment(project(x,h,inner), project(x-2,h-9,inner), 8, 1);
+            if (!(part & 1)) plank_face(face);
+            else
+            {
+                segment(face[0], face[1], 15, 1);
+                segment(face[1], face[2], 5, 1);
+                segment(face[0], face[3], 5, 1);
+                if (broken)
+                    for (s16 x = left+6; x < right; x += 12)
+                        segment(project(x,h,inner), project(x-2,h-9,inner), 8, 1);
+            }
         }
+        return part < 7;
     }
-    else if (mode == MODE_SOCCER)
+    if (mode == MODE_SOCCER)
     {
-        for (s16 i = 0; i <= 4; i++)
+        if (part < 10)
         {
+            /* Posts and net verticals, then the cross lines. */
+            s16 i = part >> 1;
             s16 z = -NET_HALF + i*(NET_HALF/2);
             s16 h = (NET_H*i)/4;
             bool post = !i || i == 4;
-            segment(project(NET_X,0,z), project(NET_X,NET_H,z),
-                    post ? 15 : 5, post ? 1 : 4);
-            segment(project(NET_X,h,-NET_HALF), project(NET_X,h,NET_HALF),
-                    i == 4 ? 15 : i ? 5 : 14, i == 4 ? 1 : 4);
+            if (!(part & 1))
+                segment(project(NET_X,0,z), project(NET_X,NET_H,z),
+                        post ? 15 : 5, post ? 1 : 4);
+            else
+                segment(project(NET_X,h,-NET_HALF), project(NET_X,h,NET_HALF),
+                        i == 4 ? 15 : i ? 5 : 14, i == 4 ? 1 : 4);
         }
-        for (s16 side = -1; side <= 1; side += 2)
+        else
         {
-            s16 z = side*NET_HALF;
+            s16 z = part & 1 ? NET_HALF : -NET_HALF;
             screen_pt back = project(NET_X+50, 0, z);
-            segment(project(NET_X,0,z), back, 5, 1);
-            segment(project(NET_X,NET_H,z), back, 5, 2);
+            if (part < 12) segment(project(NET_X,0,z), back, 5, 1);
+            else segment(project(NET_X,NET_H,z), back, 5, 2);
         }
+        return part < 13;
     }
+    return FALSE;
 }
 
 /* Rasterise all skeleton segments from the current projection (the
@@ -1071,7 +1190,7 @@ static void build_lines(void)
     bool moving = title || replaying || in_playback ||
                   cam_yaw != cam_yaw_t || cam_pitch != cam_pitch_t;
     clear_lines();
-    if (!title) draw_props();
+    if (!title) for (s = 0; draw_prop(s); s++) ;
     for (s = 0; (show_bones || title) && s < SEGMENT_COUNT; s++)
     {
         u8 a0 = segments[s][0], a1 = segments[s][1];
@@ -1083,46 +1202,73 @@ static void build_lines(void)
         worst_line_tiles = line_tiles_used;
 }
 
-/* Queue tile data plus tilemap rows for VBlank DMA, split over
- * frames: one whole floor rebuild is several KB and spilling it
- * past VBlank cost replay about 6 fps. Rows that had lines last
- * build but not this one are queued too, to clear them. The
- * warrior sprite DMA goes every frame regardless. */
+/* Queue the tile data for VBlank DMA, split over frames when it is
+ * several KB: spilling it past VBlank cost replay about 6 fps. After
+ * the last part map_flush patches the map in the same VBlank. */
 static u16 line_dma_pos;
-static u32 line_dma_rows;
 static bool line_dma_active;
 static void service_line_dma(void)
 {
-    if (line_dma_pos < line_tiles_used)
-    {
-        u16 n = line_tiles_used - line_dma_pos;
-        if (n > 40) n = 40;
-        DMA_queueDma(DMA_VRAM, line_pool + line_dma_pos * 8,
-                     (LINE_TILE + line_dma_pos) * 32, n * 16, 2);
-        line_dma_pos += n;
-        if (line_dma_pos < line_tiles_used) return;
-    }
-    {
-        u16 row, queued = 0;
-        for (row = 0; row < LINE_ROWS && queued < 10; row++)
-        {
-            if (!(line_dma_rows & ((u32)1 << row))) continue;
-            line_dma_rows &= ~((u32)1 << row);
-            DMA_queueDma(DMA_VRAM, &line_map[row * 40],
-                         VDP_getPlaneAddress(BG_B, 0, row + LINE_Y0),
-                         40, 2);
-            queued++;
-        }
-    }
-    line_dma_active = line_dma_rows != 0;
+    u16 n = line_tiles_used - line_dma_pos;
+    if (n > 80) n = 80;
+    if (n) DMA_queueDmaFast(DMA_VRAM, line_pool + line_dma_pos * 8,
+                            (LINE_TILE + line_dma_pos) * 32, n * 16, 2);
+    line_dma_pos += n;
+    line_dma_active = line_dma_pos < line_tiles_used;
+    map_pending = !line_dma_active;
 }
 static void queue_lines(void)
 {
     line_dma_pos = 0;
-    line_dma_rows = line_row_mask | line_prev_row_mask;
-    line_prev_row_mask = line_row_mask;
-    line_dma_active = TRUE;
     service_line_dma();
+}
+
+/* One map word: address bits 0-13 with the VRAM write code, bits 14-15,
+ * then the tile. */
+#define PATCH(plane, cell, attr) \
+    (*(vu16 *)VDP_CTRL_PORT = 0x4000 | (((plane) & 0x3FFF) + LINE_Y0*128 + (cell)*2), \
+     *(vu16 *)VDP_CTRL_PORT = (plane) >> 14, *(vu16 *)VDP_DATA_PORT = (attr))
+
+/* Take the floor marks off the text plane now, before the title uses it. */
+static void marks_off(void)
+{
+    u16 side, k;
+    for (side = 0; side < 2; side++)
+    {
+        for (k = 0; k < mark_count[side]; k++) PATCH(VDP_BG_A, marks[side][k].cell, 0);
+        mark_count[side] = 0;
+    }
+}
+
+/* Swap the last build onto both maps, cell by cell. */
+static void map_flush(void)
+{
+    const u16 *cell;
+    const floor_mark *m;
+    u16 k;
+    if (!map_pending) return;
+    map_pending = FALSE;
+    for (cell = line_cells[line_side ^ 1], k = line_tiles_shown; k; k--, cell++)
+        if (line_cell[*cell] == 255)
+            PATCH(VDP_BG_B, *cell, TILE_ATTR_FULL(PAL0, FALSE, FALSE, FALSE,
+                BACKDROP_TILE + backdrop_map[((*cell >> 6) + LINE_Y0) * 40 +
+                                             (*cell & 63)]));
+    for (cell = line_cells[line_side], k = 0; k < line_tiles_used; k++, cell++)
+        PATCH(VDP_BG_B, *cell, TILE_ATTR_FULL(PAL0, FALSE, FALSE, FALSE, LINE_TILE + k));
+    line_tiles_shown = line_tiles_used;
+    for (m = marks[line_side ^ 1], k = mark_count[line_side ^ 1]; k; k--, m++)
+        if ((m->cell & 63) >= 16 ||
+            !(list_text[m->cell >> 6] & (1 << (m->cell & 63))))
+            PATCH(VDP_BG_A, m->cell, 0);
+    for (m = marks[line_side], k = mark_count[line_side]; k; k--, m++)
+        PATCH(VDP_BG_A, m->cell, m->attr);
+}
+
+/* End of a frame: the queued DMA, then the map cells that go with it. */
+static void next_frame(void)
+{
+    SYS_doVBlankProcess();
+    map_flush();
 }
 
 /* Time slicing (adaptive floor rate). A rebuild of this layer is a job
@@ -1136,10 +1282,16 @@ static void queue_lines(void)
  * the full display rate and this layer updates as fast as time allows.
  * Each step sees the grid and target view the job started from.
  * lines_deadline 0 finishes the job at once (one-off calls). */
-static u32 lines_deadline;
 static u16 floor_builds, floor_rate;   /* rebuilds done, per second */
+#ifdef SB_SCRIPT
+static u16 floor_total;
+#include "bench_script.h"
+#endif
 static struct {
     bool active, moving;
+    u8 part;            /* next piece of the props */
+    bool more;          /* ... and whether there is one */
+    u8 waited;          /* frames the next step has not fitted in */
     u8 step;            /* 0 clear, 1 props, 2..14 rows, 15 bones, 16 queue */
     s16 cx, cz;
     floor_grid g;
@@ -1148,15 +1300,17 @@ static struct {
 } lj;
 #define LJ_ROWS 13
 
-/* Longest step of the last rebuild, in scanlines: a step starts only if
- * it should end before the deadline, because running past VBlank costs
- * a whole frame. */
-static u16 lj_step_est = 40, lj_step_max;
+/* What each step took last time, in scanlines, the prop pieces after the
+ * plain steps: a step starts only if it should end before the deadline,
+ * because running past VBlank costs a whole frame. One that never fits
+ * runs anyway after 8 frames, so the layer cannot freeze. */
+static u8 lj_cost[LJ_ROWS + 4 + 14];
 
 static bool lines_job_run(void)
 {
     floor_grid live_grid;
     sb_target_key live_view;
+    bool first = TRUE;
     if (!lj.active) return TRUE;
     live_grid = grid;
     live_view = ball_view;
@@ -1165,11 +1319,24 @@ static bool lines_job_run(void)
     while (lj.active)
     {
         u32 t0 = prof_now(), t1;
-        if (lines_deadline && t0 + lj_step_est >= lines_deadline) break;
-        if (lj.step == 0) clear_lines();
+        u8 *cost = lj_cost + (lj.step == 1 && !pen.left ? LJ_ROWS + 4 + lj.part : lj.step);
+        if (lines_deadline && t0 + *cost + 2 >= lines_deadline)
+        {
+            if (first) lj.waited++;
+            if (!first || lj.waited < 9) break;
+        }
+        first = FALSE;
+        lj.waited = 0;
+        if (lj.step == 0) { clear_lines(); pen.left = 0; }
         else if (lj.step == 1)
         {
-            if (!title) draw_props();
+            /* Stay on this step while a line or piece is left. */
+            if (pen.left) { pen_run(PEN_SLICE); if (pen.left || lj.more) lj.step--; }
+            else if (!title)
+            {
+                lj.more = draw_prop(lj.part++);
+                if (pen.left || lj.more) lj.step--;
+            }
         }
         else if (lj.step <= LJ_ROWS + 1)
         {
@@ -1192,16 +1359,15 @@ static bool lines_job_run(void)
             queue_lines();
             lj.active = FALSE;
             floor_builds++;
+#ifdef SB_SCRIPT
+            floor_total++;
+#endif
         }
         t1 = prof_now();
-        if (t1 - t0 > lj_step_max && t1 - t0 < 262) lj_step_max = (u16)(t1 - t0);
-        if (!lj.active)
-        {
-            lj_step_est = lj_step_max + 2;
-            lj_step_max = 0;
-            break;
-        }
-        lj.step++;
+        *cost = t1 - t0 > 255 ? 255 : t1 - t0;
+        if (!lj.active) break;
+        /* Half-metre rows (odd steps) are empty while the camera moves. */
+        lj.step += lj.moving && lj.step > 1 && lj.step <= LJ_ROWS ? 2 : 1;
     }
     grid = live_grid;
     ball_view = live_view;
@@ -1213,7 +1379,6 @@ static bool update_lines(bool may_hide)
 {
     static s16 last[3][SB_POINT_COUNT];
     static bool shown, had_bones;
-    static s16 rope_x, rope_y, rope_z;
     static u16 previous_mode, previous_result;
     static floor_grid previous;
     static s16 cell_x, cell_z;
@@ -1227,6 +1392,11 @@ static bool update_lines(bool may_hide)
         service_line_dma();
         return TRUE;
     }
+    if (list_changed)
+    {
+        list_changed = FALSE;
+        shown = FALSE;
+    }
     /* A limb swing alone doesn't change the floor tiles. Compare
      * the actual projection, including the final eased frame. */
     same = shown && had_bones == show_bones && cx == cell_x && cz == cell_z &&
@@ -1234,9 +1404,7 @@ static bool update_lines(bool may_hide)
            grid.xx == previous.xx && grid.xy == previous.xy &&
            grid.zx == previous.zx && grid.zy == previous.zy && grid.yy == previous.yy &&
            previous_mode == mode && previous_result == ball_view.result;
-    if (mode == MODE_ROPE && (rope_x != ball_view.xyz[0] ||
-        rope_y != ball_view.xyz[1] || rope_z != ball_view.xyz[2])) same = FALSE;
-    if (hide && !shown && !line_tiles_used && !lj.active)
+    if (hide && !shown && !line_tiles_used && !mark_count[line_side] && !lj.active)
         return FALSE;            /* already off, skip the compare */
     if (show_bones)
         for (i = 0; i < n; i++)
@@ -1250,7 +1418,7 @@ static bool update_lines(bool may_hide)
     if (hide)
     {
         lj.active = FALSE;
-        if (shown || line_tiles_used)
+        if (shown || line_tiles_used || mark_count[line_side])
         {
             clear_lines();
             queue_lines();
@@ -1264,13 +1432,14 @@ static bool update_lines(bool may_hide)
          * a rebuild runs is picked up when it ends. */
         previous_mode = mode;
         previous_result = ball_view.result;
-        rope_x = ball_view.xyz[0]; rope_y = ball_view.xyz[1]; rope_z = ball_view.xyz[2];
         previous = grid;
         cell_x = cx; cell_z = cz;
         had_bones = show_bones;
         lj.active = TRUE;
-        lj.step = 0;
-        lj.moving = title || replaying || in_playback || cam_yaw != cam_yaw_t || cam_pitch != cam_pitch_t;
+        lj.step = lj.part = 0;
+        /* Metre crosses only: also from far, where marks share cells. */
+        lj.moving = title || replaying || in_playback || cam_yaw != cam_yaw_t ||
+                    cam_pitch != cam_pitch_t || cam_scale < 110;
         lj.cx = cx; lj.cz = cz;
         lj.g = grid;
         lj.view = ball_view;
@@ -1475,8 +1644,10 @@ static void spec_start(void)
     prediction_steps = 0;     /* the full forecast lived in scratch.backup */
 }
 
-/* End of an idle planning frame: start or continue the background turn. */
-static void spec_idle(bool idle)
+/* End of an idle planning frame: start or continue the background turn.
+ * frame_end is the scanline clock at the next VBlank. A short loop ends
+ * before line 0, so the V counter alone cannot tell early from late. */
+static void spec_idle(bool idle, u32 frame_end)
 {
 #ifdef SB_NO_SPEC
     idle = FALSE;
@@ -1488,7 +1659,8 @@ static void spec_idle(bool idle)
     }
     if (spec_dirty)
         spec_start();
-    else if (spec_state == SPEC_RUNNING && (GET_VCOUNTER & 0xFF) < SPEC_START_MAX)
+    else if (spec_state == SPEC_RUNNING &&
+             prof_now() + (224 - SPEC_START_MAX) < frame_end)
     {
 #ifdef SB_PROF
         prof_d.spec_slices++;
@@ -1808,7 +1980,7 @@ static void run_benchmarks(void)
     /* Every motor running: a held pose costs next to nothing. */
     sb_body_set_all_joint_states(&scratch.backup, SB_CONTRACT);
     SYS_setVIntCallback(vint_cb);
-    SYS_doVBlankProcess();
+    next_frame();
     /* Physics over 60 frames for 1/s resolution, one articulated warrior. */
     bench_steps = bench_run(bench_physics, 60);
     bench_proj_builds = bench_run(bench_proj, 30);
@@ -1914,6 +2086,8 @@ static u8 eyes_variant(void)
  * byte, filled once at boot. */
 static s16 dia_off[BALL_DIA_MAX - BALL_DIA_MIN + 1];
 static u16 dia_size[BALL_DIA_MAX - BALL_DIA_MIN + 1];
+/* The same per diameter with both shades' tiles, one entry per ball. */
+static struct { s16 off; u16 size, tile, dark; } ball_look[BALL_DIA_MAX + 1];
 
 static void init_dia_tables(void)
 {
@@ -1923,6 +2097,10 @@ static void init_dia_tables(void)
         u16 px = ball_container_px[d - BALL_DIA_MIN];
         dia_off[d - BALL_DIA_MIN] = (d >> 1) + ((px - d) >> 1);
         dia_size[d - BALL_DIA_MIN] = SPRITE_SIZE(px >> 3, px >> 3) << 8;
+        ball_look[d].off = 0x80 - dia_off[d - BALL_DIA_MIN];
+        ball_look[d].size = dia_size[d - BALL_DIA_MIN];
+        ball_look[d].tile = BALL_TILE + sphere_tile[d - BALL_DIA_MIN];
+        ball_look[d].dark = BALL_TILE + sphere_tile_dark[d - BALL_DIA_MIN];
     }
 }
 
@@ -1933,9 +2111,9 @@ static void init_dia_tables(void)
 #define SLOT_SHADOW (DRAW_COUNT + 1)
 #define SLOT_HIT0 (DRAW_COUNT + 3)
 static VDPSprite slot_spr[NSLOT];
-static s16 slot_z[NSLOT];
+static s16 slot_z[NSLOT + 1];
 
-static void set_slot(u16 k, s16 x, s16 y, s16 z, s16 off, u16 size,
+static void set_slot(s16 k, s16 x, s16 y, s16 z, s16 off, u16 size,
                      u16 attr)
 {
     VDPSprite *sp = &slot_spr[k];
@@ -1961,13 +2139,13 @@ static void add_eyes(u8 variant)
 
 /* Select the nearest 15-degree axis. A mirrored sprite covers the
  * opposite slope. Avoid spending scanline width on foreshortened bones. */
-static void add_capsule(u16 d, const draw_def *def)
+static void add_capsule(s16 d, const draw_def *def)
 {
-    u16 a = def->a, b = def->b;
+    s16 a = def->a, b = def->b;
     s16 dx = proj_x[b]-proj_x[a], dy = proj_y[b]-proj_y[a];
     bool flip = (dx < 0) != (dy < 0);
     s16 x = dx < 0 ? -dx : dx, y = dy < 0 ? -dy : dy;
-    u16 k, len;
+    s16 k, len;
     if (x < CAPSULE_TABLE && y < CAPSULE_TABLE)
     {
         /* Same rules as below, precomputed in ROM (tools/gen_tables.py). */
@@ -1995,12 +2173,50 @@ static void add_capsule(u16 d, const draw_def *def)
              TILE_ATTR_FULL(def->pal, FALSE, FALSE, flip, BALL_TILE + capsule_tile[k]));
 }
 
+/* The rope is a chain of 8x8 sprites after everything else in the table,
+ * so it follows the ball every frame, and on a full row it is what the
+ * VDP drops. One of three tiles is chosen by slope. */
+#define ROPE_MAX 24
+static u16 add_rope(VDPSprite **last, u16 n)
+{
+    VDPSprite *sp = *last;
+    screen_pt a = project(ROPE_X, ROPE_Y+ROPE_LENGTH, 0);
+    s16 dx = ball_x - a.x, dy = ball_y - a.y;
+    u16 ax = dx < 0 ? -dx : dx, ay = dy < 0 ? -dy : dy;
+    u16 k = ((ax > ay ? ax : ay) + 7) >> 3;
+    u16 attr = TILE_ATTR_FULL(PAL0, FALSE, FALSE, (dx < 0) != (dy < 0),
+                              ROPE_TILE + (ay > 2*ax ? 0 : ax > 2*ay ? 2 : 1));
+    s32 x, y, ix, iy;
+    if (!k) return n;
+    if (k > ROPE_MAX) k = ROPE_MAX;
+    ix = (s32)divs((s32)dx << 8, k) << 8;
+    iy = (s32)divs((s32)dy << 8, k) << 8;
+    x = ((s32)(a.x + 0x80 - 4) << 16) + (ix >> 1);
+    y = ((s32)(a.y + 0x80 - 4) << 16) + (iy >> 1);
+    for (; k; k--, x += ix, y += iy)
+    {
+        s16 px = x >> 16, py = y >> 16;
+        if (px <= 0x78 || px >= 0x80 + 320 || py < 0x80 + LINE_Y0*8 || py >= 0x80 + 224) continue;
+        sp++;
+        sp->y = py;
+        sp->size_link = ++n;
+        sp->attribut = attr;
+        sp->x = px;
+    }
+    *last = sp;
+    return n;
+}
+
 /* Build a complete, independently linked hardware sprite table. */
 static u16 build_sat(VDPSprite *spr, u16 sel_joint, bool ring_on)
 {
-    static u8 order[NSLOT];
+    /* Slot numbers doubled, near first, after a sentinel that is nearer
+     * than everything. */
+    static s16 order[NSLOT + 1], zoomed[DRAW_COUNT], zoom_done;
     static bool order_init;
-    u16 n, d, i, j;
+    #define SLOT_Z(o) (*(s16 *)((u8 *)slot_z + (o)))
+    u16 n;
+    s16 d, i;
     u8 eyes;
     s16 last_scale = cam_scale;
     /* Replay framing eases at half rate; projection still runs
@@ -2008,26 +2224,43 @@ static u16 build_sat(VDPSprite *spr, u16 sel_joint, bool ring_on)
     static u8 replay_frame;
     compute_proj(!replaying || ((replay_frame++ & 1) == 0));
     if (last_scale - cam_scale > 5) compute_proj(FALSE);
-    for (d = 0; d < DRAW_COUNT; d++)
+    /* desired_dia() for every ball, with its zoom half kept while the
+     * zoom stands still and 4 more fraction bits, so the result is the
+     * high word of the product. */
+    if (zoom_done != cam_scale)
     {
-        const draw_def *def = &draw_defs[d];
-        s16 x = proj_x[def->a], y = proj_y[def->a], z = proj_z[def->a];
-        u8 dia;
-        u16 tile;
-        if (def->a != def->b)
+        zoom_done = cam_scale;
+        for (d = 0; d < DRAW_COUNT; d++)
+            zoomed[d] = (m16(draw_defs[d].a == SB_LUMBAR ? (3*draw_defs[d].dia)/2 :
+                             2*draw_defs[d].dia, cam_scale) >> 6) << 4;
+    }
+    {
+        const draw_def *def = draw_defs;
+        VDPSprite *sp = slot_spr;
+        s16 *slot = slot_z;
+        for (d = 0; d < (s16)DRAW_COUNT; d++, def++, sp++, slot++)
         {
-            add_capsule(d, def);
-            continue;
+            s16 a = def->a, z, factor, dia;
+            if (a != def->b)
+            {
+                add_capsule(d, def);
+                continue;
+            }
+            z = proj_z[a];
+            if (a == SB_NECK && z > proj_z[SB_HEAD] - 8) z = proj_z[SB_HEAD] - 8;
+            factor = 256 + (z >> 3);
+            if (factor < 230) factor = 230;
+            if (factor > 282) factor = 282;
+            dia = (m16(zoomed[d], factor) + 32768) >> 16;
+            if (dia < BALL_DIA_MIN) dia = BALL_DIA_MIN;
+            if (dia > BALL_DIA_MAX) dia = BALL_DIA_MAX;
+            *slot = z;
+            sp->y = proj_y[a] + ball_look[dia].off;
+            sp->size_link = ball_look[dia].size;
+            sp->attribut = (z < FAR_Z ? ball_look[dia].dark : ball_look[dia].tile) +
+                           ((u16)def->pal << TILE_ATTR_PALETTE_SFT);
+            sp->x = proj_x[a] + ball_look[dia].off;
         }
-        if (def->a == SB_NECK && z > proj_z[SB_HEAD] - 8) z = proj_z[SB_HEAD] - 8;
-        dia = desired_dia(def->a == SB_LUMBAR ? (3*def->dia)/2 : 2*def->dia, z);
-        tile = (z < FAR_Z) ? sphere_tile_dark[dia - BALL_DIA_MIN]
-                               : sphere_tile[dia - BALL_DIA_MIN];
-        set_slot(d, x, y, z,
-                 dia_off[dia - BALL_DIA_MIN],
-                 dia_size[dia - BALL_DIA_MIN],
-                 TILE_ATTR_FULL(def->pal, FALSE, FALSE, FALSE,
-                           BALL_TILE + tile));
     }
     /* Sort the ball with the warrior. Cull
      * before writing the hardware coordinates to avoid wrapping. */
@@ -2087,20 +2320,16 @@ static u16 build_sat(VDPSprite *spr, u16 sel_joint, bool ring_on)
     /* Depth sort, near first, over the previous frame's order. */
     if (!order_init)
     {
-        for (i = 0; i < NSLOT; i++) order[i] = i;
+        for (i = 0; i < NSLOT; i++) order[i + 1] = 2*i;
+        order[0] = 2*NSLOT;
+        slot_z[NSLOT] = 32767;
         order_init = TRUE;
     }
-    for (i = 1; i < NSLOT; i++)
+    for (i = 2; i <= (s16)NSLOT; i++)
     {
-        u8 tmp = order[i];
-        s16 tz = slot_z[tmp];
-        j = i;
-        while (j > 0 && slot_z[order[j - 1]] < tz)
-        {
-            order[j] = order[j - 1];
-            j--;
-        }
-        order[j] = tmp;
+        s16 *at = order + i, o = *at, tz = SLOT_Z(o);
+        for (; SLOT_Z(at[-1]) < tz; at--) *at = at[-1];
+        *at = o;
     }
 
     /* Sprite 0: selection ring over the ball, ball stays readable. */
@@ -2126,11 +2355,12 @@ static u16 build_sat(VDPSprite *spr, u16 sel_joint, bool ring_on)
     n = 1;
     for (i = 0; i < NSLOT; i++)
     {
-        u8 o = order[i];
-        if (slot_z[o] == -32768) continue;
-        *++spr = slot_spr[o];
+        s16 o = order[i + 1];
+        if (SLOT_Z(o) == -32768) break;     /* the rest is hidden */
+        *++spr = *(VDPSprite *)((u8 *)slot_spr + 4*o);
         spr->link = ++n;
     }
+    if (!title && mode == MODE_ROPE) n = add_rope(&spr, n);
     spr->link = 0;
     return n;
 }
@@ -2337,9 +2567,12 @@ static char *put_time(char *p, u32 frames)
 /* Logical rows 3 and 4 hold controls and objectives, 5 holds the forecast. */
 static const u8 hud_y[] = {0, 1, 2, 26, 27, 25};
 static u16 hud_rows[6][38];
+static bool measures_stale;       /* row 2 was cleared */
+static const char *goal_shown;   /* text of row 4 when it is the goal */
 static void hud_text_pal(u16 row, const char *t, u16 pal)
 {
     u16 *m = hud_rows[row], i;
+    if (row == 4) goal_shown = NULL;
     for (i = 0; i < 38; i++)
         m[i] = TILE_ATTR_FULL(pal, TRUE, FALSE, FALSE,
                               TILE_FONT_INDEX + ((*t ? *t++ : ' ') - 32));
@@ -2434,27 +2667,31 @@ static void draw_prediction_hud(bool active)
 
 static void draw_measures(bool prompt)
 {
-    char buf[64];
+    static u32 shown[3];
     const sb_point *p = floor_pelvis();
     s16 x = fx8(p->x) - movie.pose[0].xyz[SB_PELVIS][0];
     s16 z = fx8(p->z) - movie.pose[0].xyz[SB_PELVIS][2];
-    char *end = put_metres(put_s(buf, "D "), ground_distance(x,z));
-    end = put_metres(put_s(end, " H "), p->y < 0 ? 0 : fx8(p->y));
-    if (mode == MODE_JUMP || mode == MODE_STRIDE)
-        end = put_metres(put_s(end, " BEST "), ball_view.damage);
-    else if (mode != MODE_FREE)
-        end = put_u(put_s(end, mode == MODE_LEGACY ? " DMG " : " FORCE "), ball_view.damage);
-    end = put_s(end, " C");
-    *end++ = '1' + slot;
-    if (editing) end = put_s(end, " REC");
-    *end = 0;
+    u32 now[3] = { ((u32)(u16)x << 16) | (u16)z,
+                   ((u32)ball_view.damage << 16) | (u16)fx8(p->y),
+                   ((u32)slot << 16) | (editing << 8) | mode };
+    /* Formatting costs about 17 scanlines, so only when a value moved. */
+    if (measures_stale || now[0] != shown[0] || now[1] != shown[1] ||
+        now[2] != shown[2])
     {
-        static char prev[64];
-        if (strcmp(buf, prev))
-        {
-            strcpy(prev, buf);
-            hud_text(2, buf);
-        }
+        char buf[64];
+        char *end = put_metres(put_s(buf, "D "), ground_distance(x,z));
+        end = put_metres(put_s(end, " H "), p->y < 0 ? 0 : fx8(p->y));
+        if (mode == MODE_JUMP || mode == MODE_STRIDE)
+            end = put_metres(put_s(end, " BEST "), ball_view.damage);
+        else if (mode != MODE_FREE)
+            end = put_u(put_s(end, mode == MODE_LEGACY ? " DMG " : " FORCE "), ball_view.damage);
+        end = put_s(end, " C");
+        *end++ = '1' + slot;
+        if (editing) end = put_s(end, " REC");
+        *end = 0;
+        hud_text(2, buf);
+        memcpy(shown, now, sizeof now);
+        measures_stale = FALSE;
     }
     if (!prompt && !sequence_menu && !replaying && !editing && !combo_notice)
     {
@@ -2462,7 +2699,11 @@ static void draw_measures(bool prompt)
         if (ball_view.result == CLEARED) msg = "GOAL CLEARED  ABC/Y FOR NEW SEQUENCE";
         if (ball_view.result == MISSED) msg = mode == MODE_STRIDE ?
             "ABOVE 1M   ABC/Y TO UNDO" : "WIDE OR HIGH   ABC/Y TO UNDO";
-        hud_text_pal(4, msg, ball_view.result == CLEARED ? PAL1 : PAL2);
+        if (goal_shown != msg)
+        {
+            hud_text_pal(4, msg, ball_view.result == CLEARED ? PAL1 : PAL2);
+            goal_shown = msg;
+        }
     }
 }
 
@@ -2604,13 +2845,11 @@ static void draw_hud_line(u16 line, u16 sel_joint, u16 turn)
 
 /* One aligned word row for both the ABC panel and the joint list.
  * No stack string copies or transient buffers passed to DMA. */
-#define LIST_ROW0 3
-#define LIST_END 25
 static u16 panel[16] __attribute__((aligned(2)));
 static void panel_row(u16 y, const char *name, u16 pal, bool cursor, int state)
 {
     u16 i;
-    u16 width = sequence_menu ? 16 : 10;
+    u16 width = sequence_menu ? 16 : 10, text = 0;
     for (i = 0; i < width; ++i)
     {
         char c = ' ';
@@ -2626,8 +2865,11 @@ static void panel_row(u16 y, const char *name, u16 pal, bool cursor, int state)
             c = *name++;
             if (c >= 'a' && c <= 'z') c -= 32;
         }
+        if (c != ' ') text |= 1 << i;
         panel[i] = TILE_ATTR_FULL(color, TRUE, FALSE, FALSE, TILE_FONT_INDEX + (c - 32));
     }
+    list_text[y - LIST_ROW0] = text;
+    list_changed = TRUE;
     VDP_setTileMapDataRow(BG_A, panel, y, 0, width, CPU);
 }
 
@@ -2768,9 +3010,12 @@ static void draw_menu(void)
 
 static void draw_hud(u16 sel_joint, u16 turn)
 {
+    goal_shown = NULL;
+    measures_stale = TRUE;
     if (title)
     {
         u16 i, q;
+        marks_off();
         VDP_drawTextFill("", 1, 0, 38);
         VDP_drawTextFill("", 1, 1, 38);
         VDP_drawTextFill("", 1, 2, 38);
@@ -2900,14 +3145,8 @@ int main(bool hardReset)
                     TILE_ATTR_FULL(PAL0, FALSE, FALSE, FALSE,
                         BACKDROP_TILE + backdrop_map[by * 40 + bx]),
                     bx, by);
-        /* Line map rows start as backdrop, clear restores it. */
-        for (by = 0; by < LINE_ROWS; by++)
-            for (bx = 0; bx < 40; bx++)
-                line_map[by * 40 + bx] =
-                    TILE_ATTR_FULL(PAL0, FALSE, FALSE, FALSE,
-                        BACKDROP_TILE +
-                        backdrop_map[(by + LINE_Y0) * 40 + bx]);
     }
+    init_floor_tiles();
     memset(line_cell, 255, sizeof(line_cell));
     init_dia_tables();
 
@@ -2932,7 +3171,11 @@ int main(bool hardReset)
     {
         bool restart = FALSE, watch = FALSE, orbit, b_tap;
         bool planning, group, combo, zoom_input, reset_input;
+#ifdef SB_SCRIPT
+        u16 pad = script_pad();
+#else
         u16 pad = JOY_readJoypad(JOY_1);
+#endif
         u16 pressed = pad & ~prev_pad;
         u16 released = prev_pad & ~pad;
         /* VBlanks since last loop: 1 at full rate, more after a
@@ -3411,7 +3654,7 @@ int main(bool hardReset)
                 hud_text(0, "CALCULATING");
                 draw_fighter(sel, FALSE);
                 update_lines(TRUE);
-                SYS_doVBlankProcess();
+                next_frame();
                 turn_start = vtimer;
                 draw_hud_line(0, sel, turn);
                 if (play_run) draw_run_progress(0, play_total);
@@ -3500,7 +3743,7 @@ int main(bool hardReset)
                 hud_text(0, "PREPARING REPLAY");
                 hud_text(3, modes[mode]);
                 hud_text(4, "CACHING POSES");
-                SYS_doVBlankProcess();
+                next_frame();
             }
         }
         else if (!title && !sequence_menu && !preparing && !replaying && play_steps_left == 0 && !run_prompt && pressed)
@@ -3593,7 +3836,7 @@ int main(bool hardReset)
                 if (target_step(&ball, &body, mass10)) motion.events |= SB_BLOCK;
                 capture_step();
                 if (!--prep_left) remember_pose();
-                SYS_doVBlankProcess();
+                next_frame();
                 continue;
             }
 
@@ -3603,7 +3846,7 @@ int main(bool hardReset)
                 sim_steps = movie.steps;
                 turn = seq_segments(&sequence, recorded);
                 draw_hud(sel, turn);
-                SYS_doVBlankProcess();
+                next_frame();
                 continue;
             }
 
@@ -4026,20 +4269,27 @@ int main(bool hardReset)
             draw_run_progress((u16)(play_total - play_steps_left),
                               play_total);
         prof_mark(PH_HD, &t_mark);
-        /* The floor rebuild gets what is left of this frame and carries
-         * on next frame; the screen keeps the last whole floor meanwhile. */
-        lines_deadline = (t_start / 262 + 1) * 262 - 12;
-        lines_job_run();
-        lines_deadline = 0;
-        prof_mark(PH_LN, &t_mark);
-        prof_mark(PH_ALL, &t_start);
-        /* Idle planning: the rest of the frame goes to the next turn. */
-        spec_idle(!pad && !title && !sequence_menu && !run_prompt &&
-                  !replaying && !preparing && !in_playback &&
-                  !play_steps_left &&
-                  pred_mode == PRED_SINGLE && single_stage == 0);
+        {
+            /* Idle planning: the rest of the frame goes to the next turn. */
+            bool idle = !pad && !title && !sequence_menu && !run_prompt &&
+                        !replaying && !preparing && !in_playback &&
+                        !play_steps_left &&
+                        pred_mode == PRED_SINGLE && single_stage == 0;
+            u32 frame_end = (t_start / 262 + 1) * 262;
+            /* The floor rebuild gets what is left of this frame and carries
+             * on next frame; the screen keeps the last whole floor meanwhile. */
+            lines_deadline = frame_end - 16;
+            lines_job_run();
+            lines_deadline = 0;
+            prof_mark(PH_LN, &t_mark);
+#ifdef SB_SCRIPT
+            script_loop(t_start);
+#endif
+            prof_mark(PH_ALL, &t_start);
+            spec_idle(idle, frame_end);
+        }
         frame++;
-        SYS_doVBlankProcess();
+        next_frame();
     }
     return 0;
 }
