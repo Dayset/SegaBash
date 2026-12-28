@@ -1825,3 +1825,36 @@ The planning tune's data is the same byte for byte.
 - The landing thump plays on sample channels 1 and 3 together while the theme
   runs. It is now 7 dB above the theme at 60 to 250 Hz, level with it from
   1 to 3 kHz and 4 dB above it higher up.
+
+## The theme, third version, 2026-12-28
+
+Dayset liked the tune and the stereo of the second version, but missed the
+gloomy riffs and the punch. This one is a mix: tune, left and right, flying
+notes, merge and beat from the second, distorted riffs from the first,
+rewritten at half their density. The planning tune's data is again the same
+byte for byte.
+
+- Riff: one FM channel, root, fifth and octave from one modulator, always in
+  the middle. Closed and quiet under the left and right halves, long chords
+  that open up in the build, 4 to 6 dB louder at the merge. It stops short before
+  the next note and gives way for 7 frames at each drum. The mood chord moved
+  from FM to two quiet PSG channels, except in the break.
+- Bass: same rhythm as the riff. Each note is bright and loud for 5 frames,
+  then its level and its first operator swell together every 4, 3 and at last
+  2 sixteenths.
+- Kick: 0.29 s instead of 0.22, with a slower fall and a harder click.
+
+| Measured, bars 2 to 32 | first | second | third |
+|---|---|---|---|
+| Level at 35 to 120 Hz | 1190 | 1480 | 1613 |
+| Level at 120 to 500 Hz | 1461 | 1606 | 1797 |
+| Steepest rises of 35 to 120 Hz in 50 ms | 13.9 dB | 11.7 dB | 12.3 dB |
+| Pulse of the bass at 120 to 500 Hz | 0.55 | 0.31 | 0.47 |
+| Drums against the rest | -9 dB | -1 dB | -2 dB |
+| The same above 250 Hz | -16 dB | -4 dB | -5 dB |
+| Jump at a drum above 250 Hz | 1.4 dB | 5.9 dB | 5.2 dB |
+| Left minus right, left and right bars | none | +5 to +9, -4 to -7 | +3 to +7, -3 to -6 |
+
+The landing thump is 8 dB above the theme at 60 to 250 Hz, level with it from
+1 to 3 kHz and 2 dB above it higher up. Frames drawn stay within 3 of the
+second version in the fixed benches of both emulators.

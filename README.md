@@ -153,11 +153,11 @@ on hold, and one turn is five steps.
 Two original tunes around D minor at 129 beats a minute, for five FM channels,
 the three PSG channels with noise, and drums. Both loop after 60 seconds.
 
-- **Theme:** techno with a strong beat and long bass notes that slide. A tune
-  is dealt out between left and right, while a chord holds on both sides:
-  first whole bars, then half bars, then single beats. In the break one note
-  at a time crosses from side to side, and in the last part both halves come
-  together in the middle. Best on headphones. It plays on the title, in
+- **Theme:** dark techno with a strong beat, a bass that slides and pulses in
+  time, and a low distorted riff in the middle. Above it a tune is dealt out
+  between left and right: first whole bars, then half bars, then single beats.
+  In the break one note at a time crosses from side to side, and in the last
+  part both halves come together and the riff steps to the front. Best on headphones. It plays on the title, in
   replays and from the moment a goal is cleared, which its opening hit marks.
 - **Planning tune:** the same key and tempo with bass, light drums, held
   chords and a few bell notes. It also runs through single turns, because
@@ -166,7 +166,7 @@ the three PSG channels with noise, and drums. Both loop after 60 seconds.
 **MUSIC** on the title screen switches both off. The impact sounds stay.
 
 `tools/gen_music.py` holds the scores, the FM voices and the formulas for
-the drums. It writes `src/music.h` for SGDK's XGM driver, 87 KB. Every build
+the drums. It writes `src/music.h` for SGDK's XGM driver, 98 KB. Every build
 runs it. The music needs 4 bytes of RAM. In both emulators planning, menus
 and camera turns run at the same frame rate as without it, replays lose up
 to 3 frames a second.

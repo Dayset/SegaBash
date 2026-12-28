@@ -62,8 +62,8 @@ def drums():
         x = n + .35 * sum(1 if t * f % 1 < .5 else -1 for f in (3170, 4210, 5390, 6130))
         return x - low(x)
     # Overdriven, so that its overtones carry the beat on a small speaker too.
-    kick = lambda t, n: (tanh(5 * sweep(t, 47, 330, 34) * exp(-9 * t)) * exp(-4 * t) +
-                         .8 * n * exp(-150 * t))
+    kick = lambda t, n: (tanh(5 * sweep(t, 44, 380, 38) * exp(-7 * t)) * exp(-3 * t) +
+                         .9 * n * exp(-150 * t))
     # A drum, wire noise and three quick claps on top.
     clap = lambda t: sum(exp(-160 * (t - d)) for d in (0, .010, .021) if t >= d) + exp(-15 * t)
     snare = lambda t, n: (tanh(2 * sweep(t, 190, 180, 50) * exp(-16 * t)) * .6 + 1.5 * lp(n) * clap(t) +
@@ -74,7 +74,7 @@ def drums():
                                  for i, (f, a) in enumerate(notes)) + 2 * n * exp(-30 * t)) *
                         exp(-5 * t) + 1.1 * kick(t, 0))
     return [
-        sample(.22, kick, 100),
+        sample(.29, kick, 104),
         sample(.22, snare, 104),
         sample(.55, hit, 58),
         sample(.22, lambda t, n: sweep(t, 105, 90, 18) * exp(-12 * t) + .15 * n * exp(-90 * t), 62),
@@ -105,6 +105,10 @@ FM = {
     # octave. More feedback than 5 turns the modulator into hiss.
     'mute': (5, 5, 0, 2, [(0, 4, 17, 31, 14, 9, 3, 9), (1, 2, 11, 31, 15, 14, 4, 11),
                           (5, 3, 13, 31, 15, 14, 4, 11), (2, 4, 16, 31, 16, 14, 4, 11)]),
+    # The same chord let ring: the dark riff. The theme opens it with the
+    # level of its first operator.
+    'drive': (5, 5, 0, 2, [(0, 4, 14, 31, 4, 1, 1, 8), (1, 2, 11, 31, 6, 3, 1, 9),
+                           (5, 3, 13, 31, 6, 3, 1, 9), (2, 4, 16, 31, 7, 3, 1, 9)]),
     # The two halves of the tune: hollow on the left, bright on the right.
     'left': (4, 4, 2, 1, [(0, 2, 27, 31, 9, 3, 3, 8), (2, 1, 13, 31, 9, 5, 2, 8),
                           (0, 2, 30, 31, 12, 4, 4, 8), (6, 1, 15, 31, 9, 5, 2, 8)]),
@@ -126,6 +130,7 @@ FM = {
 PSG = {
     'pluck': [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
     'echo': [5, 6, 7, 8, 9, 10, 10, 11, 12, 13, 14],
+    'hold': [12, 11, 10, 9, 9, 8],
     'soft': [4, 4, 5, 6, 7, 7, 8, 9, 9, 10, 11, 12, 13],
 }
 NOISE = {'h': [6, 9, 12, 15], 'o': [4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 15],
@@ -367,7 +372,7 @@ def tokens(text):
 # ------------------------------------------------------------- the tunes
 
 BASS, LEFT, RIGHT, LEAD, CHORD = range(5)
-FLY = LEAD                          # the theme's fourth channel
+FLY, RIFF = LEAD, CHORD             # what the theme does with the last two
 
 
 def arp(s, bar, chords, env='pluck', order=(0, 2, 1, 3, 2, 1, 3, 0)):
@@ -409,12 +414,9 @@ def theme():
 
     # A drum pushes the held sounds down for a moment, so the beat stands
     # clear of them.
-    def duck(depth):
-        beats = {f for f, c, n in s.pcm if n in (KICK, SNARE, HIT)}
-
-        def level(f):
-            return next((depth * (9 - k) / 9 for k in range(9) if f - k in beats), 0)
-        return level
+    def duck(depth, n):
+        beats = {f for f, c, d in s.pcm if d in (KICK, SNARE, HIT)}
+        return lambda f: next((depth * (n - k) / n for k in range(n) if f - k in beats), 0)
 
     def wave(f, period, phase=0):
         return (1 - cos(2 * pi * (f / period + phase))) / 2         # 0 to 1
@@ -444,26 +446,56 @@ def theme():
     s.hats(17, 'c')
     drums(25, 8, drive)
 
-    # Bass: long notes that slide, while their sound opens and closes.
-    line = ('d2 . . . . . . . . . /f2 . /d2 . . . | d2 . . . . . /c2 . . . /d2 . . . /a1 . |'
-            'bb1 . . . . . . . . . /d2 . /c2 . . . | c2 . . . . . /e2 . . . /g2 . /c2 . . . |'
-            'd2 . . . . . . . . . /a2 . /f2 . /d2 . | g1 . . . . . /bb1 . . . /d2 . /g1 . . . |'
-            'bb1 . . . . . . . /f2 . . . /d2 . . . | a1 . . . . . /c2 . . . /e2 . /g2 . /c#2 .')
-    held = ' | '.join(x + '2' * (x != 'bb') + '1' * (x == 'bb') + ' .' * 15 for x in ('d', 'bb', 'c', 'd'))
-    low = duck(16)
-    s.fm(BASS, 0, 'd2 . . . . . . . /d1 . . . . . /d2 .', 'deep', 0, move={
-        'level': low, 'tone': lambda f: 26 * f / BAR})
-    for bar, text, period in ((1, line, 96 * STEP / 4), (9, line, 12 * STEP), (17, held, 2 * BAR),
-                              (21, held, 8 * STEP), (25, line, 6 * STEP)):
-        s.fm(BASS, bar, text, 'deep', 1, move={
-            'level': low, 'tone': lambda f, p=period, b=bar: 2 + 22 * wave(f - b * BAR, p)})
+    # Bass and riff hit together. A bass note bites for a few frames, then
+    # swells and growls in time with the beat while it slides to the next one.
+    line = ('d2 . . . . . /f2 . /eb2 . . . d2 . . . | d2 . . . . . /c2 . /d2 . . . . . /ab1 . |'
+            'bb1 . . . . . . . /c2 . . . bb1 . . . | c2 . . . . . /e2 . /c2 . . . /a1 . . . |'
+            'd2 . . . . . /f2 . /eb2 . . . d2 . . . | g1 . . . . . /bb1 . /c2 . . . g1 . . . |'
+            'bb1 . . . . . /d2 . /bb1 . . . /c2 . . . | a1 . . . . . /c2 . /a1 . . . /g1 . /c#2 .')
+    riff = ('^d2 . ~d2 ~d2 . . ^f2 . ^eb2 . . . ^d2 . ~d2 . | ^d2 . ~d2 ~d2 . . ^c2 . ^d2 . . . ~d2 ~d2 ^ab1 . |'
+            '^bb1 . ~bb1 ~bb1 . . ^bb1 . ^c2 . . . ^bb1 . ~bb1 . | ^c2 . ~c2 ~c2 . . ^e2 . ^c2 . . . ^a1 . . . |'
+            '^d2 . ~d2 ~d2 . . ^f2 . ^eb2 . . . ^d2 . ~d2 . | ^g1 . ~g1 ~g1 . . ^bb1 . ^c2 . . . ^g1 . ~g1 . |'
+            '^bb1 . ~bb1 ~bb1 . . ^d2 . ^bb1 . . . ^c2 . ~c2 . | ^a1 . ~a1 ~a1 . . ^c2 . ^a1 . . . ^g1 . ^a1 .')
+    held = ' | '.join(x + ' .' * 15 for x in ('d2', 'bb1', 'c2', 'a1'))
+    low, back = duck(8, 4), duck(16, 7)
 
-    # A chord on both sides holds the mood under all of it.
-    soft = duck(8)
+    def bass(bar, text, period, deep=24):
+        hits = {bar * BAR + at * STEP for at, _, _, mark in tokens(text) if mark != '/'}
+        since = lambda f: next((k for k in range(5) if f - k in hits), 5)
+        # Shut on the beat, open between two beats.
+        swell = lambda f: wave(f - bar * BAR, period, .5)
+        s.fm(BASS, bar, text, 'deep', 0, gate=.96, move={
+            'level': lambda f: low(f) + (since(f) - 4 if since(f) < 5 else 11 * swell(f)),
+            'tone': lambda f: 2 * since(f) - 6 if since(f) < 5 else 3 + deep * swell(f)})
+    bass(0, 'd2 . . . . . . . /d1 . . . . . /d2 .', BAR)
+    bass(1, line, 4 * STEP)
+    bass(9, line, 3 * STEP)
+    bass(17, held[:-32] + 'd2' + ' .' * 15, 8 * STEP)
+    bass(21, held, 4 * STEP)
+    bass(25, line, 2 * STEP, 18)
+
+    # The riff lies dark under the tune, opens up in the build and stands in
+    # front once left and right have met.
+    bars = riff.split('|')
+    for i in range(16):
+        s.fm(RIFF, 1 + i, bars[i % 8], 'drive', 12 if i < 4 else 10 if i < 8 else 9, gate=.8,
+             move={'level': back, 'tone': lambda f, t=8 if i < 4 else 4: t})
+    s.fm(RIFF, 21, held, 'drive', 4, move={
+        'level': back, 'tone': lambda f: 26 * (1 - (f / BAR - 21) / 4) + 8 * wave(f, 4 * STEP)})
+    s.fm(RIFF, 25, riff, 'drive', 4, gate=.8, move={'level': back, 'tone': lambda f: 1})
+
+    # A quiet chord holds the mood under all of it.
+    s.fm(CHORD, 0, 'd3' + ' .' * 15, 'drive', 6, move={'level': back, 'tone': lambda f: 20 * f / BAR})
+    soft = duck(8, 9)
+    for i, k in enumerate(('d', 'bb', 'c', 'd')):
+        s.fm(CHORD, 17 + i, dict(d='d4', bb='bb3', c='c4')[k] + ' .' * 15, 'pad-' if k == 'd' else 'pad+', 9,
+             move={'level': soft})
     for i in range(32):
-        k = CHORDS[i % 8] if not 16 <= i < 24 else ('d', 'bb', 'c', 'd')[i % 4]
-        top = dict(d='d4', bb='bb3', g='g3', a='a3', c='c4')[k]
-        s.fm(CHORD, 1 + i, top + ' .' * 15, 'pad-' if k in 'dga' else 'pad+', 9, move={'level': soft})
+        if not 16 <= i < 20:
+            k = CHORDS[i % 8] if i < 16 or i > 23 else ('d', 'bb', 'c', 'a')[i % 4]
+            third, fifth = dict(d='f4 a4', bb='d4 f4', c='e4 g4', g='bb3 d4', a='c4 e4')[k].split()
+            s.psg(0, 1 + i, third + ' .' * 15, 'hold')
+            s.psg(1, 1 + i, fifth + ' .' * 15, 'hold')
 
     # Left asks, right answers: whole bars, half bars, then beats.
     def pair(bar, steps, first=0, bars=8):
