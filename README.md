@@ -1,7 +1,7 @@
 # SegaBash
 
 SegaBash is a turn-based ragdoll game for the Sega Genesis / Mega Drive,
-inspired by Toribash. One warrior, no second fighter. Choose a challenge,
+inspired by Toribash, with a real time VS mode beside it. Choose a challenge,
 set his 18 joints, preview the move, then approve it and watch physics
 play it out. The warrior is built from shaded sphere sprites for joints
 and pill-shaped capsule sprites for the long bones and torso. No polygons.
@@ -32,6 +32,23 @@ choose an exact step count, then release to run.
 | Dojo | Break the plank with a downward hand or foot strike of at least 250 points. | Extend Shoulder R and tap Start. |
 | Soccer | Kick with either foot. The whole ball must cross the goal line between the posts and under the bar. | Contract Hip R and play five turns. |
 | Free Play | Practice without props or scoring. | Try the moves below or experiment with combo presets. |
+
+### VS, a fight in real time
+
+**VS** sits left of Rope Hit on the title's mode row. Two fighters, ready-made
+moves and simple hit rules in the manner of Ballz: no turns and no physics.
+You play red against the computer, or a second player presses **Start** on
+pad 2 at any time. Energy bars, 60 seconds a round, two rounds win the match.
+Each match you win brings a stronger computer, up to level 5.
+
+| Buttons | Move |
+| --- | --- |
+| Towards / away | Walk. Holding away also blocks. |
+| Up / Down | Step round the other one |
+| A, towards + A, away + A | Jab, cross, uppercut |
+| B, towards + B, away + B | Front kick, high kick, low kick |
+| C, then A or B in the air | Jump, jump kick |
+| Start | Pause. Then B leaves for the title. |
 
 A score stays cleared until you undo the winning turn or start again.
 **Y** or **A+B+C** opens the menu. Use **Undo Turn** to retry a move,
@@ -388,8 +405,8 @@ host tests, BlastEm and Genesis Plus GX for verification. Design research is in
 
 ## Status
 
-The game for one warrior is complete: seven modes, planning with previews,
-replays, one saved final, music and sound. A second fighter is not planned.
+The game is complete: seven solo modes with planning, previews, replays and one
+saved final, a real time VS mode for one or two players, music and sound.
 Both emulators above run it. It has not been tried on a real console yet.
 
 `demos/palball` is a separate demo ROM about Sonic 3D's palette trick.

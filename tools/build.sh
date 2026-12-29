@@ -8,6 +8,7 @@ export PATH="$HOME/workspace/toolchain/jre/bin:$HOME/workspace/toolchain/bin:$GD
 python3 tools/gen_sphere.py
 python3 tools/gen_backdrop.py
 python3 tools/gen_music.py
+python3 tools/gen_bot_art.py
 make release "$@"
 # The header's end address and Sega's checksum (sum of all words after the
 # header; SGDK's tool writes an XOR there).

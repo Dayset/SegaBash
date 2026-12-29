@@ -1398,6 +1398,72 @@ void sb_boxes_forecast_step(const sb_body *source, const sb_box_motion *motion,
     sb_boxes_step(copy, state);
     sb_boxes_com(copy, state, centers[step+1]);
 }
+void sb_boxes_hit(sb_body *b,sb_box_motion *m,int box,const fx at[3],const int16_t push[3])
+{
+    GUARD();
+    const sb_point *root=&b->points[SB_PELVIS];
+    const Pose *p=fit(m->angle);
+    V row[3], f=v(push[0],push[1],push[2]), r, w;
+    int k;
+    orient(m->turn,row);
+    r=v(sat((at[0]-root->x)>>4),sat((at[1]-root->y)>>4),sat((at[2]-root->z)>>4));
+    w=local(row,r);          /* from the pelvis, root frame */
+    r=sub(r,world(row,p->com));
+    m->vel[0]=sat((L)m->vel[0]+f.x);
+    m->vel[1]=sat((L)m->vel[1]+f.y);
+    m->vel[2]=sat((L)m->vel[2]+f.z);
+    m->spin[0]=sat(m->spin[0]+((mul(r.y,f.z)-mul(r.z,f.y))>>10));
+    m->spin[1]=sat(m->spin[1]+((mul(r.z,f.x)-mul(r.x,f.z))>>10));
+    m->spin[2]=sat(m->spin[2]+((mul(r.x,f.y)-mul(r.y,f.x))>>10));
+    f=local(row,f);
+    for(k=0;k<SB_JOINT_COUNT;k++) if(parts[k]&(1u<<box)) {
+        L torque, inertia, t;
+        strain(p,v(0,0,0),k,&torque,&inertia);
+        /* Lever arm Q12 times push Q16, as gain and hit() above. */
+        t=wide(cross(p->axis[k],sub(w,p->pivot[k])),f);
+        t=t>16000000L?16000000L:t<-16000000L?-16000000L:t;
+        m->speed[k]=clamp((L)m->speed[k]+ratio(t*128,inertia),-640,640);
+    }
+    m->asleep=0; m->quiet=0;
+}
+int16_t sb_boxes_sin(int16_t a)
+{
+    if(a>180*BOX_DEG) a-=360*BOX_DEG;
+    if(a<-180*BOX_DEG) a+=360*BOX_DEG;
+    return sin16(a);
+}
+void sb_boxes_ease(sb_body *b,sb_box_motion *m,const int16_t angle[SB_JOINT_COUNT],
+                   const int16_t turn[4],int left)
+{
+    GUARD();
+    const sb_point *root=&b->points[SB_PELVIS];
+    const Pose *p;
+    V row[3];
+    L n=0, along=0;
+    fx x=root->x, z=root->z;
+    int i;
+    for(i=0;i<SB_JOINT_COUNT;i++) {
+        m->speed[i]=left>1?quot(angle[i]-m->angle[i],left):angle[i]-m->angle[i];
+        m->angle[i]+=m->speed[i];
+    }
+    for(i=0;i<4;i++) along+=mul((I)(m->turn[i]>>17),turn[i])>>2;
+    for(i=0;i<4;i++) {
+        /* Q15 steps on the shorter way round, then back to length one. */
+        L to=(L)(along<0?-turn[i]:turn[i])*65536;
+        m->turn[i]=left>1?m->turn[i]+(to/left-m->turn[i]/left):to;
+    }
+    for(i=0;i<2;i++) {
+        I h[4]; int k;
+        for(n=0,k=0;k<4;k++) { h[k]=(I)((m->turn[k]+32768)>>16); n+=mul(h[k],h[k]); }
+        n=((L)268435456-n)>>13;
+        for(k=0;k<4;k++) m->turn[k]+=mul(h[k],(I)clamp(n,-32767,32767));
+    }
+    p=fit(m->angle);
+    orient(m->turn,row);
+    publish(b,p,row,x,-(fx)lowest(p,row[1])*16,z);
+    m->contacts=0; m->asleep=0; m->quiet=0; m->supported=1; m->lifted=0; m->gap=0; m->events=0;
+    for(i=0;i<3;i++) m->vel[i]=m->spin[i]=0;
+}
 fx sb_boxes_bottom(const sb_body *b,const sb_box_motion *m)
 {
     GUARD();

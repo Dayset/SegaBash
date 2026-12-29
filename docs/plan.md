@@ -2,11 +2,10 @@
 
 Goal: a playable Toribash-like turn-based ragdoll fighter ROM for
 Sega Genesis / Mega Drive. Sphere sprites, simplified joints, smooth
-over detailed. One warrior, decided by Dayset on 2026-12-28: challenges and
-a sandbox, no second fighter. Two bodies side by side would need more than
-the 20 sprites a line can show, physics would take at least twice as long,
-and players who share a screen cannot plan in secret. Everything below about
-two players or an opponent is the earlier plan and no longer applies.
+over detailed. The turn-based physics game is for one warrior: challenges and
+a sandbox. The second fighter lives in VS, an arcade mode with stored moves
+and no physics (Dayset, 2026-12-29). Everything below about two players or an
+opponent is the earlier plan and no longer applies.
 
 ## Done
 

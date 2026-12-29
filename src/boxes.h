@@ -63,6 +63,18 @@ int sb_boxes_preview_frame(const sb_body *body,
 void sb_boxes_forecast_step(const sb_body *source, const sb_box_motion *motion,
                             sb_body *copy, sb_box_motion *state, fx centers[][3],
                             uint16_t step);
+/* A blow from outside: push in world axes, Q16 m/tick per unit of body
+ * mass, at a point on one box. It moves the mass centre, turns the body
+ * and swings the joints the box hangs from. */
+void sb_boxes_hit(sb_body *body, sb_box_motion *motion, int box,
+                  const fx at[3], const int16_t push[3]);
+/* Glide to a pose in the steps left: joints and root turn at an even
+ * rate, the lowest corner stays on the floor. For ready-made moves. */
+void sb_boxes_ease(sb_body *body, sb_box_motion *motion,
+                   const int16_t angle[SB_JOINT_COUNT],
+                   const int16_t turn[4], int left);
+/* Sine Q14 of an angle in BOX_DEG units, within +-360 degrees. */
+int16_t sb_boxes_sin(int16_t angle);
 /* Lowest corner, in world coordinates. */
 fx sb_boxes_bottom(const sb_body *body, const sb_box_motion *motion);
 /* Mass centre, in world coordinates. */

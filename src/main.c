@@ -200,14 +200,14 @@ static bool in_playback;
 static sb_sequence sequence;
 static u8 power10 = 20, gravity10 = 10, mass10 = 10;
 static u8 mode = MODE_ROPE, normal_gravity = 10, jump_gravity = 1;
-static const char *const modes[MODE_COUNT] = {
-    "TRAINING", "ROPE HIT", "HIGH JUMP", "ADVANCE", "DOJO", "SOCCER", "FREE PLAY"
+static const char *const modes[MODE_COUNT + 1] = {
+    "TRAINING", "ROPE HIT", "HIGH JUMP", "ADVANCE", "DOJO", "SOCCER", "FREE PLAY", "VS"
 };
-static const char *const goals[MODE_COUNT] = {
+static const char *const goals[MODE_COUNT + 1] = {
     "HIT THE TRAINING BALL", "STRIKE THE HANGING BALL   FORCE 500",
     "RAISE HIPS 5M ABOVE START", "MOVE 5M FORWARD   MAX RISE 1M",
     "BREAK THE PLANK   DOWN FORCE 250", "KICK THE BALL BETWEEN THE POSTS",
-    "SANDBOX   NO TARGET"
+    "SANDBOX   NO TARGET", "REAL TIME FIGHT   CPU OR 2 PLAYERS"
 };
 static sb_target ball;
 static sb_target_key ball_view;
@@ -1297,13 +1297,17 @@ static void map_flush(void)
 
 /* The sun's edge, as in classic Elite: both ends of every line get the
  * same random extra length. Another ready-made set of the edge tiles
- * every second frame, never the same twice in a row. */
-static void sun_edge(void)
+ * every second frame, never the same twice in a row. The game loop queues
+ * them; while it calculates for longer, the VBlank handler sends them, so
+ * the sun never stands still. */
+static u16 sun_at;
+static void sun_edge(TransferMethod how)
 {
-    static u8 tick, look;
-    if (++tick & 1) return;
+    static u8 look;
+    if ((u16)((u16)vtimer - sun_at) < 2) return;
+    sun_at = vtimer;
     look = (look + 1 + (random() & 3)) % SUN_FRAMES;
-    DMA_queueDma(DMA_VRAM, (void *)(sun_frames + look * SUN_TILE_COUNT * 8),
+    DMA_transfer(how, DMA_VRAM, (void *)(sun_frames + look * SUN_TILE_COUNT * 8),
                  BACKDROP_VRAM(SUN_FIRST) * 32, SUN_TILE_COUNT * 16, 2);
 }
 
@@ -1401,7 +1405,7 @@ static void update_music(void)
 /* End of a frame: the queued DMA, then the map cells that go with it. */
 static void next_frame(void)
 {
-    sun_edge();
+    sun_edge(DMA_QUEUE);
     scenery_scroll();
     SYS_doVBlankProcess();
     map_flush();
@@ -1611,6 +1615,7 @@ static void vint_cb(void)
     *(vu16 *)VDP_CTRL_PORT = 0x8F02;
     *(vu32 *)VDP_CTRL_PORT = 0xC0000000;
     for (u16 i = 8; i; i--) *(vu32 *)VDP_DATA_PORT = *c++;
+    if ((u16)((u16)vtimer - sun_at) > 3) sun_edge(DMA);
 }
 
 static void draw_fighter(u16 sel_joint, bool ring_on);
@@ -2369,6 +2374,14 @@ static void add_capsule(s16 d, const draw_def *def)
              TILE_ATTR_FULL(def->pal, FALSE, FALSE, flip, BALL_TILE + capsule_tile[k]));
 }
 
+/* VS mode. Closest view, 8.8: here most joints fit 8 pixel sprites and the
+ * head and chest 16, which is what lets two bodies share a line. */
+#define ARC_ZOOM 144
+#define BOT_BLOCKS 11            /* 32x32 pixels each */
+static bool arcade;
+#include "arcade.h"
+#include "arcade_draw.h"
+
 /* The rope is a chain of 8x8 sprites after everything else in the table,
  * so it follows the ball every frame, and on a full row it is what the
  * VDP drops. One of three tiles is chosen by slope. */
@@ -2418,7 +2431,8 @@ static u16 build_sat(VDPSprite *spr, u16 sel_joint, bool ring_on)
     /* Replay framing eases at half rate; projection still runs
      * every refresh so the warrior interpolates at 60. */
     static u8 replay_frame;
-    compute_proj(!replaying || ((replay_frame++ & 1) == 0));
+    if (arcade) { arc_project(); last_scale = cam_scale; }
+    else compute_proj(!replaying || ((replay_frame++ & 1) == 0));
     if (last_scale - cam_scale > 5) compute_proj(FALSE);
     /* desired_dia() for every ball, with its zoom half kept while the
      * zoom stands still and 4 more fraction bits, so the result is the
@@ -2458,6 +2472,7 @@ static u16 build_sat(VDPSprite *spr, u16 sel_joint, bool ring_on)
             sp->x = proj_x[a] + ball_look[dia].off;
         }
     }
+    if (arcade) arc_slots();
     /* Sort the ball with the warrior. Cull
      * before writing the hardware coordinates to avoid wrapping. */
     slot_z[SLOT_TARGET] = -32768;
@@ -2472,7 +2487,7 @@ static u16 build_sat(VDPSprite *spr, u16 sel_joint, bool ring_on)
                  TILE_ATTR_FULL((soccer ? PAL2 : PAL3), FALSE, FALSE, FALSE, BALL_TILE + tile));
     }
     /* Eyes show facing. */
-    eyes = eyes_variant();
+    eyes = arcade ? arc_eyes(arc_pose(&arc[0]), (cam_yaw + arc[0].face) & YAW_MASK) : eyes_variant();
     add_eyes(eyes == 255 ? 1 : eyes);
     /* The smallest visor sprite is 16 px; on a wide-zoom head
      * under 12 px it would swallow the skull. */
@@ -2486,7 +2501,9 @@ static u16 build_sat(VDPSprite *spr, u16 sel_joint, bool ring_on)
     {
         VDPSprite *sp = &slot_spr[SLOT_SHADOW];
         bool big = shadow_h < 300 && cam_scale >= 140;
-        slot_z[SLOT_SHADOW] = shadow_y >= 232 || shadow_y < -8 ? -32768 : -30000;
+        /* In VS a body on the floor covers its shadow, and the line needs
+         * the room. */
+        slot_z[SLOT_SHADOW] = shadow_y >= 232 || shadow_y < -8 || (arcade && shadow_h < 90) ? -32768 : -30000;
         sp->y = shadow_y - (big ? 8 : 4) + 0x80;
         sp->size_link = (big ? SPRITE_SIZE(4, 2) : SPRITE_SIZE(2, 1)) << 8;
         sp->attribut = TILE_ATTR_FULL(PAL0, FALSE, FALSE, FALSE,
@@ -2549,12 +2566,23 @@ static u16 build_sat(VDPSprite *spr, u16 sel_joint, bool ring_on)
         spr->x = rx + 0x80;
     }
     n = 1;
+    if (arcade && bot_z > proj_z[SB_PELVIS]) spr = bot_sprites(spr, &n);
     for (i = 0; i < NSLOT; i++)
     {
         s16 o = order[i + 1];
         if (SLOT_Z(o) == -32768) break;     /* the rest is hidden */
         *++spr = *(VDPSprite *)((u8 *)slot_spr + 4*o);
         spr->link = ++n;
+    }
+    if (arcade)
+    {
+        bool big = bot_h < 300 && cam_scale >= 140;
+        if (bot_z <= proj_z[SB_PELVIS]) spr = bot_sprites(spr, &n);
+        if (bot_h >= 90 && bot_foot_y > -8 && bot_foot_y < 232 && bot_foot_x > -16 && bot_foot_x < 336)
+            *++spr = (VDPSprite){ .y = bot_foot_y - (big ? 8 : 4) + 0x80,
+                .size = big ? SPRITE_SIZE(4, 2) : SPRITE_SIZE(2, 1), .link = ++n,
+                .x = bot_foot_x - (big ? 16 : 8) + 0x80,
+                .attribut = SHADOW_TILE + (big ? 0 : SHADOW16_TILE - SHADOW32_TILE) };
     }
     if (PROPS && mode == MODE_ROPE) n = add_rope(&spr, n);
     /* Light of the sun on the lake. It stays under the sun, the lake
@@ -3364,6 +3392,8 @@ static void outline_font(void)
     }
 }
 
+#include "arcade_loop.h"
+
 int main(bool hardReset)
 {
     u16 sel = SB_J_R_ELBOW;
@@ -3713,8 +3743,8 @@ int main(bool hardReset)
             if (mode == MODE_JUMP) jump_gravity = gravity10;
             else normal_gravity = gravity10;
             mode = (pressed & BUTTON_RIGHT) ?
-                   (mode >= MODE_COUNT-1 ? MODE_ROPE : mode+1) :
-                   (mode <= MODE_ROPE ? MODE_COUNT-1 : mode-1);
+                   (mode >= MODE_VS ? MODE_ROPE : mode+1) :
+                   (mode <= MODE_ROPE ? MODE_VS : mode-1);
             gravity10 = mode == MODE_JUMP ? jump_gravity : normal_gravity;
             sound(SB_BLOCK);
             draw_menu();
@@ -3962,6 +3992,16 @@ int main(bool hardReset)
             start_used_for_cam = FALSE;
         }
 
+        if (restart && title && !watch && mode == MODE_VS)
+        {
+            arcade_run();
+            restart = FALSE;
+            cut = TRUE;
+            pressed = film_wait = demo_tick = 0;
+            prev_pad = 0xFFFF;
+            last_vt = vtimer;
+            draw_hud(sel, 0);
+        }
         if (restart)
         {
             bool from_title = title;
