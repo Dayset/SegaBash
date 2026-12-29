@@ -164,7 +164,7 @@ static int target_step(sb_target *t, const sb_body *b, uint8_t mass10)
     int soccer = t->mode == MODE_SOCCER;
     int radius_ball = soccer ? FOOTBALL_R : TARGET_RADIUS;
     const fx floor_y = radius_ball * 256;
-    if (t->mode == MODE_FREE || t->mode == MODE_FIGHT || (t->result != ACTIVE && t->mode != MODE_ROPE)) return 0;
+    if (t->mode == MODE_FREE || (t->result != ACTIVE && t->mode != MODE_ROPE)) return 0;
     if (t->mode == MODE_PLANK) return board_step(t, b);
     if (t->mode == MODE_JUMP || t->mode == MODE_STRIDE) {
         const sb_point *p = &b->points[SB_PELVIS];

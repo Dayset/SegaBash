@@ -2000,4 +2000,35 @@ plays as before. Emulator only.
 - No pauses: the longest one of the turn game is 0.44 s.
 - Variables take 31,243 bytes instead of 49,698, although the second fighter has
   two drawing buffers here.
-- Not looked at: jumps, throws, a real balance, and the zoom, still 144/256.
+
+## VS mode, 2026-12-29
+
+Dayset: "Build it". VS is on the title, left of Rope Hit, beside the seven solo
+modes, which keep physics and turns. It replaces both test builds above: the
+turn-based fight (src/duel.h, commit 1eefc6b) and the SB_ARCADE flag are gone.
+Emulators only.
+
+- src/arcade.h has the rules, for the ROM and host/test_arcade.c. New: jump,
+  jump kick, high kick, winner's pose, 60 second clock, two rounds a match, five
+  CPU levels, a third blow in a row knocks down. 18 moves, 316 keys, 39,816 bytes.
+- src/arcade_loop.h is the mode's own loop, src/arcade_draw.h the camera and the
+  second fighter's picture. His two drawing buffers lie in the replay's
+  recording, which VS does not use, so variables stay near the 50 KB limit.
+- Who acts first alternates every key. With a fixed order the right fighter won
+  60% of 1,000 rounds; now 49%.
+- Repeating one move against the CPU, 200 rounds each: at level 3 the jab wins
+  77%, the uppercut 47%, the cross 38%, kicks 1 to 2%; at level 5 the jab 53%,
+  the rest under 8%. At level 1 most repeated moves win, on purpose.
+
+| One minute or more each | Pictures a second | Second fighter redrawn a second | Frames over a sprite limit |
+| --- | ---: | ---: | ---: |
+| CPU against CPU, Genesis Plus GX | 29.9 to 30.0 | 25.6 | 0.2 to 0.4% |
+| Two pads, random play | 29.9 | 26.1 | 0.2% |
+| CPU against CPU, BlastEm, 32 seconds | 29.7 | 21.0 | not counted |
+
+- Solo modes: the same random play of five turns in six modes ends in the same
+  body state as in main, also after a match of VS. BlastEm's bench draws as many
+  pictures as main within 2%.
+- The sun: a calculation or a slow frame held its edge still for up to 20
+  frames. The VBlank handler now sends it when it is late; 4 frames at most.
+- Not in it: throws, combos made on purpose, a choice of level, a real console.

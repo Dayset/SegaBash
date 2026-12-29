@@ -117,23 +117,6 @@ enum {
 
 #define SB_MAX_CONSTRAINTS 64
 
-#ifdef SGDK_GCC
-/* The ROM solves bodies with boxes.c alone. It keeps what that and the
- * drawing read, 572 bytes instead of 3,262, so that two bodies and their
- * background copies fit in RAM. */
-typedef struct {
-    fx x, y, z;
-    fx px, py, pz;
-    uint8_t contact;
-} sb_point;
-typedef struct { uint8_t state; } sb_joint;
-typedef struct {
-    sb_point points[SB_POINT_COUNT];
-    sb_joint joints[SB_JOINT_COUNT];
-    fx gravity_step;
-    uint32_t step_count;
-} sb_body;
-#else
 typedef struct {
     fx x, y, z;        /* current position */
     fx px, py, pz;     /* previous position; velocity is x-px etc. */
@@ -223,7 +206,6 @@ typedef struct {
     int substeps;      /* physics substeps per 1/60 s step */
     uint32_t step_count;
 } sb_body;
-#endif
 
 /* Standing pose at origin, facing +X, feet on ground, all joints HOLD. */
 void sb_body_init(sb_body *body);

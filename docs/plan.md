@@ -2,11 +2,10 @@
 
 Goal: a playable Toribash-like turn-based ragdoll fighter ROM for
 Sega Genesis / Mega Drive. Sphere sprites, simplified joints, smooth
-over detailed. One warrior for the player and, decided by Dayset on
-2026-12-28, a second fighter who is a CPU bot (VS CPU, see the end of
-docs/spike.md). No mode for two players: they cannot plan in secret on one
-screen. Everything below about two players is the earlier plan and no longer
-applies.
+over detailed. The turn-based physics game is for one warrior: challenges and
+a sandbox. The second fighter lives in VS, an arcade mode with stored moves
+and no physics (Dayset, 2026-12-29). Everything below about two players or an
+opponent is the earlier plan and no longer applies.
 
 ## Done
 
@@ -20,8 +19,6 @@ applies.
   MD5 recorded in chat and commit history.
 - Physics core: fixed-point Verlet ragdoll, 21 points, 18 joints,
   deterministic, host tests pass. host/README.md.
-- VS CPU: rounds against a bot with ready-made moves and live physics after
-  a blow.
 - One-warrior game: seven modes, planning with previews, replays, saves,
   arena, title film, music, the game's own ROM header. README.md has the
   state, docs/spike.md the measurements.

@@ -168,7 +168,6 @@ fx fx_sqrt(fx a)
  * 344 at this scale) and a long thigh/short shin split, which
  * is why the dude read funky and crooked.
  * Facing +X, lateral Z, heights Y, milli-units. */
-#ifndef SGDK_GCC
 static const int16_t rest_milli[SB_POINT_COUNT][3] = {
     {  63, 1656,    0 }, /* HEAD */
     {  31, 1563,    0 }, /* NECK joint */
@@ -193,7 +192,6 @@ static const int16_t rest_milli[SB_POINT_COUNT][3] = {
     {  94,   63,  125 }  /* L_FOOT */
 };
 
-#endif
 /* Guard pose derived from the rest skeleton: same torso stack,
  * arms bent with hands up forward, knees with a slight athletic
  * bend on the hip-ankle line, feet flat and parallel. Every
@@ -224,42 +222,6 @@ static const int16_t pose_milli[SB_POINT_COUNT][3] = {
     {  94,   66,  125 }  /* L_FOOT */
 };
 
-#ifdef SGDK_GCC
-/* What the ROM needs of the rest of this file, see sb_body. */
-void sb_body_init(sb_body *body)
-{
-    int i;
-    for (i = 0; i < SB_POINT_COUNT; i++) {
-        sb_point *p = &body->points[i];
-        p->px = p->x = FX_MILLI(pose_milli[i][0]);
-        p->py = p->y = FX_MILLI(pose_milli[i][1]);
-        p->pz = p->z = FX_MILLI(pose_milli[i][2]);
-        p->contact = 0;
-    }
-    sb_body_set_all_joint_states(body, SB_HOLD);
-    body->gravity_step = (fx)-178;
-    body->step_count = 0;
-}
-void sb_body_translate(sb_body *body, fx dx, fx dy, fx dz)
-{
-    int i;
-    for (i = 0; i < SB_POINT_COUNT; i++) {
-        sb_point *p = &body->points[i];
-        p->x += dx; p->y += dy; p->z += dz;
-        p->px += dx; p->py += dy; p->pz += dz;
-    }
-}
-void sb_body_set_joint_state(sb_body *body, int joint, int state)
-{
-    body->joints[joint].state = (uint8_t)state;
-}
-void sb_body_set_all_joint_states(sb_body *body, int state)
-{
-    int i;
-    for (i = 0; i < SB_JOINT_COUNT; i++) body->joints[i].state = (uint8_t)state;
-}
-void (*sb_substep_hook)(void);
-#else
 /* Inverse mass permille, v12: torso and head heavy (pelvis
  * mass 5.6x a hand, chest 4.5x), limbs light. Correction
  * shares for bones and joint muscles are precomputed from
@@ -2385,4 +2347,3 @@ uint32_t sb_body_hash(const sb_body *body)
     }
     return hash;
 }
-#endif

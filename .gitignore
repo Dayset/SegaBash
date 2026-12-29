@@ -18,6 +18,5 @@ demos/palball/src/packs1.h
 demos/palball/src/boot/
 __pycache__/
 src/bot_art.bin
-src/fight_show.h
 host/test_*
 !host/test_*.c

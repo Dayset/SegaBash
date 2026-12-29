@@ -9,10 +9,6 @@
 #ifndef REPLAY_INTERVALS
 #define REPLAY_INTERVALS 112
 #endif
-/* Intervals in use, never more than the array has. */
-#ifndef REPLAY_LIMIT
-#define REPLAY_LIMIT REPLAY_INTERVALS
-#endif
 typedef struct {
     int16_t xyz[SB_POINT_COUNT][3];
 } sb_pose;
@@ -43,8 +39,8 @@ static void replay_reset(sb_replay *r, const sb_body *b)
 static sb_pose *replay_next(sb_replay *r)
 {
     uint16_t i;
-    if (r->steps == (REPLAY_LIMIT << r->shift)) {
-        for (i = 1; i <= REPLAY_LIMIT / 2; ++i)
+    if (r->steps == (REPLAY_INTERVALS << r->shift)) {
+        for (i = 1; i <= REPLAY_INTERVALS / 2; ++i)
             r->pose[i] = r->pose[2*i];
         ++r->shift;
     }

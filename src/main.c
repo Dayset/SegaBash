@@ -2,7 +2,6 @@
 #include "physics.h"
 #include "boxes.h"
 #include "target.h"
-#include "duel.h"
 #include "collide.h"
 #include "chord.h"
 #include "preview.h"
@@ -36,7 +35,7 @@ static void text_fill(const char *t, u16 x, u16 y, u16 w)
 }
 #define VDP_drawTextFill text_fill
 
-/* One fighter, or two in VS CPU. START advances a turn. Y or A+B+C opens the
+/* One fighter. START advances a turn. Y or A+B+C opens the
  * sequence menu. The title demo never records player commands. */
 #define BALL_TILE   TILE_USER_INDEX
 #define LINE_TILE   (BALL_TILE + SPHERE_TILE_COUNT)
@@ -184,10 +183,6 @@ static const u32 marker_tiles[MARKER_TILE_COUNT * 8] = {
 };
 static sb_body body;
 static sb_box_motion motion, bench_motion;
-/* The CPU fighter, see duel.h. */
-static sb_body bot;
-static sb_box_motion bot_motion;
-static sb_duel duel;
 /* Sampled turn poses and the expanded preview frame. */
 static struct {
     sb_point live[SB_POINT_COUNT];
@@ -205,15 +200,14 @@ static bool in_playback;
 static sb_sequence sequence;
 static u8 power10 = 20, gravity10 = 10, mass10 = 10;
 static u8 mode = MODE_ROPE, normal_gravity = 10, jump_gravity = 1;
-static const char *const modes[MODE_COUNT] = {
-    "TRAINING", "ROPE HIT", "HIGH JUMP", "ADVANCE", "DOJO", "SOCCER", "FREE PLAY",
-    "VS CPU"
+static const char *const modes[MODE_COUNT + 1] = {
+    "TRAINING", "ROPE HIT", "HIGH JUMP", "ADVANCE", "DOJO", "SOCCER", "FREE PLAY", "VS"
 };
-static const char *const goals[MODE_COUNT] = {
+static const char *const goals[MODE_COUNT + 1] = {
     "HIT THE TRAINING BALL", "STRIKE THE HANGING BALL   FORCE 500",
     "RAISE HIPS 5M ABOVE START", "MOVE 5M FORWARD   MAX RISE 1M",
     "BREAK THE PLANK   DOWN FORCE 250", "KICK THE BALL BETWEEN THE POSTS",
-    "SANDBOX   NO TARGET", "KNOCK THE CPU DOWN   FIRST TO 3"
+    "SANDBOX   NO TARGET", "REAL TIME FIGHT   CPU OR 2 PLAYERS"
 };
 static sb_target ball;
 static sb_target_key ball_view;
@@ -393,18 +387,15 @@ static u8 film_mode;         /* mode the menu had, back on leaving */
 static u16 film_wait, film_start;
 #define FILM_WAIT 600        /* VBlanks without a button */
 #define PROPS (!title || film)
-#define FIGHT (mode == MODE_FIGHT && !title)
-/* The blocks of the bot's picture use the RAM of the bones. */
-#define BONES (show_bones && !FIGHT)
 /* V15 options, set in the title menu: stats HUD (the old Y debug
  * HUD) and skeleton lines, both off by default. */
 static bool show_bones;
 static bool free_cam;       /* title: no forced orbit, X/Y zoom */
 static s16 cam_zoom = 256;  /* 8.8, free cam only */
 /* Keep the fighter centred regardless of props or camera yaw. */
-#define VIEW_CX (FIGHT ? 192 : 160)
+#define VIEW_CX 160
 /* Leave the left ten columns for the joint panel after 1.1x spacing. */
-#define VIEW_W (title ? 288 : FIGHT ? 216 : 142)
+#define VIEW_W (title ? 288 : 142)
 /* sin over a quarter turn, Q14, 1/1024 turn steps. */
 static const s16 sin_q[257] = {
     0, 101, 201, 302, 402, 503, 603, 704, 804, 904, 1005, 1105,
@@ -451,13 +442,7 @@ static const struct { u16 yaw; u8 pitch; const char *name; } cam_presets[5] = {
  * tilemap cells are patched right after the tile data is DMAed in
  * VBlank. Buffers are static so queued DMA sources stay valid until the
  * transfer runs. */
-#define BOT_BLOCKS 11                    /* 512 bytes each, duel_draw.h */
-#ifdef SB_ARCADE
-#define BOT_POOLS 2     /* the next picture starts while one waits for DMA */
-#else
-#define BOT_POOLS 1
-#endif
-static u32 line_pool[BOT_POOLS * BOT_BLOCKS * 128];  /* LINE_POOL tiles need less */
+static u32 line_pool[LINE_POOL * 8];
 static u8 line_cell[LINE_ROWS * 64];     /* pool index, 255 empty;
                                             64 wide: index by shift */
 static u16 line_cells[2][LINE_POOL];     /* cell of each pool tile: the
@@ -516,35 +501,6 @@ static const sb_point *floor_pelvis(void)
     return pv_show ? &body.points[SB_PELVIS] : &view_points[SB_PELVIS];
 }
 
-/* The fight's state for the HUD travels in the unused ball position, so
- * every recorded step has it: rounds, who won and struck, time. */
-static void duel_key(const sb_duel *d, sb_target *t)
-{
-    t->pos[0] = (fx)(d->rounds[0] | d->rounds[1] << 4) << 8;
-    t->pos[1] = (fx)(d->over | d->from << 4) << 8;
-    t->pos[2] = (fx)d->time << 8;
-    t->damage = d->force;
-    t->result = d->rounds[0] == DUEL_ROUNDS ? CLEARED :
-                d->rounds[1] == DUEL_ROUNDS ? MISSED : ACTIVE;
-}
-
-/* One step of everything that moves. */
-static void world_step(sb_body *b, sb_box_motion *m, sb_target *t, u8 mass,
-                       sb_body *cb, sb_box_motion *cm, sb_duel *d)
-{
-    if (t->mode == MODE_FIGHT)
-    {
-        u8 was = d->over;
-        int hit = duel_step(d, b, m, cb, cm);
-        duel_key(d, t);
-        if (hit) m->events |= SB_BLOCK;
-        if (d->over && !was) m->events |= SB_LAND;
-        return;
-    }
-    sb_boxes_step(b, m);
-    if (target_step(t, b, mass)) m->events |= SB_BLOCK;
-}
-
 static void reset_body(void)
 {
     prediction_steps = 0;
@@ -555,14 +511,6 @@ static void reset_body(void)
     target_capture(&ball_view, &ball);
     motion.power10 = power10;
     body.gravity_step = -(fx)((178 * gravity10 + 5) / 10);
-    if (mode == MODE_FIGHT && !title)
-    {
-        bot = body;
-        bot_motion = motion;
-        duel_start(&duel, &body, &motion, &bot, &bot_motion);
-        duel_key(&duel, &ball);
-        target_capture(&ball_view, &ball);
-    }
 }
 
 /* Projected screen positions. x/y are final screen pixels after
@@ -587,15 +535,6 @@ static inline s16 fx8(fx v)
     return (s16)(v >> 8);
 }
 
-/* The bot on screen, see duel_draw.h: hips, the floor under them, depth
- * and height. */
-/* Closest view, 8.8. Here most joints fit 8 pixel sprites and the head
- * and chest 16, which is what lets two bodies share a line. */
-#define BOT_ZOOM 144
-#define SNUG(dia) ((dia) == 9 || (dia) == 17 ? (dia) - 1 : (dia))
-static s16 bot_x, bot_y, bot_z, bot_foot_x, bot_foot_y, bot_h;
-static void bot_place(void);
-
 /* s16 x s16 -> s32 as one muls.w. SGDK's muls() is plain C and gcc
  * still picked __mulsi3 for some of these. */
 static inline s32 m16(s16 a, s16 b)
@@ -605,50 +544,22 @@ static inline s32 m16(s16 a, s16 b)
     return r;
 }
 
-/* In a fight the recording holds both bodies, the bot's poses after the
- * warrior's. */
-static u16 replay_limit = 112;
-#define REPLAY_INTERVALS 112
-#define REPLAY_LIMIT replay_limit
-#define FIGHT_INTERVALS 54
 #include "replay.h"
-#define BOT_KEY(k) movie.pose[FIGHT_INTERVALS + 1 + (k)]
-#define RESIM_STEP(b, m, t, mass) resim_step(b, m, t, mass)
-static void resim_step(sb_body *b, sb_box_motion *m, sb_target *t, u8 mass);
 #include "resim.h"
 #include "rom_tables.h"
 static sb_replay movie;
-/* What he looks like now: two poses and the share of the second. The id
- * changes with it. */
-static const sb_pose *bot_from, *bot_to;
-static s16 bot_mix;
-static u16 bot_look_id;
-static void bot_view(const sb_pose *from, const sb_pose *to, s16 mix)
-{
-    if (mix == 256) { from = to; mix = 0; }
-    if (bot_from != from || bot_to != to || bot_mix != mix) bot_look_id++;
-    bot_from = from; bot_to = to; bot_mix = mix;
-}
 static sb_resim resim;
-static sb_pose resim_bot[2];
 static sb_target_key track[REPLAY_INTERVALS + 1];
 
 static void reset_movie(void)
 {
-    replay_limit = mode == MODE_FIGHT ? FIGHT_INTERVALS : REPLAY_INTERVALS;
     replay_reset(&movie, &body);
     track[0] = ball_view;
-    if (mode == MODE_FIGHT) replay_capture(&BOT_KEY(0), &bot);
 }
 
 static void sample_ball(const sb_target_key *a, const sb_target_key *b, u16 weight)
 {
     u16 i;
-    if (mode == MODE_FIGHT)
-    {
-        ball_view = weight == 256 ? *b : *a;
-        return;
-    }
     for (i = 0; i < 3; ++i)
         ball_view.xyz[i] = fx8(replay_axis(a->xyz[i], b->xyz[i], weight));
     ball_view.result = weight == 256 ? b->result : a->result;
@@ -659,46 +570,13 @@ static void sample_ball(const sb_target_key *a, const sb_target_key *b, u16 weig
 
 /* Sub-step movie sample for replay: warrior and prop interpolate
  * together at the fractional tick. */
-#ifdef SB_FIGHT_SHOW
-/* Test build: 10 idle seconds on the title start a recorded fight, with
- * one turn of the camera. Any button that ends it restarts the game. */
-#include "fight_show.h"
-static bool show;
-static void sample_show(u32 tick_q8)
-{
-    u16 k = tick_q8 >> 8, i;
-    s16 w = tick_q8 & 255;
-    const s16 *a, *b;
-    if (k >= SHOW_STEPS) { k = SHOW_STEPS; w = 0; }
-    else if (show_key[k + 1][2] < show_key[k][2]) w = 0;
-    a = show_pose[0][k].xyz[0];
-    b = show_pose[0][w ? k + 1 : k].xyz[0];
-    for (i = 0; i < SB_POINT_COUNT; i++)
-    {
-        body.points[i].x = replay_axis(*a++, *b++, w);
-        body.points[i].y = replay_axis(*a++, *b++, w);
-        body.points[i].z = replay_axis(*a++, *b++, w);
-    }
-    bot_view(&show_pose[1][k], &show_pose[1][w ? k + 1 : k], w);
-    for (i = 0; i < 3; i++) ball_view.xyz[i] = show_key[k][i];
-    ball_view.damage = show_key[k][3];
-    ball_view.result = ACTIVE;
-}
-#endif
-
 static void sample_movie_q8(u32 tick_q8)
 {
-#ifdef SB_FIGHT_SHOW
-    if (show) { sample_show(tick_q8); return; }
-#endif
     u32 duration_q8 = (u32)movie.steps << 8;
     u16 key, start, span;
     if (tick_q8 > duration_q8) tick_q8 = duration_q8;
     key = (u16)((tick_q8 >> 8) >> movie.shift);
     start = (u16)(key << movie.shift);
-    /* Nothing between the last picture of a round and the next round. */
-    if (mode == MODE_FIGHT && track[key + 1].xyz[2] < track[key].xyz[2])
-        tick_q8 = (u32)start << 8;
     span = (u16)(1 << movie.shift);
     if (movie.steps - start < span) span = movie.steps - start;
     if (!span || tick_q8 == ((u32)start << 8))
@@ -721,44 +599,31 @@ static void sample_movie_q8(u32 tick_q8)
         }
     }
     replay_sample_q8(&movie, tick_q8, &body);
-    if (mode == MODE_FIGHT)
-    {
-        s16 w = span ? (s16)((tick_q8 - ((u32)start << 8)) >> movie.shift) : 0;
-        if (w > 256) w = 256;
-        bot_view(&BOT_KEY(key), &BOT_KEY(w ? key + 1 : key), w);
-    }
 }
 
 /* Two bits per step. Audio keeps exact timing even after pose compaction. */
 static u8 cues[(SEQ_CAP * SEQ_STEPS + 3) / 4];
 
 /* Record one simulated step: its sound cue, movie key and ball key. */
-static void capture_keys(const sb_pose *pose, const sb_target_key *key,
-                         const sb_pose *bot_key_)
+static void capture_keys(const sb_pose *pose, const sb_target_key *key)
 {
     u16 i = movie.steps >> 2, shift = (movie.steps & 3) * 2;
     cues[i] = (cues[i] & ~(3 << shift)) | (motion.events << shift);
     /* Mirror the movie's decimation and partial final key. */
-    if (movie.steps == (replay_limit << movie.shift))
-        for (i = 1; i <= replay_limit/2; ++i)
-        {
-            track[i] = track[2*i];
-            if (mode == MODE_FIGHT) BOT_KEY(i) = BOT_KEY(2*i);
-        }
+    if (movie.steps == (REPLAY_INTERVALS << movie.shift))
+        for (i = 1; i <= REPLAY_INTERVALS/2; ++i) track[i] = track[2*i];
     *replay_next(&movie) = *pose;
-    if (mode == MODE_FIGHT) BOT_KEY(1 + ((movie.steps - 1) >> movie.shift)) = *bot_key_;
     ball_view = *key;
     track[1 + ((movie.steps - 1) >> movie.shift)] = ball_view;
 }
 
 static void capture_step(void)
 {
-    sb_pose pose, other;
+    sb_pose pose;
     sb_target_key key;
     replay_capture(&pose, &body);
-    if (mode == MODE_FIGHT) replay_capture(&other, &bot);
     target_capture(&key, &ball);
-    capture_keys(&pose, &key, &other);
+    capture_keys(&pose, &key);
 }
 
 typedef struct {
@@ -766,9 +631,6 @@ typedef struct {
     sb_target target;
     fx x, y, z;
     u16 steps;
-    sb_box_motion bot_state;
-    sb_duel duel;
-    fx bx, by, bz;
 } checkpoint;
 static checkpoint boundary, undo;
 
@@ -780,13 +642,6 @@ static void remember_pose(void)
     boundary.target = ball;
     boundary.x = p->x; boundary.y = p->y; boundary.z = p->z;
     boundary.steps = movie.steps;
-    if (mode == MODE_FIGHT)
-    {
-        p = &bot.points[SB_PELVIS];
-        boundary.bot_state = bot_motion;
-        boundary.duel = duel;
-        boundary.bx = p->x; boundary.by = p->y; boundary.bz = p->z;
-    }
 }
 
 static void restore_pose(void)
@@ -799,14 +654,6 @@ static void restore_pose(void)
     track[(boundary.steps + (1 << movie.shift) - 1) >> movie.shift] = ball_view;
     sb_boxes_restore(&body, &motion, boundary.x, boundary.y, boundary.z);
     body.step_count = movie.steps = boundary.steps;
-    if (mode == MODE_FIGHT)
-    {
-        duel = boundary.duel;
-        bot_motion = boundary.bot_state;
-        if (duel.live) sb_boxes_restore(&bot, &bot_motion, boundary.bx, boundary.by, boundary.bz);
-        else duel_show(&duel, &bot);
-        replay_capture(&BOT_KEY((movie.steps + (1 << movie.shift) - 1) >> movie.shift), &bot);
-    }
     /* A compacted cache may need its last partial key replaced. */
     replay_capture(&movie.pose[(movie.steps + (1 << movie.shift) - 1) >> movie.shift], &body);
 }
@@ -887,14 +734,6 @@ static void compute_proj(bool update_framing)
         grid.xx = ax; grid.xy = yx;
         grid.zx = az; grid.zy = yz; grid.yy = yy;
     }
-    if (FIGHT)
-    {
-        /* Frame a standing body round the bot's hips, whatever he does. */
-        bot_place();
-        s16 wide = m16(sc, 44) >> 8;
-        sb_frame_include(&bounds, bot_foot_x - wide, bot_foot_y);
-        sb_frame_include(&bounds, bot_foot_x + wide, bot_foot_y - (s16)(m16(sc, 158) >> 8));
-    }
     if (update_framing && !pv_show)
     {
         /* Fit the warrior below the three HUD rows.
@@ -927,7 +766,6 @@ static void compute_proj(bool update_framing)
         if (!title && target > sb_camera_zoom_cap(shadow_h))
             target = sb_camera_zoom_cap(shadow_h);
         if (target > 330) target = 330;
-        if (FIGHT && target > BOT_ZOOM) target = BOT_ZOOM;
         /* Floor is 40, not 80: a hard Rope Hit stretches the rope
          * past three times rest and the ball jumps metres away.
          * Bounds already include the ball, so auto framing zooms
@@ -941,12 +779,8 @@ static void compute_proj(bool update_framing)
              * floor-inclusive auto frame. Wide manual scale still
              * shows floor and props around him. */
             target = cam_manual_scale;
-            if (FIGHT && target > BOT_ZOOM) target = BOT_ZOOM;
-            if (!FIGHT)
-            {
-                dx = ((fighter.min_x + fighter.max_x) >> 1) - VIEW_CX;
-                dy = ((fighter.min_y + fighter.max_y) >> 1) - 118;
-            }
+            dx = ((fighter.min_x + fighter.max_x) >> 1) - VIEW_CX;
+            dy = ((fighter.min_y + fighter.max_y) >> 1) - 118;
         }
         /* One-pixel roundoff must not make a still camera oscillate.
          * A stable grid lets the VDP reuse the board and forecast while
@@ -985,8 +819,6 @@ static void compute_proj(bool update_framing)
                 shadow_x -= dx; shadow_y -= dy;
                 ball_x -= dx; ball_y -= dy;
                 grid.x -= dx; grid.y -= dy;
-                bot_x -= dx; bot_y -= dy;
-                bot_foot_x -= dx; bot_foot_y -= dy;
             }
             else
             {
@@ -1390,7 +1222,7 @@ static void build_lines(void)
                   cam_yaw != cam_yaw_t || cam_pitch != cam_pitch_t;
     clear_lines();
     if (!title) for (s = 0; draw_prop(s); s++) ;
-    for (s = 0; (BONES || title) && s < SEGMENT_COUNT; s++)
+    for (s = 0; (show_bones || title) && s < SEGMENT_COUNT; s++)
     {
         u8 a0 = segments[s][0], a1 = segments[s][1];
         u8 color = (proj_z[a0] + proj_z[a1] < 2 * FAR_Z) ? 6 : 5;
@@ -1696,7 +1528,7 @@ static bool update_lines(bool may_hide)
     s16 cz = floor_cz();
     u16 i, n = SB_POINT_COUNT;
     bool same = TRUE;
-    bool hide = !PROPS && (may_hide || !BONES);
+    bool hide = !PROPS && (may_hide || !show_bones);
     if (line_dma_active)
     {
         service_line_dma();
@@ -1709,14 +1541,14 @@ static bool update_lines(bool may_hide)
     }
     /* A limb swing alone doesn't change the floor tiles. Compare
      * the actual projection, including the final eased frame. */
-    same = shown && had_bones == BONES && cx == cell_x && cz == cell_z &&
+    same = shown && had_bones == show_bones && cx == cell_x && cz == cell_z &&
            grid.x == previous.x && grid.y == previous.y &&
            grid.xx == previous.xx && grid.xy == previous.xy &&
            grid.zx == previous.zx && grid.zy == previous.zy && grid.yy == previous.yy &&
            previous_mode == mode && previous_result == ball_view.result;
     if (hide && !shown && !line_tiles_used && !mark_count[line_side] && !lj.active)
         return FALSE;            /* already off, skip the compare */
-    if (BONES)
+    if (show_bones)
         for (i = 0; i < n; i++)
             if (last[0][i] != proj_x[i] || last[1][i] != proj_y[i] ||
                 last[2][i] != proj_z[i])
@@ -1744,7 +1576,7 @@ static bool update_lines(bool may_hide)
         previous_result = ball_view.result;
         previous = grid;
         cell_x = cx; cell_z = cz;
-        had_bones = BONES;
+        had_bones = show_bones;
         lj.active = TRUE;
         lj.step = lj.part = 0;
         /* Metre crosses only: also from far, where marks share cells. */
@@ -1793,7 +1625,7 @@ static void draw_hud_line(u16 line, u16 sel_joint, u16 turn);
 /* A turn uses the same RAM as the benchmark / full replay backup.
  * Only the step poses are kept: playback draws each frame live. */
 typedef struct {
-    sb_pose pose[TURN_STEPS + 1], bot[TURN_STEPS + 1];
+    sb_pose pose[TURN_STEPS + 1];
     sb_target_key ball[TURN_STEPS + 1];
 } turn_cache;
 static union {
@@ -1819,10 +1651,7 @@ enum { SPEC_IDLE, SPEC_RUNNING, SPEC_DONE };
                                   accepts 206..223) */
 #define SPEC_START_MAX 200     /* no slice starts this late in a frame */
 static u16 spec_stack[SPEC_STACK / 2];
-static sb_pose spec_pose[TURN_STEPS + 1], spec_bot_pose[TURN_STEPS + 1];
-static sb_body spec_bot;
-static sb_box_motion spec_bot_motion;
-static sb_duel spec_duel;
+static sb_pose spec_pose[TURN_STEPS + 1];
 static sb_target_key spec_key[TURN_STEPS + 1];
 static u8 spec_events[TURN_STEPS + 1];
 static sb_box_motion spec_motion;
@@ -1959,12 +1788,12 @@ static __attribute__((noreturn, noinline, used)) void spec_entry(void)
     spec_hashed = TRUE;
     for (i = 1; i <= TURN_STEPS; i++)
     {
-        world_step(&scratch.backup, &spec_motion, &spec_ball, spec_mass10,
-                   &spec_bot, &spec_bot_motion, &spec_duel);
+        sb_boxes_step(&scratch.backup, &spec_motion);
+        if (target_step(&spec_ball, &scratch.backup, spec_mass10))
+            spec_motion.events |= SB_BLOCK;
         spec_events[i] = spec_motion.events;
         target_capture(&spec_key[i], &spec_ball);
         replay_capture(&spec_pose[i], &scratch.backup);
-        if (spec_ball.mode == MODE_FIGHT) replay_capture(&spec_bot_pose[i], &spec_bot);
     }
 #ifdef SB_PROF
     prof_d.spec_done++;
@@ -1994,19 +1823,13 @@ static void spec_start(void)
     u16 sr, i;
     __asm__ volatile("move.w %%sr,%0" : "=d"(sr));
     spec_abort();
-#if defined SB_PROF || defined SB_STACK
+#ifdef SB_PROF
     for (i = 0; i < SPEC_STACK / 2; i++) spec_stack[i] = 0xA5A5;
 #endif
     scratch.backup = body;
     spec_motion = motion;
     spec_ball = ball;
     spec_mass10 = mass10;
-    if (mode == MODE_FIGHT)
-    {
-        spec_bot = bot;
-        spec_bot_motion = bot_motion;
-        spec_duel = duel;
-    }
     replay_capture(&spec_pose[0], &body);
     /* An exception frame that rte enters spec_entry from. */
     *--sp = (u16)(u32)spec_entry;
@@ -2073,20 +1896,12 @@ static bool spec_take(void)
     body = scratch.backup;
     motion = spec_motion;
     ball = spec_ball;
-    if (mode == MODE_FIGHT)
-    {
-        replay_capture(&scratch.live.bot[0], &bot);
-        bot = spec_bot;
-        bot_motion = spec_bot_motion;
-        duel = spec_duel;
-    }
     scratch.live.ball[0] = ball_view;
     scratch.live.pose[0] = spec_pose[0];
     for (i = 1; i <= TURN_STEPS; i++)
     {
         motion.events = spec_events[i];
-        capture_keys(&spec_pose[i], &spec_key[i], &spec_bot_pose[i]);
-        if (mode == MODE_FIGHT) scratch.live.bot[i] = spec_bot_pose[i];
+        capture_keys(&spec_pose[i], &spec_key[i]);
         scratch.live.ball[i] = ball_view;
         scratch.live.pose[i] = spec_pose[i];
     }
@@ -2559,15 +2374,13 @@ static void add_capsule(s16 d, const draw_def *def)
              TILE_ATTR_FULL(def->pal, FALSE, FALSE, flip, BALL_TILE + capsule_tile[k]));
 }
 
-#include "duel_draw.h"
-#ifdef SB_ARCADE
+/* VS mode. Closest view, 8.8: here most joints fit 8 pixel sprites and the
+ * head and chest 16, which is what lets two bodies share a line. */
+#define ARC_ZOOM 144
+#define BOT_BLOCKS 11            /* 32x32 pixels each */
+static bool arcade;
 #include "arcade.h"
-static void arc_project(void);
-static u8 arc_eyes(void);
-#else
-#define arc_project()
-#define arc_eyes() 0
-#endif
+#include "arcade_draw.h"
 
 /* The rope is a chain of 8x8 sprites after everything else in the table,
  * so it follows the ball every frame, and on a full row it is what the
@@ -2615,7 +2428,6 @@ static u16 build_sat(VDPSprite *spr, u16 sel_joint, bool ring_on)
     s16 d, i;
     u8 eyes;
     s16 last_scale = cam_scale;
-    const bool fight = FIGHT;
     /* Replay framing eases at half rate; projection still runs
      * every refresh so the warrior interpolates at 60. */
     static u8 replay_frame;
@@ -2639,12 +2451,6 @@ static u16 build_sat(VDPSprite *spr, u16 sel_joint, bool ring_on)
         for (d = 0; d < (s16)DRAW_COUNT; d++, def++, sp++, slot++)
         {
             s16 a = def->a, z, factor, dia;
-            /* Parts that the ones round them hide, see bot_make_parts. */
-            if (fight && (a == SB_NECK || (a != def->b && (a == SB_R_SHOULDER || a == SB_L_SHOULDER))))
-            {
-                *slot = -32768;
-                continue;
-            }
             if (a != def->b)
             {
                 add_capsule(d, def);
@@ -2658,16 +2464,15 @@ static u16 build_sat(VDPSprite *spr, u16 sel_joint, bool ring_on)
             dia = (m16(zoomed[d], factor) + 32768) >> 16;
             if (dia < BALL_DIA_MIN) dia = BALL_DIA_MIN;
             if (dia > BALL_DIA_MAX) dia = BALL_DIA_MAX;
-            if (fight) dia = SNUG(dia);
             *slot = z;
             sp->y = proj_y[a] + ball_look[dia].off;
             sp->size_link = ball_look[dia].size;
-            /* In a fight the dark golds are the bot's greens. */
-            sp->attribut = (z < FAR_Z && !(fight && def->pal == PAL3) ? ball_look[dia].dark : ball_look[dia].tile) +
+            sp->attribut = (z < FAR_Z ? ball_look[dia].dark : ball_look[dia].tile) +
                            ((u16)def->pal << TILE_ATTR_PALETTE_SFT);
             sp->x = proj_x[a] + ball_look[dia].off;
         }
     }
+    if (arcade) arc_slots();
     /* Sort the ball with the warrior. Cull
      * before writing the hardware coordinates to avoid wrapping. */
     slot_z[SLOT_TARGET] = -32768;
@@ -2682,7 +2487,7 @@ static u16 build_sat(VDPSprite *spr, u16 sel_joint, bool ring_on)
                  TILE_ATTR_FULL((soccer ? PAL2 : PAL3), FALSE, FALSE, FALSE, BALL_TILE + tile));
     }
     /* Eyes show facing. */
-    eyes = arcade ? arc_eyes() : eyes_variant();
+    eyes = arcade ? arc_eyes(arc_pose(&arc[0]), (cam_yaw + arc[0].face) & YAW_MASK) : eyes_variant();
     add_eyes(eyes == 255 ? 1 : eyes);
     /* The smallest visor sprite is 16 px; on a wide-zoom head
      * under 12 px it would swallow the skull. */
@@ -2696,9 +2501,9 @@ static u16 build_sat(VDPSprite *spr, u16 sel_joint, bool ring_on)
     {
         VDPSprite *sp = &slot_spr[SLOT_SHADOW];
         bool big = shadow_h < 300 && cam_scale >= 140;
-        /* In a fight a body on the floor covers its shadow, and the line
-         * needs the room. */
-        slot_z[SLOT_SHADOW] = shadow_y >= 232 || shadow_y < -8 || (fight && shadow_h < 90) ? -32768 : -30000;
+        /* In VS a body on the floor covers its shadow, and the line needs
+         * the room. */
+        slot_z[SLOT_SHADOW] = shadow_y >= 232 || shadow_y < -8 || (arcade && shadow_h < 90) ? -32768 : -30000;
         sp->y = shadow_y - (big ? 8 : 4) + 0x80;
         sp->size_link = (big ? SPRITE_SIZE(4, 2) : SPRITE_SIZE(2, 1)) << 8;
         sp->attribut = TILE_ATTR_FULL(PAL0, FALSE, FALSE, FALSE,
@@ -2761,7 +2566,7 @@ static u16 build_sat(VDPSprite *spr, u16 sel_joint, bool ring_on)
         spr->x = rx + 0x80;
     }
     n = 1;
-    if (fight && bot_z > proj_z[SB_PELVIS]) spr = bot_sprites(spr, &n);
+    if (arcade && bot_z > proj_z[SB_PELVIS]) spr = bot_sprites(spr, &n);
     for (i = 0; i < NSLOT; i++)
     {
         s16 o = order[i + 1];
@@ -2769,7 +2574,7 @@ static u16 build_sat(VDPSprite *spr, u16 sel_joint, bool ring_on)
         *++spr = *(VDPSprite *)((u8 *)slot_spr + 4*o);
         spr->link = ++n;
     }
-    if (fight)
+    if (arcade)
     {
         bool big = bot_h < 300 && cam_scale >= 140;
         if (bot_z <= proj_z[SB_PELVIS]) spr = bot_sprites(spr, &n);
@@ -2794,7 +2599,6 @@ static u16 build_sat(VDPSprite *spr, u16 sel_joint, bool ring_on)
 
 static void draw_fighter(u16 sel_joint, bool ring_on)
 {
-    bot_follow();
     sprite_count = build_sat(vdpSpriteCache, sel_joint, ring_on);
     VDP_updateSprites(sprite_count, DMA_QUEUE);
     frames_drawn++;
@@ -2808,38 +2612,6 @@ static void sample_turn(u16 index)
     sample_ball(a, a+1, (index % TURN_SAMPLES_PER_STEP + 1)*256 / TURN_SAMPLES_PER_STEP);
     replay_turn_sample(scratch.live.pose, index, display.live, 0);
     view_points = display.live;
-    if (mode == MODE_FIGHT)
-        bot_view(&scratch.live.bot[index / TURN_SAMPLES_PER_STEP],
-                 &scratch.live.bot[index / TURN_SAMPLES_PER_STEP + 1],
-                 (index % TURN_SAMPLES_PER_STEP + 1)*256 / TURN_SAMPLES_PER_STEP);
-}
-
-/* Between turns. */
-static void bot_rest(void)
-{
-    if (mode != MODE_FIGHT) return;
-    replay_capture(&bot_pose, &bot);
-    bot_view(&bot_pose, &bot_pose, 0);
-    bot_look_id++;
-}
-
-/* Slow replay, see resim.h: keeps the bot's last two poses as it
- * does the warrior's. */
-static void resim_step(sb_body *b, sb_box_motion *m, sb_target *t, u8 mass)
-{
-    if (mode == MODE_FIGHT) replay_capture(&resim_bot[0], &bot);
-    world_step(b, m, t, mass, &bot, &bot_motion, &duel);
-    if (mode == MODE_FIGHT) replay_capture(&resim_bot[1], &bot);
-}
-
-static void bot_slow(u32 tick)
-{
-    if (!resim.done) bot_rest();
-    else if (mode == MODE_FIGHT)
-    {
-        u32 w = tick - ((u32)(resim.done - 1) << 8);
-        bot_view(&resim_bot[0], &resim_bot[1], w > 256 ? 256 : (s16)w);
-    }
 }
 
 /* Simulate one chunk of at most TURN_STEPS and keep its step poses.
@@ -2851,14 +2623,13 @@ static void chunk_steps(u16 chunk)
     u16 i;
     scratch.live.ball[0] = ball_view;
     replay_capture(&scratch.live.pose[0], &body);
-    if (mode == MODE_FIGHT) replay_capture(&scratch.live.bot[0], &bot);
     for (i = 1; i <= chunk; i++)
     {
-        world_step(&body, &motion, &ball, mass10, &bot, &bot_motion, &duel);
+        sb_boxes_step(&body, &motion);
+        if (target_step(&ball, &body, mass10)) motion.events |= SB_BLOCK;
         capture_step();
         scratch.live.ball[i] = ball_view;
         replay_capture(&scratch.live.pose[i], &body);
-        if (mode == MODE_FIGHT) replay_capture(&scratch.live.bot[i], &bot);
     }
 }
 
@@ -3135,35 +2906,14 @@ static void draw_measures(bool prompt)
     u32 now[3] = { ((u32)(u16)x << 16) | (u16)z,
                    ((u32)ball_view.damage << 16) | (u16)fx8(p->y),
                    ((u32)slot << 16) | (editing << 8) | mode };
-    if (FIGHT)
-    {
-        now[0] = ((u32)(u16)ball_view.xyz[0] << 16) | (u16)ball_view.xyz[1];
-        now[1] = (u32)ball_view.damage << 16;
-    }
     /* Formatting costs about 17 scanlines, so only when a value moved. */
     if (measures_stale || now[0] != shown[0] || now[1] != shown[1] ||
         now[2] != shown[2])
     {
         char buf[64];
-        char *end = buf;
-        if (FIGHT)
-        {
-            u16 over = ball_view.xyz[1] & 15, from = ball_view.xyz[1] >> 4;
-            end = put_u(put_s(end, "YOU "), ball_view.xyz[0] & 15);
-            end = put_u(put_s(end, "  CPU "), ball_view.xyz[0] >> 4);
-            if (over)
-                end = put_s(end, over == DUEL_YOU ? "  YOU WIN THE ROUND" :
-                                 over == DUEL_CPU ? "  CPU WINS THE ROUND" : "  DRAW");
-            else if (from)
-                end = put_u(put_s(end, from == DUEL_YOU ? "  YOU HIT " : "  CPU HITS "), ball_view.damage);
-        }
-        else
-        {
-            end = put_metres(put_s(end, "D "), ground_distance(x,z));
-            end = put_metres(put_s(end, " H "), p->y < 0 ? 0 : fx8(p->y));
-        }
-        if (FIGHT) ;
-        else if (mode == MODE_JUMP || mode == MODE_STRIDE)
+        char *end = put_metres(put_s(buf, "D "), ground_distance(x,z));
+        end = put_metres(put_s(end, " H "), p->y < 0 ? 0 : fx8(p->y));
+        if (mode == MODE_JUMP || mode == MODE_STRIDE)
             end = put_metres(put_s(end, " BEST "), ball_view.damage);
         else if (mode != MODE_FREE)
             end = put_u(put_s(end, mode == MODE_LEGACY ? " DMG " : " FORCE "), ball_view.damage);
@@ -3178,9 +2928,8 @@ static void draw_measures(bool prompt)
     if (!prompt && !sequence_menu && !replaying && !editing && !combo_notice)
     {
         const char *msg = goals[mode];
-        if (ball_view.result == CLEARED) msg = FIGHT ? "YOU WIN THE FIGHT   ABC/Y MENU" :
-            "GOAL CLEARED  ABC/Y FOR NEW SEQUENCE";
-        if (ball_view.result == MISSED) msg = FIGHT ? "CPU WINS THE FIGHT   ABC/Y MENU" : mode == MODE_STRIDE ?
+        if (ball_view.result == CLEARED) msg = "GOAL CLEARED  ABC/Y FOR NEW SEQUENCE";
+        if (ball_view.result == MISSED) msg = mode == MODE_STRIDE ?
             "ABOVE 1M   ABC/Y TO UNDO" : "WIDE OR HIGH   ABC/Y TO UNDO";
         if (goal_shown != msg)
         {
@@ -3643,9 +3392,8 @@ static void outline_font(void)
     }
 }
 
-#ifdef SB_ARCADE
-#include "arcade_draw.h"
-#endif
+#include "arcade_loop.h"
+
 int main(bool hardReset)
 {
     u16 sel = SB_J_R_ELBOW;
@@ -3731,9 +3479,6 @@ int main(bool hardReset)
         saved = bank >= 0 && seq_read((u16)bank, &sequence);
     }
     SRAM_disable();
-#ifdef SB_ARCADE
-    arcade_run();
-#endif
     show_attract(0);
     draw_hud(sel, turn);
     last_vt = fps_mark = vtimer;
@@ -3998,8 +3743,8 @@ int main(bool hardReset)
             if (mode == MODE_JUMP) jump_gravity = gravity10;
             else normal_gravity = gravity10;
             mode = (pressed & BUTTON_RIGHT) ?
-                   (mode >= MODE_COUNT-1 ? MODE_ROPE : mode+1) :
-                   (mode <= MODE_ROPE ? MODE_COUNT-1 : mode-1);
+                   (mode >= MODE_VS ? MODE_ROPE : mode+1) :
+                   (mode <= MODE_ROPE ? MODE_VS : mode-1);
             gravity10 = mode == MODE_JUMP ? jump_gravity : normal_gravity;
             sound(SB_BLOCK);
             draw_menu();
@@ -4137,7 +3882,6 @@ int main(bool hardReset)
                     sequence_menu = at_end = editing = FALSE;
                     pending_button = menu_sel = demo_tick = 0;
                     title = TRUE;
-                    duel_vram();
                     orbit_base = cam_yaw - 2 * (u16)vtimer;
                     VDP_clearTileMapRect(BG_A, 0, LIST_ROW0, 16, LIST_END-LIST_ROW0);
                     draw_hud(sel, 0);
@@ -4153,7 +3897,6 @@ int main(bool hardReset)
                     {
                         boundary = undo;
                         restore_pose();
-                        bot_rest();
                         recorded = sequence.count;
                         sim_steps = movie.steps;
                         turn = seq_segments(&sequence, recorded);
@@ -4211,11 +3954,7 @@ int main(bool hardReset)
             else if (!title && !sequence_menu && !preparing && !replaying && !play_steps_left && !start_used_for_cam && !restart)
             {
                 attempted = TRUE;
-                /* After a fall one press goes on to the next round. */
-                if (FIGHT && duel.over && ball.result == ACTIVE &&
-                    seq_run_commit(&sequence, DUEL_AFTER + 1 - duel.after))
-                    total = DUEL_AFTER + 1 - duel.after;
-                else if (seq_commit(&sequence)) total = TURN_STEPS;
+                if (seq_commit(&sequence)) total = TURN_STEPS;
             }
             if (total)
             {
@@ -4253,9 +3992,16 @@ int main(bool hardReset)
             start_used_for_cam = FALSE;
         }
 
-#ifdef SB_FIGHT_SHOW
-        if (show && title) restart = watch = TRUE;
-#endif
+        if (restart && title && !watch && mode == MODE_VS)
+        {
+            arcade_run();
+            restart = FALSE;
+            cut = TRUE;
+            pressed = film_wait = demo_tick = 0;
+            prev_pad = 0xFFFF;
+            last_vt = vtimer;
+            draw_hud(sel, 0);
+        }
         if (restart)
         {
             bool from_title = title;
@@ -4320,8 +4066,6 @@ int main(bool hardReset)
                 compute_proj(TRUE);
                 snap_framing = FALSE;
             }
-            duel_vram();
-            bot_rest();
             for (play_phase = MENU_ROW; play_phase < 27; play_phase++)
                 VDP_drawTextFill("", 1, play_phase, 39);
             play_phase = 0;
@@ -4405,19 +4149,6 @@ int main(bool hardReset)
             if (demo_tick >= 720) demo_tick -= 720;
             show_attract(demo_tick);
             film_wait += dt;
-#ifdef SB_FIGHT_SHOW
-            if (film_wait >= FILM_WAIT)
-            {
-                show = TRUE;
-                sequence.mode = MODE_FIGHT;
-                sequence.power10 = 20;
-                sequence.gravity10 = sequence.mass10 = 10;
-                sequence.count = SHOW_CODES;
-                memcpy(sequence.code, show_code, SHOW_CODES);
-                memcpy(cues, show_cues, sizeof show_cues);
-            }
-            else
-#endif
             if (!film && film_wait >= FILM_WAIT)
             {
                 film_set(TRUE, sel);
@@ -4434,9 +4165,6 @@ int main(bool hardReset)
 
         if (preparing)
         {
-#ifdef SB_FIGHT_SHOW
-            if (show) { recorded = sequence.count; movie.steps = SHOW_STEPS; }
-#endif
             if (!prep_left && recorded < sequence.count)
             {
                 recorded = seq_next_steps(&sequence, &body, recorded, &prep_left);
@@ -4451,7 +4179,8 @@ int main(bool hardReset)
                             (unsigned)seq_segments(&sequence, recorded));
                     VDP_drawTextFill(progress, 1, 27, 38);
                 }
-                world_step(&body, &motion, &ball, mass10, &bot, &bot_motion, &duel);
+                sb_boxes_step(&body, &motion);
+                if (target_step(&ball, &body, mass10)) motion.events |= SB_BLOCK;
                 capture_step();
                 if (!--prep_left) remember_pose();
                 next_frame();
@@ -4461,7 +4190,6 @@ int main(bool hardReset)
             if (rewinding)
             {
                 preparing = rewinding = FALSE;
-                bot_rest();
                 sim_steps = movie.steps;
                 turn = seq_segments(&sequence, recorded);
                 draw_hud(sel, turn);
@@ -4475,12 +4203,6 @@ int main(bool hardReset)
             spec_abort();
             scratch.backup = body;
             bench_motion = motion;
-            if (mode == MODE_FIGHT)
-            {
-                spec_bot = bot;
-                spec_bot_motion = bot_motion;
-                spec_duel = duel;
-            }
             reset_body();
             if (replay_slow)
                 resim_init(&resim, &sequence, &body, &ball);
@@ -4497,7 +4219,6 @@ int main(bool hardReset)
             snap_framing = TRUE;
             compute_proj(TRUE);
             snap_framing = FALSE;
-            bot_cut();
             cue_pos = 0;
             replay_pos = 0;
             replay_seg_end = 0;
@@ -4597,7 +4318,6 @@ int main(bool hardReset)
                 {
                     resim_sample(&resim, &body, &motion, &ball, mass10,
                                  replay_clock, display.live, &ball_view);
-                    bot_slow(replay_clock);
                     view_points = display.live;
                 }
                 else
@@ -4617,7 +4337,6 @@ int main(bool hardReset)
                  * only between adjacent steps, full limb range. */
                 resim_sample(&resim, &body, &motion, &ball, mass10,
                              replay_clock, display.live, &ball_view);
-                bot_slow(replay_clock);
                 view_points = display.live;
                 if (resim.turn != turn)
                 {
@@ -4704,23 +4423,12 @@ int main(bool hardReset)
             sim_steps = tick;
             turn_frame = sim_steps % TURN_STEPS;
             prof_mark(PH_IN, &t_mark);
-#ifdef SB_FIGHT_SHOW
-            if (show && stop) SYS_hardReset();
-            if (show) cam_yaw = cam_yaw_t = (cam_presets[1].yaw + divu(replay_clock, 75)) & YAW_MASK;
-#endif
             if (stop)
             {
                 wait_release = (pad & abc) != 0;
                 body = scratch.backup;
                 view_points = body.points;
                 motion = bench_motion;
-                if (mode == MODE_FIGHT)
-                {
-                    bot = spec_bot;
-                    bot_motion = spec_bot_motion;
-                    duel = spec_duel;
-                    bot_rest();
-                }
                 ball = boundary.target;
                 target_capture(&ball_view, &ball);
                 replaying = in_playback = FALSE;
@@ -4733,15 +4441,8 @@ int main(bool hardReset)
             }
             else if (!replay_slow)
             {
-                s16 was = ball_view.xyz[2];
-                /* A fight shows whole steps, 30 a second. */
-                sample_movie_q8(FIGHT ? replay_clock & ~255UL : replay_clock);
+                sample_movie_q8(replay_clock);
                 view_points = body.points;
-                if (FIGHT && ball_view.xyz[2] < was)
-                {
-                    for (u16 j = 0; j < SB_JOINT_COUNT; j++) body.joints[j].state = SB_HOLD;
-                    replay_dirty = (1UL << SB_JOINT_COUNT) - 1;
-                }
             }
             draw_fighter(sel, FALSE);
         }
@@ -4763,7 +4464,6 @@ int main(bool hardReset)
 #endif
             }
             prof_mark(PH_IN, &t_mark);
-            if (FIGHT) play_phase++;     /* 30 pictures a second, a whole step each */
             display_turn(play_phase++, sel);
             if (play_phase % TURN_SAMPLES_PER_STEP == 0)
             {
@@ -4792,12 +4492,9 @@ int main(bool hardReset)
 #endif
                     recorded = sequence.count;
                     remember_pose();
-                    bot_rest();
                     draw_hud_line(1, sel, turn);
                     draw_hud_line(0, sel, turn);
                     draw_hud_line(5, sel, turn);
-                    /* A new round starts with every joint on hold. */
-                    if (FIGHT && duel.time < play_total) draw_joint_list(sel);
                     if (play_run)
                         draw_run_progress(play_total, play_total);
                 }
@@ -4825,7 +4522,6 @@ int main(bool hardReset)
             static s16 sat_ball[3];
             static u32 sat_step;
             static bool sat_ring;
-            static u16 sat_bot;
             static u8 sat_pv;
             static u8 sat_pred, sat_state;
             /* Ring phase offset by half a frame hold so it is
@@ -4850,7 +4546,6 @@ int main(bool hardReset)
                 sat_cy == cam_cy && sat_manual == cam_manual &&
                 sat_manual_scale == cam_manual_scale &&
                 sat_step == body.step_count &&
-                (!FIGHT || sat_bot == bot_pictures) &&
                 sat_ball[0] == ball_view.xyz[0] &&
                 sat_ball[1] == ball_view.xyz[1] &&
                 sat_ball[2] == ball_view.xyz[2])
@@ -4871,7 +4566,6 @@ int main(bool hardReset)
                 sat_cy = cam_cy; sat_manual = cam_manual;
                 sat_manual_scale = cam_manual_scale;
                 sat_step = body.step_count;
-                sat_bot = bot_pictures;
                 sat_ball[0] = ball_view.xyz[0];
                 sat_ball[1] = ball_view.xyz[1];
                 sat_ball[2] = ball_view.xyz[2];
@@ -4928,22 +4622,10 @@ int main(bool hardReset)
                         !replaying && !preparing && !in_playback &&
                         !play_steps_left &&
                         pred_mode == PRED_SINGLE && single_stage == 0;
-
             u32 frame_end = (t_start / 262 + 1) * 262;
             /* The floor rebuild gets what is left of this frame and carries
              * on next frame; the screen keeps the last whole floor meanwhile. */
             lines_deadline = frame_end - 16;
-            if (FIGHT)
-            {
-                /* Two frames for everything that moves in a fight: the
-                 * player, the bot's picture, and the floor ahead of every
-                 * third one. */
-                static u16 floor_last;
-                if (bot_stale() || lj.active) lines_deadline += 262 - 8;
-                if ((u16)(bot_pictures - floor_last) >= 4 && lines_job_run())
-                    floor_last = bot_pictures;
-                bot_job(lines_deadline + 16);
-            }
             lines_job_run();
             lines_deadline = 0;
             prof_mark(PH_LN, &t_mark);

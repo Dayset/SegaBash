@@ -31,11 +31,11 @@ test_collide: ../src/collide.h ../src/modes.h ../src/target.h ../src/physics.c .
 test_tables: ../src/boxes.c ../src/boxes.h ../src/rom_tables.h test_tables.c
 	$(CC) $(CFLAGS) -DSB_TABLE_CHECK -o $@ ../src/physics.c ../src/boxes.c test_tables.c -lm
 
-test_duel: ../src/duel.h ../src/bot_moves.h ../src/physics.c ../src/physics.h ../src/boxes.c ../src/boxes.h test_duel.c
-	$(CC) $(CFLAGS) -o $@ ../src/physics.c ../src/boxes.c test_duel.c -lm
+test_arcade: ../src/arcade.h ../src/arcade_moves.h test_arcade.c
+	$(CC) $(CFLAGS) -o $@ ../src/physics.c ../src/boxes.c test_arcade.c -lm
 
-test: test_physics test_fixed test_sequence test_boxes test_collide test_tables test_duel
-	./test_duel
+test: test_physics test_fixed test_sequence test_boxes test_collide test_tables test_arcade
+	./test_arcade
 	./test_tables
 	./test_collide
 	./test_boxes
