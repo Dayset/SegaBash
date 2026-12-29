@@ -57,6 +57,21 @@ __attribute__((externally_visible)) bot_part_t bot_part[BOT_PARTS];
 __attribute__((externally_visible)) u32 *bot_cells[BOT_GW * BOT_GH];   /* column by column */
 static s16 bot_depth[BOT_PARTS];
 static u8 bot_order[BOT_PARTS];
+#ifdef SB_ARCADE
+/* The arcade test draws keys round their own origin and facing. */
+static bool arcade;
+static const floor_grid *bot_grid = &grid;
+static u16 bot_yaw;
+static s16 bot_deep;
+#define BOT_YAW ((cam_yaw + bot_yaw) & YAW_MASK)
+#define BOT_GRID (*bot_grid)
+#define BOT_DEEP bot_deep
+#else
+#define BOT_YAW cam_yaw
+#define BOT_GRID grid
+#define BOT_DEEP 0
+#define arcade FALSE
+#endif
 static u16 bot_pictures, bot_clipped;   /* counters for the tests */
 
 static inline s16 bot_axis(u16 point, u16 axis)
@@ -65,6 +80,7 @@ static inline s16 bot_axis(u16 point, u16 axis)
     return bot_mix ? a + ((m16(bot_to->xyz[point][axis] - a, bot_mix)) >> 8) : a;
 }
 
+#define BOT_POOL (line_pool + (BOT_POOLS == 2 && bj.set ? BOT_BLOCKS * 128 : 0))
 u32 *bot_block(u32 **at);
 /* An empty block from the pool the props use in other modes, or NULL.
  * Called from bot_draw with the place of its pointer in bj.block. */
@@ -72,7 +88,7 @@ __attribute__((used, externally_visible)) u32 *bot_block(u32 **at)
 {
     u32 *b;
     if (bj.used >= BOT_BLOCKS) { bot_clipped++; return NULL; }
-    b = line_pool + bj.used * 128;
+    b = BOT_POOL + bj.used * 128;
     bj.cell[bj.used++] = at - bot_cells;
     /* The top byte of an address is not wired up on a 68000. It collects
      * which of the four 8 pixel columns have pixels. */
@@ -189,13 +205,14 @@ static void bot_make_parts(void)
 
 static void bot_points(void)
 {
-    s16 c = yaw_sin(cam_yaw + 256), s = yaw_sin(cam_yaw);
+    s16 c = yaw_sin((BOT_YAW + 256) & YAW_MASK), s = yaw_sin(BOT_YAW);
     s16 low_x = 32767, high_x = -32768, low_y = 32767, high_y = -32768;
     u16 i;
     bj.id = bot_look_id;
-    bj.yaw = cam_yaw; bj.pitch = cam_pitch; bj.scale = cam_scale;
+    bj.yaw = BOT_YAW; bj.pitch = cam_pitch; bj.scale = cam_scale;
     {
-        s16 ax = grid.xx, az = grid.zx, yx = grid.xy, yy = grid.yy, yz = grid.zy, mix = bot_mix;
+        s16 ax = BOT_GRID.xx, az = BOT_GRID.zx, yx = BOT_GRID.xy, yy = BOT_GRID.yy, yz = BOT_GRID.zy, mix = bot_mix;
+        s16 kx = BOT_GRID.x, ky = BOT_GRID.y;
         const s16 *from = bot_from->xyz[0], *to = bot_to->xyz[0];
         s16 *sx = bj.x, *sy = bj.y, *sz = bj.z;
         for (i = SB_POINT_COUNT; i; i--)
@@ -207,9 +224,9 @@ static void bot_points(void)
                 y += m16(*to++ - y, mix) >> 8;
                 z += m16(*to++ - z, mix) >> 8;
             }
-            *sz++ = (m16(z, c) - m16(x, s)) >> 14;
-            y = (s16)((m16(x, yx) + m16(y, yy) + m16(z, yz)) >> 16) + grid.y;
-            x = (s16)((m16(x, ax) + m16(z, az)) >> 16) + grid.x;
+            *sz++ = ((m16(z, c) - m16(x, s)) >> 14) + BOT_DEEP;
+            y = (s16)((m16(x, yx) + m16(y, yy) + m16(z, yz)) >> 16) + ky;
+            x = (s16)((m16(x, ax) + m16(z, az)) >> 16) + kx;
             *sx++ = x; *sy++ = y;
             if (x < low_x) low_x = x;
             if (x > high_x) high_x = x;
@@ -229,7 +246,7 @@ static void bot_points(void)
 
 static bool bot_stale(void)
 {
-    return bj.step || bj.id != bot_look_id || bj.yaw != (s16)cam_yaw || bj.pitch != cam_pitch ||
+    return bj.step || bj.id != bot_look_id || bj.yaw != (s16)BOT_YAW || bj.pitch != cam_pitch ||
            bj.scale != cam_scale;
 }
 
@@ -243,7 +260,7 @@ static void bot_job(u32 deadline)
         /* Most lines a step can take, measured. */
         u16 need = bj.step < 2 ? 50 : bj.step == 2 ? 66 : bj.step == 255 ? 4 : 23;
         if (!bj.step && !bot_stale()) return;
-        if ((sent && bj.step == 3) || (deadline && prof_now() + need >= deadline)) return;
+        if ((sent && bj.step == (BOT_POOLS == 2 ? 255 : 3)) || (deadline && prof_now() + need >= deadline)) return;
         if (bj.step < 2) { bot_points(); bj.step = 2; }
         else if (bj.step == 2) { bot_make_parts(); bj.step = 3; }
         else if (bj.step < 3 + BOT_PARTS)
@@ -259,7 +276,7 @@ static void bot_job(u32 deadline)
         {
             u16 k;
             /* Both half sets fit one VBlank; sprites change with them. */
-            DMA_queueDmaFast(DMA_VRAM, line_pool, (BOT_TILE + (bj.set ? BOT_BLOCKS*16 : 0)) * 32,
+            DMA_queueDmaFast(DMA_VRAM, BOT_POOL, (BOT_TILE + (bj.set ? BOT_BLOCKS*16 : 0)) * 32,
                              bj.used * 256, 2);
             for (k = 0; k < bj.used; k++)
             {
@@ -296,7 +313,7 @@ static void bot_follow(void)
 {
     static s16 last_x, last_z;
     s16 dx = bot_from->xyz[SB_PELVIS][0] - last_x, dz = bot_from->xyz[SB_PELVIS][2] - last_z;
-    if (!FIGHT) return;
+    if (!FIGHT || arcade) return;
     last_x += dx; last_z += dz;
     if (dx > 100 || dx < -100 || dz > 100 || dz < -100) bot_cut();
 }

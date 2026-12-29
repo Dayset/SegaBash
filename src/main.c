@@ -452,7 +452,12 @@ static const struct { u16 yaw; u8 pitch; const char *name; } cam_presets[5] = {
  * VBlank. Buffers are static so queued DMA sources stay valid until the
  * transfer runs. */
 #define BOT_BLOCKS 11                    /* 512 bytes each, duel_draw.h */
-static u32 line_pool[BOT_BLOCKS * 128];  /* LINE_POOL tiles need less */
+#ifdef SB_ARCADE
+#define BOT_POOLS 2     /* the next picture starts while one waits for DMA */
+#else
+#define BOT_POOLS 1
+#endif
+static u32 line_pool[BOT_POOLS * BOT_BLOCKS * 128];  /* LINE_POOL tiles need less */
 static u8 line_cell[LINE_ROWS * 64];     /* pool index, 255 empty;
                                             64 wide: index by shift */
 static u16 line_cells[2][LINE_POOL];     /* cell of each pool tile: the
@@ -2555,6 +2560,14 @@ static void add_capsule(s16 d, const draw_def *def)
 }
 
 #include "duel_draw.h"
+#ifdef SB_ARCADE
+#include "arcade.h"
+static void arc_project(void);
+static u8 arc_eyes(void);
+#else
+#define arc_project()
+#define arc_eyes() 0
+#endif
 
 /* The rope is a chain of 8x8 sprites after everything else in the table,
  * so it follows the ball every frame, and on a full row it is what the
@@ -2606,7 +2619,8 @@ static u16 build_sat(VDPSprite *spr, u16 sel_joint, bool ring_on)
     /* Replay framing eases at half rate; projection still runs
      * every refresh so the warrior interpolates at 60. */
     static u8 replay_frame;
-    compute_proj(!replaying || ((replay_frame++ & 1) == 0));
+    if (arcade) { arc_project(); last_scale = cam_scale; }
+    else compute_proj(!replaying || ((replay_frame++ & 1) == 0));
     if (last_scale - cam_scale > 5) compute_proj(FALSE);
     /* desired_dia() for every ball, with its zoom half kept while the
      * zoom stands still and 4 more fraction bits, so the result is the
@@ -2668,7 +2682,7 @@ static u16 build_sat(VDPSprite *spr, u16 sel_joint, bool ring_on)
                  TILE_ATTR_FULL((soccer ? PAL2 : PAL3), FALSE, FALSE, FALSE, BALL_TILE + tile));
     }
     /* Eyes show facing. */
-    eyes = eyes_variant();
+    eyes = arcade ? arc_eyes() : eyes_variant();
     add_eyes(eyes == 255 ? 1 : eyes);
     /* The smallest visor sprite is 16 px; on a wide-zoom head
      * under 12 px it would swallow the skull. */
@@ -3629,6 +3643,9 @@ static void outline_font(void)
     }
 }
 
+#ifdef SB_ARCADE
+#include "arcade_draw.h"
+#endif
 int main(bool hardReset)
 {
     u16 sel = SB_J_R_ELBOW;
@@ -3714,6 +3731,9 @@ int main(bool hardReset)
         saved = bank >= 0 && seq_read((u16)bank, &sequence);
     }
     SRAM_disable();
+#ifdef SB_ARCADE
+    arcade_run();
+#endif
     show_attract(0);
     draw_hud(sel, turn);
     last_vt = fps_mark = vtimer;

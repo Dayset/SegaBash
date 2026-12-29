@@ -1972,3 +1972,32 @@ without a new one: never longer than 4.
 
 tools/fight_show.c makes the recorded fight of the test build
 -DSB_FIGHT_SHOW, which starts after 10 idle seconds on the title.
+
+## Arcade test, 2026-12-29
+
+Dayset asks: without the physics and the turns, with stored moves and hit box
+rules as in Ballz, does it run at 30 for two players with a turning camera? Yes.
+Test build only, `EXTRA_FLAGS=-DSB_ARCADE`: src/arcade.h (rules),
+src/arcade_draw.h (camera, drawing), tools/gen_arcade.py. The game itself
+plays as before. Emulator only.
+
+- 14 stored moves, 240 keys of 126 bytes, 30 keys a second. Being hit, falling
+  and lying knocked out were recorded on the PC with the game's physics, so the
+  ROM only shows them.
+- A blow is a table row: which keys of the move can land, how far, how much
+  damage, which move the other one answers with. It has to be in front.
+- The camera turns with the line between the two. With nobody playing it goes
+  round once in 11 seconds.
+
+| | Pictures a second | Second fighter redrawn a second | Frames over a sprite limit |
+| --- | ---: | ---: | ---: |
+| CPU against CPU, camera turning all the time | 29.8 | 28.2 | 0.0% |
+| Two pads, four random fights of 50 seconds | 30.0 | 27.2 to 27.9 | 0 to 0.07% |
+| CPU against CPU in BlastEm, start included | 29.6 | 24.4 | not counted |
+
+- A picture is never more than 3 VBlanks, and the fight itself keeps its speed
+  then. The floor marks follow 9 times a second.
+- No pauses: the longest one of the turn game is 0.44 s.
+- Variables take 31,243 bytes instead of 49,698, although the second fighter has
+  two drawing buffers here.
+- Not looked at: jumps, throws, a real balance, and the zoom, still 144/256.
